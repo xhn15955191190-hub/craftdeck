@@ -1,7 +1,10 @@
 import React from 'react';
-import { Cube, DownloadSimple, GearSix, GlobeSimple, Play } from '@phosphor-icons/react';
+import { Cube, DownloadSimple, GearSix, GlobeSimple, Play, Plus, Stop } from '@phosphor-icons/react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
+import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
+import type { LauncherVersionInfo, MinecraftLauncherSnapshot } from '../../../../../src/launcher/launcherSchemas.js';
 import type { NavTabId } from '../api/launcherApi.js';
+import { loaderLabel } from '../format.js';
 
 const PROVIDER_LABELS = { offline: '离线账号', microsoft: '微软账号', authlib: '外置登录' } as const;
 
@@ -12,7 +15,13 @@ export function Sidebar({
   accounts,
   fallbackPlayerName,
   onOpenAccountDrawer,
-  instanceCount
+  instanceCount,
+  instances = [],
+  metadata = {},
+  selectedVersionId,
+  launchStatus,
+  onQuickSelectInstance,
+  onQuickLaunch
 }: {
   activeTab: NavTabId;
   enableMultiplayer: boolean;
@@ -21,6 +30,12 @@ export function Sidebar({
   fallbackPlayerName: string;
   onOpenAccountDrawer: () => void;
   instanceCount?: number;
+  instances?: LauncherVersionInfo[];
+  metadata?: Record<string, InstanceMetadata>;
+  selectedVersionId?: string;
+  launchStatus?: MinecraftLauncherSnapshot;
+  onQuickSelectInstance?: (versionId: string) => void;
+  onQuickLaunch?: () => void;
 }) {
   const active = accounts?.activeAccountId
     ? accounts.accounts.find((account) => account.id === accounts.activeAccountId)
@@ -32,8 +47,23 @@ export function Sidebar({
     { id: 'home', label: '开始', icon: <Play size={16} /> },
     { id: 'instances', label: '实例', icon: <Cube size={16} />, count: instanceCount },
     { id: 'download', label: '下载', icon: <DownloadSimple size={16} /> },
-    ...(enableMultiplayer ? [{ id: 'multiplayer' as const, label: '联机', icon: <GlobeSimple size={16} /> }] : [])
+    ...(enableMultiplayer ? [{ id: 'multiplayer' as const, label: '联机', icon: <GlobeSimple size={16} /> }] : []),
+    { id: 'settings', label: '设置', icon: <GearSix size={16} /> }
   ];
+
+  const recentInstances = [...instances]
+    .sort((a, b) => {
+      if (a.versionId === selectedVersionId) return -1;
+      if (b.versionId === selectedVersionId) return 1;
+      return (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? '');
+    })
+    .slice(0, 6);
+
+  const selectedInst = instances.find((i) => i.versionId === selectedVersionId) ?? instances[0];
+  const selectedName = selectedInst
+    ? (metadata[selectedInst.versionId]?.displayName?.trim() || selectedInst.versionName || selectedInst.versionId)
+    : '';
+  const isRunning = launchStatus?.status === 'running';
 
   const navButton = (item: { id: NavTabId; label: string; icon: React.ReactNode; count?: number }) => (
     <button
@@ -52,13 +82,64 @@ export function Sidebar({
 
   return (
     <aside className="cd-sidebar" data-testid="craftdeck-sidebar">
-      <nav className="cd-nav" aria-label="主导航">
-        {items.map(navButton)}
-      </nav>
-      <div className="cd-sidebar-foot">
-        <nav className="cd-nav" aria-label="设置">
-          {navButton({ id: 'settings', label: '设置', icon: <GearSix size={16} /> })}
+      <div className="cd-sidebar-top">
+        <nav className="cd-nav" aria-label="主导航">
+          {items.map(navButton)}
         </nav>
+
+        {recentInstances.length > 0 && (
+          <div className="cd-side-section" aria-label="快捷实例">
+            <div className="cd-side-head">
+              <span>我的实例</span>
+              <button
+                type="button"
+                className="cd-side-add"
+                title="新建实例"
+                aria-label="新建实例"
+                onClick={() => onSelectTab('download')}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+            <div className="cd-side-instances">
+              {recentInstances.map((inst) => {
+                const isSelected = inst.versionId === selectedVersionId;
+                const name = metadata[inst.versionId]?.displayName?.trim() || inst.versionName || inst.versionId;
+                return (
+                  <button
+                    key={inst.versionId}
+                    type="button"
+                    className={`cd-side-inst ${isSelected ? 'is-selected' : ''}`}
+                    title={`${name} · ${loaderLabel(inst.loaderType)} ${inst.minecraftVersion}`}
+                    onClick={() => onQuickSelectInstance?.(inst.versionId)}
+                  >
+                    <span className={`cd-dot ${isSelected ? 'cd-dot--accent' : inst.missing.length > 0 ? 'cd-dot--negative' : ''}`} />
+                    <span style={{ minWidth: 0, flex: 1 }}>
+                      <span className="cd-side-inst-name truncate">{name}</span>
+                      <span className="cd-side-inst-meta truncate num">
+                        {loaderLabel(inst.loaderType)} · {inst.minecraftVersion}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="cd-sidebar-foot">
+        {selectedInst && activeTab !== 'home' && onQuickLaunch && (
+          <button
+            type="button"
+            className={`cd-side-launch ${isRunning ? 'is-running' : ''}`}
+            onClick={onQuickLaunch}
+            title={isRunning ? '结束运行中的游戏' : `启动 ${selectedName}`}
+          >
+            {isRunning ? <Stop size={14} weight="fill" /> : <Play size={14} weight="fill" />}
+            <span className="truncate">{isRunning ? '结束游戏' : `启动 ${selectedName}`}</span>
+          </button>
+        )}
         <button
           type="button"
           className="cd-user"
@@ -67,9 +148,9 @@ export function Sidebar({
           onClick={onOpenAccountDrawer}
         >
           <span className="cd-avatar">{displayName.slice(0, 1).toUpperCase()}</span>
-          <span style={{ minWidth: 0 }}>
-            <span className="cd-user-name truncate" style={{ display: 'block' }}>{displayName}</span>
-            <span className="cd-user-meta" style={{ display: 'block' }}>{providerLabel}</span>
+          <span className="cd-user-info" style={{ minWidth: 0 }}>
+            <span className="cd-user-name truncate">{displayName}</span>
+            <span className="cd-user-meta">{providerLabel}</span>
           </span>
         </button>
       </div>

@@ -1,5 +1,13 @@
-import React, { useState } from 'react';
-import { Play, Stop } from '@phosphor-icons/react';
+import React, { useEffect, useState } from 'react';
+import {
+  Archive,
+  FileText,
+  FolderOpen,
+  Package,
+  Play,
+  SlidersHorizontal,
+  Stop
+} from '@phosphor-icons/react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
@@ -12,10 +20,11 @@ import type {
   PreLaunchHealthCheckItem,
   PreLaunchHealthCheckResult
 } from '../../../../../src/launcher/preLaunchHealthCheck.js';
-import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
-import { Button, Dot, EmptyState, type Tone } from '../components/UiPrimitives.js';
+import type { CraftDeckApi, ModListEntry, NavTabId, SaveEntry } from '../api/launcherApi.js';
+import { Badge, Button, Dot, EmptyState, Segment, ToggleSwitch, type Tone } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatClock, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
+import { formatBytes, formatClock, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
+import type { DetailTab } from './InstanceDetailView.js';
 
 type ReadinessCell = {
   key: string;
@@ -23,7 +32,8 @@ type ReadinessCell = {
   value: string;
   note: string;
   tone: Tone;
-  fix?: { label: string; onClick: () => void };
+  actionLabel?: string;
+  onClick?: () => void;
 };
 
 function worst(items: PreLaunchHealthCheckItem[]): PreLaunchHealthCheckItem | undefined {
@@ -62,19 +72,46 @@ export function HomeView({
   metadata?: Record<string, InstanceMetadata>;
   onSelectInstance: (versionId: string) => Promise<void>;
   onNavigate: (tab: NavTabId) => void;
-  onOpenInstanceDetail: (versionId: string) => void;
+  onOpenInstanceDetail: (versionId: string, initialTab?: DetailTab) => void;
   onPickRoot?: () => void;
   onOpenAccountDrawer?: () => void;
   onNotify: (msg: string) => void;
   onRefresh: () => Promise<void>;
 }) {
   const [starting, setStarting] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [previewKind, setPreviewKind] = useState<'mods' | 'saves'>('mods');
+  const [mods, setMods] = useState<ModListEntry[]>([]);
+  const [saves, setSaves] = useState<SaveEntry[]>([]);
+  const [togglingMod, setTogglingMod] = useState<string | null>(null);
 
   const selected = instances.find((item) => item.versionId === settings.selectedVersionId) ?? instances[0];
   const isRunning = launchStatus.status === 'running';
   const activeAccount = accounts?.activeAccountId
     ? accounts.accounts.find((a) => a.id === accounts.activeAccountId)
     : undefined;
+
+  useEffect(() => {
+    if (!selected || !settings.minecraftRoot) {
+      setMods([]);
+      setSaves([]);
+      return;
+    }
+    let live = true;
+    const req = { minecraftRoot: settings.minecraftRoot, versionId: selected.versionId };
+    void Promise.all([
+      api.instances.listMods(req).then((r) => r.mods).catch(() => [] as ModListEntry[]),
+      api.instances.listSaves(req).catch(() => [] as SaveEntry[])
+    ]).then(([m, s]) => {
+      if (!live) return;
+      setMods(m);
+      setSaves(s);
+      if (selected.loaderType === 'vanilla' && m.length === 0 && s.length > 0) {
+        setPreviewKind('saves');
+      }
+    });
+    return () => { live = false; };
+  }, [api, selected, settings.minecraftRoot]);
 
   if (!selected) {
     const detectedJavaCount = javaRuntimes.filter((j) => j.exists).length;
@@ -179,57 +216,51 @@ export function HomeView({
               ? (hasConfiguredJava ? '已就绪' : '自动匹配')
               : '未设置';
   const javaTone: Tone = !healthCheck ? 'neutral' : javaWorst ? toneOf(javaWorst) : javaReadyFromHealth ? 'accent' : 'warning';
-  const javaNeedsAction = Boolean(healthCheck) && (javaWorst?.severity === 'error' || javaWorst?.severity === 'warning' || !javaReadyFromHealth);
 
   const cells: ReadinessCell[] = [
     {
       key: 'java',
-      label: 'Java',
+      label: 'Java 运行时',
       value: javaValue,
-      note: javaWorst ? javaWorst.detail : javaVersionItem?.detail || '版本满足当前实例要求',
+      note: javaWorst ? javaWorst.detail : javaVersionItem?.detail || '满足当前实例要求',
       tone: javaTone,
-      fix: javaNeedsAction
-        ? { label: javaWorst?.severity === 'warning' ? '调整 Java' : '选择 Java', onClick: () => onNavigate('settings') }
-        : undefined
+      actionLabel: javaTone === 'negative' || javaTone === 'warning' ? '调整' : undefined,
+      onClick: () => onNavigate('settings')
     },
     {
       key: 'files',
       label: '游戏文件',
-      value: missingCount > 0 ? `缺少 ${missingCount} 个` : fileWorst?.severity === 'error' ? '不完整' : '完整',
-      note: missingCount > 0 || fileWorst ? '依赖库或资源文件缺失' : '本体、依赖库与资源均已校验',
+      value: missingCount > 0 ? `缺少 ${missingCount} 个` : fileWorst?.severity === 'error' ? '不完整' : '校验完整',
+      note: missingCount > 0 || fileWorst ? '点击进入诊断补全文件' : '本体、依赖库与资源完整',
       tone: missingCount > 0 ? 'negative' : toneOf(fileWorst),
-      fix: missingCount > 0 || fileWorst?.severity === 'error'
-        ? { label: '补全文件', onClick: () => onOpenInstanceDetail(selected.versionId) }
-        : undefined
+      actionLabel: missingCount > 0 || fileWorst?.severity === 'error' ? '补全' : undefined,
+      onClick: () => onOpenInstanceDetail(selected.versionId, 'diagnostics')
     },
     {
       key: 'account',
-      label: '账号',
+      label: '当前账号',
       value: activeAccount?.profile.name ?? settings.playerName,
       note: activeAccount
         ? activeAccount.provider === 'microsoft' ? '微软正版' : activeAccount.provider === 'authlib' ? activeAccount.serverName ?? '外置登录' : '离线模式'
         : '离线模式',
       tone: activeAccount?.status === 'needs_login' ? 'warning' : 'accent',
-      fix: activeAccount?.status === 'needs_login' && onOpenAccountDrawer
-        ? { label: '重新登录', onClick: onOpenAccountDrawer }
-        : undefined
+      actionLabel: activeAccount?.status === 'needs_login' ? '重新登录' : undefined,
+      onClick: onOpenAccountDrawer
     },
     {
       key: 'memory',
       label: '内存上限',
       value: formatMb(maxMemory),
-      note: jvmWorst ? jvmWorst.detail : meta?.customMaxMemoryMb ? '实例单独设置' : '沿用全局设置',
-      tone: toneOf(jvmWorst)
+      note: jvmWorst ? jvmWorst.detail : meta?.customMaxMemoryMb ? '实例单独配置' : '沿用全局配置',
+      tone: toneOf(jvmWorst),
+      onClick: () => onOpenInstanceDetail(selected.versionId, 'overview')
     }
   ];
 
   const blocked = cells.some((c) => c.tone === 'negative');
   const blockerCount = cells.filter((c) => c.tone === 'negative').length;
   const warningCount = cells.filter((c) => c.tone === 'warning').length;
-  const others = instances
-    .filter((i) => i.versionId !== selected.versionId)
-    .sort((a, b) => (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? ''))
-    .slice(0, 4);
+  void onSelectInstance;
 
   async function handleLaunch() {
     if (isRunning) {
@@ -254,20 +285,45 @@ export function HomeView({
     }
   }
 
-  async function openGameDir() {
+  async function openDir(fn: () => Promise<string>, fallback: string) {
     try {
-      const errMsg = await api.launcher.openInstanceGameDirectory({
-        minecraftRoot: settings.minecraftRoot,
-        versionId: selected.versionId
-      });
+      const errMsg = await fn();
       if (errMsg) onNotify(errMsg);
     } catch (error) {
-      onNotify(formatErrorMessage(error, '无法打开游戏目录'));
+      onNotify(formatErrorMessage(error, fallback));
     }
   }
 
+  async function toggleModInline(mod: ModListEntry) {
+    setTogglingMod(mod.fileName);
+    try {
+      const req = { minecraftRoot: settings.minecraftRoot, versionId: selected.versionId };
+      await api.instances.toggleMod({ ...req, fileName: mod.fileName, enabled: !mod.enabled });
+      const refreshed = await api.instances.listMods(req);
+      setMods(refreshed.mods);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '切换模组状态失败'));
+    } finally {
+      setTogglingMod(null);
+    }
+  }
+
+  async function backupSelected() {
+    setBackingUp(true);
+    try {
+      const res = await api.instances.backup({ minecraftRoot: settings.minecraftRoot, versionId: selected.versionId });
+      onNotify(`已备份到 ${shortPath(res.backupPath, 2)}`);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '备份失败'));
+    } finally {
+      setBackingUp(false);
+    }
+  }
+
+  const enabledModCount = mods.filter((m) => m.enabled).length;
+  const req = { minecraftRoot: settings.minecraftRoot, versionId: selected.versionId };
   const finding = isRunning
-    ? `游戏运行中，${formatClock(launchStatus.startedAt)} 启动`
+    ? `游戏运行中（${formatClock(launchStatus.startedAt)} 启动 · PID ${launchStatus.pid ?? '—'}）`
     : blocked
       ? `有 ${blockerCount} 项需要处理后才能启动`
       : warningCount > 0
@@ -276,137 +332,280 @@ export function HomeView({
 
   return (
     <div className="cd-view" data-testid="view-home">
-      <div className="cd-title-row">
-        <div>
-          <h1 className="cd-title truncate">{selectedName}</h1>
-          <p className="cd-subline num">
-            {loaderLabel(selected.loaderType)} · Minecraft {selected.minecraftVersion} · 上次游玩 {formatLastPlayed(meta?.lastPlayedAt)}
-          </p>
-        </div>
-        <div className="cd-actions">
-          <select
-            className="cd-select cd-hide-narrow"
-            style={{ width: 180, height: 40 }}
-            aria-label="切换实例"
-            value={selected.versionId}
-            onChange={(e) => void onSelectInstance(e.target.value)}
-          >
-            {instances.map((item) => (
-              <option key={item.versionId} value={item.versionId}>
-                {metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId}
-              </option>
-            ))}
-          </select>
-          <Button
-            variant={isRunning ? 'secondary' : 'accent'}
-            size="lg"
-            data-testid="home-launch-btn"
-            disabled={starting || (!isRunning && blocked)}
-            onClick={() => void handleLaunch()}
-            style={{ minWidth: 132 }}
-          >
-            {isRunning ? <Stop size={16} weight="fill" /> : <Play size={16} weight="fill" />}
-            <span>{isRunning ? '结束游戏' : starting ? '准备中…' : '启动游戏'}</span>
-          </Button>
-        </div>
-      </div>
-
-      <section aria-labelledby="readiness-title" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div className="cd-panel-head" style={{ margin: 0 }}>
-          <h2 className="cd-section-title" id="readiness-title">启动前检查</h2>
-          <span className={blocked ? '' : 'muted'} style={blocked ? { color: 'var(--negative)' } : undefined}>{finding}</span>
-        </div>
-        <div className="cd-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} data-testid="home-readiness">
-          {cells.map((cell) => (
-            <div key={cell.key}>
-              <div className="cd-strip-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Dot tone={cell.tone} />
-                {cell.label}
-              </div>
-              <div className="cd-strip-value truncate" style={cell.tone === 'negative' ? { color: 'var(--negative)' } : undefined}>
-                {cell.value}
-              </div>
-              <div className="cd-strip-note truncate" title={cell.note}>{cell.note}</div>
-              {cell.fix && (
-                <button type="button" className="cd-text-action" style={{ marginTop: 8 }} onClick={cell.fix.onClick}>
-                  {cell.fix.label}
-                </button>
-              )}
+      <section className="cd-cockpit" aria-label="启动台">
+        <div className="cd-cockpit-main">
+          <div className="cd-cockpit-id">
+            <div className="cd-cockpit-icon" aria-hidden="true">
+              {selectedName.slice(0, 1).toUpperCase()}
             </div>
-          ))}
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <h1 className="cd-title truncate">{selectedName}</h1>
+                <Badge tone="accent">{loaderLabel(selected.loaderType)}</Badge>
+                <Badge>{selected.minecraftVersion}</Badge>
+              </div>
+              <p className="cd-subline num">
+                上次游玩 {formatLastPlayed(meta?.lastPlayedAt)} · {finding}
+              </p>
+            </div>
+          </div>
+
+          <div className="cd-cockpit-actions">
+            <Button
+              size="lg"
+              variant="secondary"
+              onClick={() => onOpenInstanceDetail(selected.versionId, 'overview')}
+            >
+              <SlidersHorizontal size={15} />
+              <span>实例设置</span>
+            </Button>
+            <Button
+              variant={isRunning ? 'secondary' : 'accent'}
+              size="lg"
+              data-testid="home-launch-btn"
+              disabled={starting || (!isRunning && blocked)}
+              onClick={() => void handleLaunch()}
+              style={{ minWidth: 148, height: 42 }}
+            >
+              {isRunning ? <Stop size={16} weight="fill" /> : <Play size={16} weight="fill" />}
+              <span>{isRunning ? '结束游戏' : starting ? '准备中…' : '启动游戏'}</span>
+            </Button>
+          </div>
+        </div>
+
+        {(isRunning || launchStatus.status === 'error') && (
+          <div className={`cd-status-banner ${launchStatus.status === 'error' ? 'cd-status-banner--error' : ''}`} role="status">
+            <div style={{ minWidth: 0 }}>
+              <strong>{isRunning ? '游戏正在运行' : '上次游戏异常退出'}</strong>
+              <span style={{ marginLeft: 10, fontSize: 13 }}>
+                {isRunning
+                  ? `实例 ${launchStatus.versionId ?? selectedName} · 启动于 ${formatClock(launchStatus.startedAt)} · PID ${launchStatus.pid ?? '—'}`
+                  : (launchStatus.lastError ?? (launchStatus.exitCode != null ? `退出代码 ${launchStatus.exitCode}` : '请查看崩溃日志'))}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant={launchStatus.status === 'error' ? 'primary' : 'secondary'}
+              onClick={() => onOpenInstanceDetail(selected.versionId, 'diagnostics')}
+            >
+              {launchStatus.status === 'error' ? '分析崩溃原因' : '查看实时日志'}
+            </Button>
+          </div>
+        )}
+
+        <div className="cd-readiness-bar" data-testid="home-readiness">
+          {cells.map((cell) => {
+            const inner = (
+              <>
+                <div className="cd-readiness-top">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Dot tone={cell.tone} />
+                    {cell.label}
+                  </span>
+                  {cell.actionLabel && (
+                    <span style={{ color: 'var(--accent)', fontWeight: 500 }}>{cell.actionLabel}</span>
+                  )}
+                </div>
+                <div className="cd-readiness-val truncate num" style={cell.tone === 'negative' ? { color: 'var(--negative)' } : undefined}>
+                  {cell.value}
+                </div>
+                <div className="cd-cell-sub truncate" title={cell.note}>{cell.note}</div>
+              </>
+            );
+            return cell.onClick ? (
+              <button key={cell.key} type="button" className="cd-readiness-cell" onClick={cell.onClick}>
+                {inner}
+              </button>
+            ) : (
+              <div key={cell.key} className="cd-readiness-cell">{inner}</div>
+            );
+          })}
         </div>
       </section>
 
-      <div className="cd-grid-wide cd-grid-2--stretch">
-        <section className="cd-panel" aria-labelledby="others-title">
+      <div className="cd-grid-wide">
+        <section className="cd-panel" aria-labelledby="home-content-title">
           <div className="cd-panel-head">
-            <h2 className="cd-section-title" id="others-title">其他实例</h2>
-            <button type="button" className="cd-text-action" onClick={() => onNavigate('instances')}>
-              全部 {instances.length} 个
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <h2 className="cd-section-title" id="home-content-title">当前实例内容</h2>
+              <Segment
+                label="预览类型"
+                value={previewKind}
+                onChange={setPreviewKind}
+                items={[
+                  { id: 'mods', label: `模组 ${mods.length}` },
+                  { id: 'saves', label: `存档 ${saves.length}` }
+                ]}
+              />
+            </div>
+            <button
+              type="button"
+              className="cd-text-action"
+              onClick={() => onOpenInstanceDetail(selected.versionId, previewKind === 'mods' ? 'content' : 'saves')}
+            >
+              管理全部
             </button>
           </div>
-          {others.length === 0 ? (
-            <p className="cd-empty" style={{ margin: 0 }}>只有这一个实例。可以在下载页再装一个版本。</p>
-          ) : (
-            <div className="cd-rows">
-              {others.map((item) => (
-                <div className="cd-row" key={item.versionId}>
-                  <div style={{ minWidth: 0 }}>
-                    <div className="cd-cell-title truncate">{metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId}</div>
-                    <div className="cd-cell-sub num">
-                      {loaderLabel(item.loaderType)} · {item.minecraftVersion}
-                      {item.missing.length > 0 && <span style={{ color: 'var(--negative)' }}> · 缺少 {item.missing.length} 个文件</span>}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 16, flex: 'none' }}>
-                    <span className="num faint">{formatLastPlayed(metadata[item.versionId]?.lastPlayedAt)}</span>
-                    <button type="button" className="cd-text-action" onClick={() => void onSelectInstance(item.versionId)}>
-                      切换
+
+          {previewKind === 'mods' ? (
+            mods.length === 0 ? (
+              <div className="cd-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span>
+                  {selected.loaderType === 'vanilla'
+                    ? '原版实例不加载模组；如需体验模组，可在下载页安装 Fabric / Forge / NeoForge 版本。'
+                    : '这个实例还没有安装模组。'}
+                </span>
+                <Button size="sm" variant="primary" onClick={() => onNavigate('download')}>
+                  去下载
+                </Button>
+              </div>
+            ) : (
+              <>
+                <div className="cd-rows">
+                  {mods.slice(0, 5).map((m) => {
+                    const primaryMeta = m.metadata?.mods?.[0];
+                    const name = primaryMeta?.displayName?.trim() || m.name || m.guessedName || m.fileName;
+                    const version = primaryMeta?.version?.trim() || m.version || m.guessedVersion;
+                    return (
+                      <div key={m.fileName} className="cd-row">
+                        <div style={{ minWidth: 0 }}>
+                          <div className="cd-cell-title truncate" style={m.enabled ? undefined : { color: 'var(--muted)' }}>
+                            {name}
+                          </div>
+                          <div className="cd-cell-sub truncate num">
+                            {version ? `${version} · ` : ''}{formatBytes(m.sizeBytes)}
+                          </div>
+                        </div>
+                        <ToggleSwitch
+                          label={`${m.enabled ? '停用' : '启用'} ${name}`}
+                          checked={m.enabled}
+                          disabled={togglingMod === m.fileName}
+                          onChange={() => void toggleModInline(m)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                {mods.length > 5 && (
+                  <div style={{ paddingTop: 10, display: 'flex', justifyContent: 'space-between', fontSize: 12 }} className="muted">
+                    <span>已启用 {enabledModCount} / 共 {mods.length} 个模组</span>
+                    <button
+                      type="button"
+                      className="cd-text-action"
+                      style={{ fontSize: 12 }}
+                      onClick={() => onOpenInstanceDetail(selected.versionId, 'content')}
+                    >
+                      查看其余 {mods.length - 5} 个
                     </button>
                   </div>
+                )}
+              </>
+            )
+          ) : saves.length === 0 ? (
+            <p className="cd-empty" style={{ margin: 0 }}>
+              还没有本地世界存档。启动游戏并创建世界后会出现在这里。
+            </p>
+          ) : (
+            <div className="cd-rows">
+              {saves.slice(0, 5).map((s) => (
+                <div key={s.saveName} className="cd-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cd-cell-title truncate">{s.levelName || s.saveName}</div>
+                    <div className="cd-cell-sub num">
+                      上次游玩 {formatLastPlayed(s.lastModified || s.lastPlayed)} · {formatBytes(s.sizeBytes)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="cd-text-action"
+                    onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
+                  >
+                    管理
+                  </button>
                 </div>
               ))}
             </div>
           )}
         </section>
 
-        <section className="cd-panel" aria-labelledby="process-title" style={{ display: 'flex', flexDirection: 'column' }}>
-          <div className="cd-panel-head">
-            <h2 className="cd-section-title" id="process-title">游戏进程</h2>
-            <span className={`cd-pill ${isRunning ? 'cd-pill--accent' : launchStatus.status === 'error' ? 'cd-pill--negative' : ''}`}>
-              {isRunning ? '运行中' : launchStatus.status === 'error' ? '异常退出' : '未运行'}
-            </span>
-          </div>
-          {isRunning || launchStatus.status === 'error' ? (
-            <dl style={{ margin: 0 }}>
-              <div className="cd-kv"><dt>实例</dt><dd className="truncate">{launchStatus.versionId ?? '—'}</dd></div>
-              <div className="cd-kv"><dt>进程 ID</dt><dd>{launchStatus.pid ?? '—'}</dd></div>
-              <div className="cd-kv"><dt>启动时间</dt><dd>{formatClock(launchStatus.startedAt)}</dd></div>
-              <div className="cd-kv">
-                <dt>{isRunning ? '状态' : '退出原因'}</dt>
-                <dd style={launchStatus.status === 'error' ? { color: 'var(--negative)' } : undefined}>
-                  {isRunning ? '运行中' : launchStatus.lastError ?? (launchStatus.exitCode != null ? `退出代码 ${launchStatus.exitCode}` : '未知')}
-                </dd>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <section className="cd-panel" aria-labelledby="quick-tools-title">
+            <div className="cd-panel-head">
+              <h2 className="cd-section-title" id="quick-tools-title">快捷操作</h2>
+            </div>
+            <div className="cd-tools-grid">
+              <button
+                type="button"
+                className="cd-tool-btn"
+                onClick={() => void openDir(() => api.launcher.openInstanceGameDirectory(req), '无法打开游戏目录')}
+              >
+                <FolderOpen size={15} />
+                <span className="truncate">游戏目录</span>
+              </button>
+              <button
+                type="button"
+                className="cd-tool-btn"
+                onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: 'mods' }), '模组文件夹尚不存在')}
+              >
+                <Package size={15} />
+                <span className="truncate">模组目录</span>
+              </button>
+              <button
+                type="button"
+                className="cd-tool-btn"
+                onClick={() => onOpenInstanceDetail(selected.versionId, 'diagnostics')}
+              >
+                <FileText size={15} />
+                <span className="truncate">日志与诊断</span>
+              </button>
+              <button
+                type="button"
+                className="cd-tool-btn"
+                disabled={backingUp}
+                onClick={() => void backupSelected()}
+              >
+                <Archive size={15} />
+                <span className="truncate">{backingUp ? '备份中…' : '备份实例'}</span>
+              </button>
+            </div>
+          </section>
+
+          <section className="cd-panel" aria-labelledby="recent-saves-title">
+            <div className="cd-panel-head">
+              <h2 className="cd-section-title" id="recent-saves-title">最近存档</h2>
+              <button
+                type="button"
+                className="cd-text-action"
+                onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
+              >
+                全部 {saves.length} 个
+              </button>
+            </div>
+            {saves.length === 0 ? (
+              <p className="cd-empty" style={{ margin: 0 }}>还没有本地存档，进入游戏创建世界后会显示在这里。</p>
+            ) : (
+              <div className="cd-rows">
+                {saves.slice(0, 3).map((s) => (
+                  <div className="cd-row" key={s.saveName}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="cd-cell-title truncate">{s.levelName || s.saveName}</div>
+                      <div className="cd-cell-sub num">
+                        {formatLastPlayed(s.lastModified || s.lastPlayed)} · {formatBytes(s.sizeBytes)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="cd-text-action"
+                      onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
+                    >
+                      管理
+                    </button>
+                  </div>
+                ))}
               </div>
-            </dl>
-          ) : (
-            <p className="cd-subline" style={{ margin: 0 }}>
-              游戏没有在运行。启动后这里会显示进程信息；如果游戏闪退，原因也会出现在这里。
-            </p>
-          )}
-          <div className="cd-actions" style={{ marginTop: 'auto', paddingTop: 16 }}>
-            <Button
-              size="sm"
-              variant={launchStatus.status === 'error' ? 'primary' : 'secondary'}
-              onClick={() => onOpenInstanceDetail(selected.versionId)}
-            >
-              {launchStatus.status === 'error' ? '分析崩溃原因' : '日志与诊断'}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => void openGameDir()}>
-              打开游戏目录
-            </Button>
-          </div>
-        </section>
+            )}
+          </section>
+        </div>
       </div>
     </div>
   );

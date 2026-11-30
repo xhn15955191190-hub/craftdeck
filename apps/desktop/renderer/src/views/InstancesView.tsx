@@ -1,16 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
+import { CaretRight, FolderOpen, MagnifyingGlass, Play, SlidersHorizontal, Stop } from '@phosphor-icons/react';
 import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
-import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
+import type {
+  LauncherSettings,
+  LauncherVersionInfo,
+  MinecraftLauncherSnapshot
+} from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
-import { Badge, Button, EmptyState, Tabs } from '../components/UiPrimitives.js';
+import { Badge, Button, EmptyState, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatLastPlayed, loaderLabel, sanitizeInstanceId } from '../format.js';
 import { InstanceDetailView, type DetailTab } from './InstanceDetailView.js';
 
 type Filter = 'all' | 'modded' | 'vanilla';
+type LayoutMode = 'cards' | 'list';
 
 export function InstancesView({
   api,
@@ -22,6 +27,8 @@ export function InstancesView({
   detailInitialTab = 'overview',
   onSelectDetailId,
   onActivateInstance,
+  onLaunchInstance,
+  launchStatus,
   onPackInstallStarted,
   onNavigate,
   onRefresh,
@@ -36,6 +43,8 @@ export function InstancesView({
   detailInitialTab?: DetailTab;
   onSelectDetailId: (id: string | null) => void;
   onActivateInstance: (versionId: string) => Promise<void>;
+  onLaunchInstance?: (versionId: string) => void;
+  launchStatus?: MinecraftLauncherSnapshot;
   onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onNavigate: (tab: NavTabId) => void;
   onRefresh: () => Promise<void>;
@@ -43,6 +52,7 @@ export function InstancesView({
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [layout, setLayout] = useState<LayoutMode>('cards');
 
   const counts = useMemo(() => ({
     all: instances.length,
@@ -59,8 +69,12 @@ export function InstancesView({
         const customName = metadata[i.versionId]?.displayName ?? '';
         return `${customName} ${i.versionId} ${i.versionName} ${i.minecraftVersion} ${i.loaderType}`.toLowerCase().includes(q);
       })
-      .sort((a, b) => (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? ''));
-  }, [instances, filter, query, metadata]);
+      .sort((a, b) => {
+        if (a.versionId === settings.selectedVersionId) return -1;
+        if (b.versionId === settings.selectedVersionId) return 1;
+        return (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? '');
+      });
+  }, [instances, filter, query, metadata, settings.selectedVersionId]);
 
   const activeDetail = detailId ? instances.find((i) => i.versionId === detailId) : undefined;
   if (activeDetail) {
@@ -103,12 +117,23 @@ export function InstancesView({
     }
   }
 
+  async function openDir(versionId: string) {
+    try {
+      const err = await api.launcher.openInstanceGameDirectory({ minecraftRoot: settings.minecraftRoot, versionId });
+      if (err) onNotify(err);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '无法打开游戏目录'));
+    }
+  }
+
+  const runningId = launchStatus?.status === 'running' ? launchStatus.versionId : undefined;
+
   return (
     <div className="cd-view" data-testid="view-instances">
       <div className="cd-title-row">
         <div>
           <h1 className="cd-title">实例</h1>
-          <p className="cd-subline">每个实例有自己的版本、加载器、模组和存档。</p>
+          <p className="cd-subline">每个实例相互独立，可直接在卡片上启动、打开目录或进入管理。</p>
         </div>
         <div className="cd-actions">
           <Button onClick={() => void importPack()}>导入整合包</Button>
@@ -134,75 +159,158 @@ export function InstancesView({
               { id: 'vanilla', label: '原版', count: counts.vanilla }
             ]}
           />
-          <div className="cd-panel-head" style={{ margin: 0 }}>
-            <label className="cd-search">
+          <div className="cd-filter-row">
+            <label className="cd-search" style={{ width: 280 }}>
               <MagnifyingGlass size={14} />
               <input
                 className="cd-input"
                 aria-label="搜索实例"
-                placeholder="搜索名称或版本"
+                placeholder="搜索名称、版本或加载器"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </label>
-            <span className="muted num">{rows.length} 个实例</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span className="muted num" style={{ fontSize: 13 }}>{rows.length} 个实例</span>
+              <Segment
+                label="视图"
+                value={layout}
+                onChange={setLayout}
+                items={[
+                  { id: 'cards', label: '卡片' },
+                  { id: 'list', label: '列表' }
+                ]}
+              />
+            </div>
           </div>
 
-          <table className="cd-table">
-            <colgroup>
-              <col style={{ width: '42%' }} />
-              <col style={{ width: '15%' }} />
-              <col style={{ width: '18%' }} />
-              <col style={{ width: '19%' }} />
-              <col style={{ width: 32 }} />
-            </colgroup>
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th>加载器</th>
-                <th>状态</th>
-                <th className="num">上次游玩</th>
-                <th aria-label="打开" />
-              </tr>
-            </thead>
-            <tbody>
+          {rows.length === 0 ? (
+            <p className="cd-empty" style={{ margin: 0 }}>没有符合“{query}”的实例。</p>
+          ) : layout === 'cards' ? (
+            <div className="cd-inst-grid">
               {rows.map((item) => {
                 const current = item.versionId === settings.selectedVersionId;
+                const isRunningThis = runningId === item.versionId;
+                const displayName = metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId;
+                const lastPlayed = formatLastPlayed(metadata[item.versionId]?.lastPlayedAt);
                 return (
-                  <tr
+                  <article
                     key={item.versionId}
-                    className="is-clickable"
-                    tabIndex={0}
-                    onClick={() => onSelectDetailId(item.versionId)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') onSelectDetailId(item.versionId); }}
+                    className={`cd-inst-card ${current ? 'is-current' : ''}`}
                   >
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <span className="cd-cell-title truncate">{metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId}</span>
-                        {current && <Badge tone="accent">当前</Badge>}
+                    <div
+                      className="cd-inst-card-head"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => onSelectDetailId(item.versionId)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectDetailId(item.versionId); } }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                        <div className="cd-project-icon cd-project-icon--fallback" aria-hidden="true">
+                          {displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span className="cd-cell-title truncate" style={{ fontSize: 15 }}>{displayName}</span>
+                            {current && <Badge tone="accent">当前</Badge>}
+                          </div>
+                          <div className="cd-cell-sub num" style={{ marginTop: 2 }}>
+                            {loaderLabel(item.loaderType)} · Minecraft {item.minecraftVersion} · 上次游玩 {lastPlayed}
+                          </div>
+                        </div>
                       </div>
-                      <div className="cd-cell-sub num">Minecraft {item.minecraftVersion}</div>
-                    </td>
-                    <td>{loaderLabel(item.loaderType)}</td>
-                    <td>
-                      {item.missing.length > 0
-                        ? <Badge tone="negative">缺少 {item.missing.length} 个文件</Badge>
-                        : <span className="muted">可以启动</span>}
-                    </td>
-                    <td className="num muted">{formatLastPlayed(metadata[item.versionId]?.lastPlayedAt)}</td>
-                    <td style={{ textAlign: 'right' }}><CaretRight size={14} className="faint" /></td>
-                  </tr>
+                      {item.missing.length > 0 && (
+                        <Badge tone="negative">缺 {item.missing.length} 个</Badge>
+                      )}
+                    </div>
+
+                    <div className="cd-inst-card-foot">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {onLaunchInstance && (
+                          <Button
+                            size="sm"
+                            variant={current && !isRunningThis ? 'accent' : 'secondary'}
+                            disabled={!isRunningThis && item.missing.length > 0}
+                            onClick={() => onLaunchInstance(item.versionId)}
+                          >
+                            {isRunningThis ? <Stop size={13} weight="fill" /> : <Play size={13} weight="fill" />}
+                            <span>{isRunningThis ? '结束' : '启动'}</span>
+                          </Button>
+                        )}
+                        <Button size="sm" variant="ghost" onClick={() => onSelectDetailId(item.versionId)}>
+                          <SlidersHorizontal size={13} />
+                          <span>管理</span>
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => void openDir(item.versionId)}>
+                          <FolderOpen size={13} />
+                          <span>目录</span>
+                        </Button>
+                      </div>
+                      {!current && (
+                        <button
+                          type="button"
+                          className="cd-text-action"
+                          style={{ fontSize: 12, color: 'var(--muted)' }}
+                          onClick={() => void onActivateInstance(item.versionId)}
+                        >
+                          设为当前
+                        </button>
+                      )}
+                    </div>
+                  </article>
                 );
               })}
-              {rows.length === 0 && (
+            </div>
+          ) : (
+            <table className="cd-table">
+              <colgroup>
+                <col style={{ width: '42%' }} />
+                <col style={{ width: '15%' }} />
+                <col style={{ width: '18%' }} />
+                <col style={{ width: '19%' }} />
+                <col style={{ width: 32 }} />
+              </colgroup>
+              <thead>
                 <tr>
-                  <td colSpan={5}>
-                    <span className="muted">没有符合“{query}”的实例。</span>
-                  </td>
+                  <th>名称</th>
+                  <th>加载器</th>
+                  <th>状态</th>
+                  <th className="num">上次游玩</th>
+                  <th aria-label="打开" />
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((item) => {
+                  const current = item.versionId === settings.selectedVersionId;
+                  return (
+                    <tr
+                      key={item.versionId}
+                      className="is-clickable"
+                      tabIndex={0}
+                      onClick={() => onSelectDetailId(item.versionId)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') onSelectDetailId(item.versionId); }}
+                    >
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <span className="cd-cell-title truncate">{metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId}</span>
+                          {current && <Badge tone="accent">当前</Badge>}
+                        </div>
+                        <div className="cd-cell-sub num">Minecraft {item.minecraftVersion}</div>
+                      </td>
+                      <td>{loaderLabel(item.loaderType)}</td>
+                      <td>
+                        {item.missing.length > 0
+                          ? <Badge tone="negative">缺少 {item.missing.length} 个文件</Badge>
+                          : <span className="muted">可以启动</span>}
+                      </td>
+                      <td className="num muted">{formatLastPlayed(metadata[item.versionId]?.lastPlayedAt)}</td>
+                      <td style={{ textAlign: 'right' }}><CaretRight size={14} className="faint" /></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
     </div>

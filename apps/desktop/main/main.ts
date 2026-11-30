@@ -428,10 +428,10 @@ async function createMainWindow(): Promise<BrowserWindow> {
 
   const win = new BrowserWindow({
     title: 'CraftDeck',
-    width: 1080,
-    height: 680,
-    minWidth: 920,
-    minHeight: 600,
+    width: 1180,
+    height: 740,
+    minWidth: 940,
+    minHeight: 620,
     frame: false,
     titleBarStyle: 'hidden',
     backgroundColor: isDark ? '#111318' : '#f2f4f7',

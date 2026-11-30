@@ -81,6 +81,7 @@ export function DownloadView({
   const [loadingCatalog, setLoadingCatalog] = useState(!cachedCatalog);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [channel, setChannel] = useState<'release' | 'snapshot'>('release');
+  const [versionQuery, setVersionQuery] = useState('');
   const [mcVersion, setMcVersion] = useState(cachedCatalog?.latest.release ?? '');
   const [loader, setLoader] = useState<Loader>('fabric');
   const initialLoaderKey = cachedCatalog?.latest.release ? `${cachedCatalog.latest.release}:fabric` : '';
@@ -194,10 +195,13 @@ export function DownloadView({
     return () => { live = false; };
   }, [api, mcVersion, loader]);
 
-  const versions = useMemo(
-    () => (catalog?.versions ?? []).filter((v) => (channel === 'release' ? v.type === 'release' : v.type === 'snapshot')).slice(0, 60),
-    [catalog, channel]
-  );
+  const versions = useMemo(() => {
+    const q = versionQuery.trim().toLowerCase();
+    return (catalog?.versions ?? [])
+      .filter((v) => (channel === 'release' ? v.type === 'release' : v.type === 'snapshot'))
+      .filter((v) => !q || v.id.toLowerCase().includes(q))
+      .slice(0, q ? 100 : 80);
+  }, [catalog, channel, versionQuery]);
 
   const defaultName = `${mcVersion}${loader === 'vanilla' ? '' : `-${loader}`}`;
 
@@ -452,28 +456,6 @@ export function DownloadView({
                   : '先安装一个实例，再为它添加模组、光影或材质包。'}
           </p>
         </div>
-        {tab === 'content' && kind !== 'modpack' && instances.length > 0 && (
-          <div className="cd-actions">
-            <select
-              className="cd-select"
-              style={{ width: 196, height: 34 }}
-              aria-label="安装目标实例"
-              value={target?.versionId ?? ''}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setTargetId(nextId);
-                const nextInst = instances.find((i) => i.versionId === nextId);
-                if (nextInst) void runSearch({ targetOverride: nextInst });
-              }}
-            >
-              {instances.map((item) => (
-                <option key={item.versionId} value={item.versionId}>
-                  安装到：{instanceLabel(item, metadata)}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
       </div>
 
       <Tabs
@@ -489,14 +471,26 @@ export function DownloadView({
       {tab === 'game' ? (
         <div className="cd-grid-wide">
           <section className="cd-panel" aria-labelledby="versions-title">
-            <div className="cd-panel-head">
+            <div className="cd-panel-head" style={{ flexWrap: 'wrap' }}>
               <h2 className="cd-section-title" id="versions-title">Minecraft 版本</h2>
-              <Segment
-                label="版本类型"
-                value={channel}
-                onChange={setChannel}
-                items={[{ id: 'release', label: '正式版' }, { id: 'snapshot', label: '快照' }]}
-              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <label className="cd-search" style={{ width: 170 }}>
+                  <MagnifyingGlass size={14} />
+                  <input
+                    className="cd-input"
+                    aria-label="筛选游戏版本"
+                    placeholder="筛选，如 1.20.1"
+                    value={versionQuery}
+                    onChange={(e) => setVersionQuery(e.target.value)}
+                  />
+                </label>
+                <Segment
+                  label="版本类型"
+                  value={channel}
+                  onChange={setChannel}
+                  items={[{ id: 'release', label: '正式版' }, { id: 'snapshot', label: '快照' }]}
+                />
+              </div>
             </div>
             {catalogError ? (
               <div className="cd-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
@@ -504,7 +498,7 @@ export function DownloadView({
                 <Button size="sm" onClick={() => loadCatalog(true)}>重试</Button>
               </div>
             ) : (
-              <div style={{ maxHeight: 380, overflowY: 'auto' }}>
+              <div style={{ maxHeight: 'calc(100vh - 290px)', minHeight: 340, overflowY: 'auto' }}>
                 <table className="cd-table">
                   <thead>
                     <tr>
@@ -530,7 +524,7 @@ export function DownloadView({
                       </tr>
                     ))}
                     {versions.length === 0 && (
-                      <tr><td colSpan={2}><span className="muted">{loadingCatalog ? '正在读取版本列表…' : '没有这一类版本。'}</span></td></tr>
+                      <tr><td colSpan={2}><span className="muted">{loadingCatalog ? '正在读取版本列表…' : '没有匹配这一条件的版本。'}</span></td></tr>
                     )}
                   </tbody>
                 </table>
@@ -540,16 +534,31 @@ export function DownloadView({
 
           <section className="cd-panel" aria-labelledby="install-title" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <h2 className="cd-section-title num" id="install-title">安装 {mcVersion || '…'}</h2>
-            <label className="cd-field">
+            <div className="cd-field">
               <span>加载器</span>
-              <select className="cd-select" value={loader} onChange={(e) => setLoader(e.target.value as Loader)}>
-                <option value="vanilla">原版（不装模组）</option>
-                <option value="fabric">Fabric</option>
-                <option value="forge">Forge</option>
-                <option value="neoforge">NeoForge</option>
-                <option value="quilt">Quilt</option>
-              </select>
-            </label>
+              <div className="cd-loader-grid" role="radiogroup" aria-label="选择加载器">
+                {(
+                  [
+                    ['fabric', 'Fabric'],
+                    ['forge', 'Forge'],
+                    ['neoforge', 'NeoForge'],
+                    ['vanilla', '原版'],
+                    ['quilt', 'Quilt']
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={loader === id}
+                    className={`cd-loader-tile ${loader === id ? 'is-active' : ''}`}
+                    onClick={() => setLoader(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             {loader !== 'vanilla' && (
               <label className="cd-field">
                 <span>{loaderLabel(loader)} 版本</span>
@@ -571,58 +580,82 @@ export function DownloadView({
               <dd className="truncate" title={settings.minecraftRoot}>{shortPath(settings.minecraftRoot, 2) || '未设置游戏目录'}</dd>
             </div>
             <Button
-              variant="primary"
+              variant="accent"
+              size="lg"
               disabled={installing || !mcVersion || !settings.minecraftRoot || (loader !== 'vanilla' && !loaderVersion)}
               onClick={() => void installGame()}
             >
-              {installing ? '正在提交…' : '安装'}
+              {installing ? '正在提交…' : `安装 ${instanceName.trim() || defaultName}`}
             </Button>
           </section>
         </div>
       ) : (
         <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <form
-            className="cd-panel-head"
-            style={{ margin: 0, flexWrap: 'wrap', justifyContent: 'flex-start' }}
+            className="cd-filter-stack"
             onSubmit={(e) => { e.preventDefault(); void runSearch({ force: true }); }}
           >
-            <label className="cd-search" style={{ width: 300 }}>
-              <MagnifyingGlass size={14} />
-              <input
-                className="cd-input"
-                aria-label="搜索资源"
-                placeholder={KIND_PLACEHOLDERS[kind]}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
+            <div className="cd-filter-row" style={{ flexWrap: 'nowrap' }}>
+              <label className="cd-search" style={{ flex: 1, width: 'auto' }}>
+                <MagnifyingGlass size={14} />
+                <input
+                  className="cd-input"
+                  aria-label="搜索资源"
+                  placeholder={KIND_PLACEHOLDERS[kind]}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+              <select
+                className="cd-select"
+                style={{ width: 136, height: 34, flex: 'none' }}
+                aria-label="来源"
+                value={provider}
+                onChange={(e) => {
+                  const next = e.target.value as ContentSearchProvider;
+                  setProvider(next);
+                  void runSearch({ provider: next });
+                }}
+              >
+                <option value="all">全部（聚合）</option>
+                <option value="modrinth">Modrinth</option>
+                <option value="curseforge">CurseForge</option>
+              </select>
+              <Button type="submit" variant="primary" disabled={searching}>{searching ? '搜索中…' : '搜索'}</Button>
+            </div>
+            <div className="cd-filter-row">
+              <Segment
+                label="资源类型"
+                value={kind}
+                onChange={(next) => { setKind(next); void runSearch({ kind: next }); }}
+                items={(Object.keys(KIND_LABELS) as SearchKind[]).map((id) => ({ id, label: KIND_LABELS[id] }))}
               />
-            </label>
-            <Segment
-              label="资源类型"
-              value={kind}
-              onChange={(next) => { setKind(next); void runSearch({ kind: next }); }}
-              items={(Object.keys(KIND_LABELS) as SearchKind[]).map((id) => ({ id, label: KIND_LABELS[id] }))}
-            />
-            <select
-              className="cd-select"
-              style={{ width: 136, height: 34 }}
-              aria-label="来源"
-              value={provider}
-              onChange={(e) => {
-                const next = e.target.value as ContentSearchProvider;
-                setProvider(next);
-                void runSearch({ provider: next });
-              }}
-            >
-              <option value="all">全部（聚合）</option>
-              <option value="modrinth">Modrinth</option>
-              <option value="curseforge">CurseForge</option>
-            </select>
-            <Button type="submit" variant="primary" disabled={searching}>{searching ? '搜索中…' : '搜索'}</Button>
+              {kind !== 'modpack' && instances.length > 0 && (
+                <select
+                  className="cd-select"
+                  style={{ width: 210, height: 34 }}
+                  aria-label="安装目标实例"
+                  value={target?.versionId ?? ''}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setTargetId(nextId);
+                    const nextInst = instances.find((i) => i.versionId === nextId);
+                    if (nextInst) void runSearch({ targetOverride: nextInst });
+                  }}
+                >
+                  {instances.map((item) => (
+                    <option key={item.versionId} value={item.versionId}>
+                      安装到：{instanceLabel(item, metadata)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
           </form>
 
           {isVanillaModSearch && (
             <div className="cd-notice" role="status">
-              <span>当前目标实例是原版（不支持模组），结果未按加载器过滤；请先在右上角切换为 Fabric / Forge / NeoForge 实例再安装模组。</span>
+              <span>当前目标实例是原版（不支持模组），结果未按加载器过滤；请先在右侧切换为 Fabric / Forge / NeoForge 实例再安装模组。</span>
             </div>
           )}
 
@@ -637,97 +670,79 @@ export function DownloadView({
             </p>
           ) : (
             <>
-              <table className="cd-table">
-                <colgroup>
-                  <col style={{ width: '58%' }} />
-                  <col style={{ width: '14%' }} />
-                  <col style={{ width: '14%' }} />
-                  <col style={{ width: '14%' }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>名称</th>
-                    <th>来源</th>
-                    <th className="num">下载量</th>
-                    <th aria-label="操作" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {results.map((p) => {
-                    const desc = p.chineseDescription || p.description;
-                    const projectKey = `${p.provider}:${p.id}`;
-                    const installed = installedKeys.has(projectKey);
-                    const showIcon = Boolean(p.iconUrl) && !brokenIcons.has(projectKey);
-                    const fallbackChar = (p.chineseTitle || p.title).slice(0, 1).toUpperCase();
-                    return (
-                      <tr
-                        key={`${p.provider}-${p.id}`}
-                        className="is-clickable"
-                        tabIndex={0}
-                        onClick={() => setSelectedProject(p)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setSelectedProject(p);
-                          }
-                        }}
-                      >
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                            {showIcon ? (
-                              <img
-                                src={p.iconUrl}
-                                alt=""
-                                className="cd-project-icon cd-project-icon--sm"
-                                loading="lazy"
-                                onError={() => setBrokenIcons((prev) => new Set(prev).add(projectKey))}
-                              />
-                            ) : (
-                              <div className="cd-project-icon cd-project-icon--sm cd-project-icon--fallback" aria-hidden="true">
-                                {fallbackChar}
-                              </div>
-                            )}
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div className="cd-cell-title truncate" title={p.chineseTitle ? `${p.chineseTitle} (${p.title})` : p.title}>
-                                {p.chineseTitle ? (
-                                  <>
-                                    {p.chineseTitle}{' '}
-                                    <span className="muted" style={{ fontWeight: 400 }}>{p.title}</span>
-                                  </>
-                                ) : p.title}
-                              </div>
-                              <div className="cd-cell-sub truncate" title={p.description}>
-                                {desc}
-                              </div>
-                            </div>
-                          </div>
-                        </td>
-                        <td><Badge>{p.provider === 'modrinth' ? 'Modrinth' : 'CurseForge'}</Badge></td>
-                        <td className="num muted">{formatCount(p.downloads)}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10 }}>
-                            {installed ? (
-                              <Badge tone="accent">已安装</Badge>
-                            ) : (
-                              <button
-                                type="button"
-                                className="cd-text-action"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void installProject(p);
-                                }}
-                              >
-                                安装
-                              </button>
-                            )}
-                            <CaretRight size={14} className="faint" aria-hidden="true" />
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <div className="cd-res-list">
+                {results.map((p) => {
+                  const desc = p.chineseDescription || p.description;
+                  const projectKey = `${p.provider}:${p.id}`;
+                  const installed = installedKeys.has(projectKey);
+                  const showIcon = Boolean(p.iconUrl) && !brokenIcons.has(projectKey);
+                  const fallbackChar = (p.chineseTitle || p.title).slice(0, 1).toUpperCase();
+                  return (
+                    <article
+                      key={`${p.provider}-${p.id}`}
+                      className="cd-res-card"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedProject(p)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedProject(p);
+                        }
+                      }}
+                    >
+                      {showIcon ? (
+                        <img
+                          src={p.iconUrl}
+                          alt=""
+                          className="cd-project-icon"
+                          style={{ width: 44, height: 44 }}
+                          loading="lazy"
+                          onError={() => setBrokenIcons((prev) => new Set(prev).add(projectKey))}
+                        />
+                      ) : (
+                        <div className="cd-project-icon cd-project-icon--fallback" style={{ width: 44, height: 44, fontSize: 16 }} aria-hidden="true">
+                          {fallbackChar}
+                        </div>
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <span className="cd-cell-title truncate" style={{ fontSize: 15 }} title={p.chineseTitle ? `${p.chineseTitle} (${p.title})` : p.title}>
+                            {p.chineseTitle ? (
+                              <>
+                                {p.chineseTitle}{' '}
+                                <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>{p.title}</span>
+                              </>
+                            ) : p.title}
+                          </span>
+                        </div>
+                        <div className="cd-res-desc" title={p.description}>{desc}</div>
+                        <div className="cd-res-meta">
+                          <Badge>{p.provider === 'modrinth' ? 'Modrinth' : 'CurseForge'}</Badge>
+                          <span className="num">下载 {formatCount(p.downloads)}</span>
+                          {p.author && <span className="truncate">作者 {p.author}</span>}
+                        </div>
+                      </div>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                        {installed ? (
+                          <Badge tone="accent">已安装</Badge>
+                        ) : (
+                          <Button
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void installProject(p);
+                            }}
+                          >
+                            安装
+                          </Button>
+                        )}
+                        <CaretRight size={15} className="faint" aria-hidden="true" />
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
               <div className="cd-panel-head" style={{ margin: 0 }}>
                 <span className="muted num">已显示 {results.length} / {formatCount(pageState.total)} 项</span>
                 {hasMore && (

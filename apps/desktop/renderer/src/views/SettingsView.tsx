@@ -5,8 +5,10 @@ import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeMan
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
-import { Badge, Button, Segment, ToggleSwitch } from '../components/UiPrimitives.js';
+import { Badge, Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
 import { clearDownloadViewCaches } from './DownloadView.js';
+
+type SettingsGroup = 'all' | 'general' | 'runtime' | 'services' | 'about';
 
 function Section({
   title,
@@ -58,6 +60,7 @@ export function SettingsView({
   onNotify: (msg: string) => void;
 }) {
   const [memory, setMemory] = useState(String(settings.maxMemoryMb));
+  const [group, setGroup] = useState<SettingsGroup>('all');
   const [msClientId, setMsClientId] = useState('');
   const [savedMsClientId, setSavedMsClientId] = useState('');
   const [cfKey, setCfKey] = useState('');
@@ -145,6 +148,8 @@ export function SettingsView({
   const javaKnown = javaRuntimes.some((j) => j.path === settings.javaPath);
   const msDirty = msClientId.trim() !== savedMsClientId;
 
+  const show = (g: Exclude<SettingsGroup, 'all'>) => group === 'all' || group === g;
+
   return (
     <div className="cd-view" data-testid="view-settings">
       <div className="cd-title-row">
@@ -154,8 +159,22 @@ export function SettingsView({
         </div>
       </div>
 
+      <Tabs
+        label="设置分类"
+        value={group}
+        onChange={setGroup}
+        items={[
+          { id: 'all', label: '全部' },
+          { id: 'general', label: '外观与行为' },
+          { id: 'runtime', label: '游戏与下载' },
+          { id: 'services', label: '账号与服务' },
+          { id: 'about', label: '实验与关于' }
+        ]}
+      />
+
       <div className="cd-settings">
-        <Section title="外观" description="浅色是默认主题。跟随系统会随 Windows 的设置切换。">
+        {show('general') && (
+        <Section title="外观与窗口" description="浅色是默认主题。跟随系统会随 Windows 的设置切换。">
           <Segment
             label="界面主题"
             value={settings.theme ?? 'light'}
@@ -181,17 +200,10 @@ export function SettingsView({
             <span className="cd-field-help">游戏运行期间直接关闭窗口也会自动缩入托盘，不会强杀正在运行的 Minecraft。</span>
           </div>
         </Section>
+        )}
 
-        <Section title="账号" description="启动游戏时使用的账号。支持离线、微软正版和外置登录。">
-          <div className="cd-switch-row" style={{ alignItems: 'center' }}>
-            <div style={{ minWidth: 0 }}>
-              <div className="cd-cell-title truncate">{active?.profile.name ?? settings.playerName}</div>
-              <div className="cd-cell-sub">{providerLabel(active?.provider, active?.serverName)}</div>
-            </div>
-            <Button onClick={onOpenAccountDrawer}>管理账号</Button>
-          </div>
-        </Section>
-
+        {show('runtime') && (
+        <>
         <Section title="游戏目录" description="CraftDeck 从这个 .minecraft 目录读取和安装实例。">
           <div style={{ display: 'flex', gap: 8 }}>
             <input
@@ -250,6 +262,20 @@ export function SettingsView({
               { id: 'official', label: '官方' }
             ]}
           />
+        </Section>
+        </>
+        )}
+
+        {show('services') && (
+        <>
+        <Section title="账号" description="启动游戏时使用的账号。支持离线、微软正版和外置登录。">
+          <div className="cd-switch-row" style={{ alignItems: 'center' }}>
+            <div style={{ minWidth: 0 }}>
+              <div className="cd-cell-title truncate">{active?.profile.name ?? settings.playerName}</div>
+              <div className="cd-cell-sub">{providerLabel(active?.provider, active?.serverName)}</div>
+            </div>
+            <Button onClick={onOpenAccountDrawer}>管理账号</Button>
+          </div>
         </Section>
 
         <Section
@@ -312,7 +338,11 @@ export function SettingsView({
             </span>
           </div>
         </Section>
+        </>
+        )}
 
+        {show('about') && (
+        <>
         <Section title="实验室" description="还在打磨的功能，默认关闭。" testId="settings-lab-section">
           <div className="cd-switch-row">
             <div>
@@ -353,6 +383,8 @@ export function SettingsView({
             ))}
           </div>
         </Section>
+        </>
+        )}
       </div>
     </div>
   );

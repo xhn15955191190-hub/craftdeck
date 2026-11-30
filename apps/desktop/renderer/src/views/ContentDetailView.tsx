@@ -567,25 +567,44 @@ export function ContentDetailView({
 
   return (
     <div className="cd-view" data-testid="view-content-detail">
-      <div className="cd-title-row">
-        <div style={{ minWidth: 0 }}>
-          <div className="cd-crumbs">
-            <button type="button" onClick={onBack}>下载</button>
-            <span>/</span>
-            <button type="button" onClick={onBack}>{KIND_LABELS[project.kind]}</button>
-            <span>/</span>
-            <span className="truncate">{titleZh || titleEn}</span>
-          </div>
+      <div className="cd-title-row" style={{ alignItems: 'center' }}>
+        <div className="cd-crumbs" style={{ margin: 0 }}>
+          <button type="button" onClick={onBack}>下载</button>
+          <span>/</span>
+          <button type="button" onClick={onBack}>{KIND_LABELS[project.kind]}</button>
+          <span>/</span>
+          <span className="truncate">{titleZh || titleEn}</span>
+        </div>
+        <Button size="sm" onClick={onBack}>
+          <ArrowLeft size={14} /> 返回列表
+        </Button>
+      </div>
+
+      {isVanillaMod && (
+        <div className="cd-notice" role="status">
+          <span>当前目标实例是原版（不支持模组），请在右侧栏切换到 Fabric / Forge / NeoForge 实例后再安装。</span>
+        </div>
+      )}
+
+      {detailError && (
+        <div className="cd-notice" role="status">
+          <span>{detailError}</span>
+        </div>
+      )}
+
+      <div className="cd-detail-layout">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0 }}>
           <div className="cd-project-head">
             {iconUrl ? (
               <img
                 src={iconUrl}
                 alt=""
                 className="cd-project-icon"
+                style={{ width: 56, height: 56 }}
                 onError={() => setIconFailed(true)}
               />
             ) : (
-              <div className="cd-project-icon cd-project-icon--fallback" aria-hidden="true">
+              <div className="cd-project-icon cd-project-icon--fallback" style={{ width: 56, height: 56, fontSize: 22 }} aria-hidden="true">
                 {(titleZh || titleEn).slice(0, 1).toUpperCase()}
               </div>
             )}
@@ -603,120 +622,18 @@ export function ContentDetailView({
               </p>
             </div>
           </div>
-        </div>
 
-        <div className="cd-actions">
-          <Button size="sm" onClick={onBack}>
-            <ArrowLeft size={14} /> 返回列表
-          </Button>
-          {!isModpack && instances.length > 0 && (
-            <select
-              className="cd-select"
-              style={{ width: 176, height: 34 }}
-              aria-label="安装目标实例"
-              value={target?.versionId ?? ''}
-              onChange={(e) => onTargetChange(e.target.value)}
-            >
-              {instances.map((item) => (
-                <option key={item.versionId} value={item.versionId}>
-                  装入：{instanceLabel(item, metadata)}
-                </option>
-              ))}
-            </select>
-          )}
-          <Button
-            variant="accent"
-            disabled={installingId !== null || (!isModpack && (!target || isVanillaMod))}
-            onClick={() => void installVersion()}
-          >
-            <DownloadSimple size={15} />
-            {installingId === 'latest'
-              ? '正在提交…'
-              : isModpack
-                ? '安装为新实例'
-                : installed
-                  ? '重新安装最新版'
-                  : '安装最新版本'}
-          </Button>
-        </div>
-      </div>
+          <Tabs
+            label="资源详情标签"
+            value={tab}
+            onChange={setTab}
+            items={[
+              { id: 'overview', label: '简介与预览' },
+              { id: 'versions', label: '版本列表', count: versions.length || undefined }
+            ]}
+          />
 
-      {isVanillaMod && (
-        <div className="cd-notice" role="status">
-          <span>当前目标实例是原版（不支持模组），请在右上角切换到 Fabric / Forge / NeoForge 实例后再安装。</span>
-        </div>
-      )}
-
-      {detailError && (
-        <div className="cd-notice" role="status">
-          <span>{detailError}</span>
-        </div>
-      )}
-
-      <div className="cd-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
-        <div>
-          <div className="cd-strip-label">下载量</div>
-          <div className="cd-strip-value num">{formatCount(detail?.downloads ?? project.downloads)}</div>
-          <div className="cd-strip-note">
-            {detail?.followers !== undefined ? `关注 ${formatCount(detail.followers)}` : project.provider === 'modrinth' ? 'Modrinth 统计' : 'CurseForge 统计'}
-          </div>
-        </div>
-        <div>
-          <div className="cd-strip-label">最近更新</div>
-          <div className="cd-strip-value num">{detail?.updated ? formatIsoDate(detail.updated) : (loadingDetail ? '…' : '—')}</div>
-          <div className="cd-strip-note">{detail?.published ? `发布于 ${formatIsoDate(detail.published)}` : '发布时间见原站'}</div>
-        </div>
-        <div>
-          <div className="cd-strip-label">运行环境</div>
-          <div className="cd-strip-value" style={{ fontSize: 15 }}>{envSummary}</div>
-          <div className="cd-strip-note">{detail?.license ? `协议：${detail.license}` : '见原站说明'}</div>
-        </div>
-        <div>
-          <div className="cd-strip-label">支持版本</div>
-          <div className="cd-strip-value num truncate" style={{ fontSize: 15 }} title={versionRangeText}>{versionRangeText}</div>
-          <div className="cd-strip-note truncate" title={loadersSummary}>{loadersSummary}</div>
-        </div>
-      </div>
-
-      <div className="cd-links-bar">
-        {websiteUrl && (
-          <Button size="sm" onClick={() => openLink(websiteUrl)}>
-            <ArrowSquareOut size={14} /> {project.provider === 'modrinth' ? 'Modrinth 主页' : 'CurseForge 主页'}
-          </Button>
-        )}
-        {mcmodUrl && (
-          <Button size="sm" onClick={() => openLink(mcmodUrl)}>
-            <ArrowSquareOut size={14} /> MC百科词条
-          </Button>
-        )}
-        {detail?.links.wiki && (
-          <Button size="sm" variant="ghost" onClick={() => openLink(detail.links.wiki!)}>
-            <ArrowSquareOut size={14} /> Wiki 文档
-          </Button>
-        )}
-        {detail?.links.source && (
-          <Button size="sm" variant="ghost" onClick={() => openLink(detail.links.source!)}>
-            <ArrowSquareOut size={14} /> 开源代码
-          </Button>
-        )}
-        {detail?.links.issues && (
-          <Button size="sm" variant="ghost" onClick={() => openLink(detail.links.issues!)}>
-            <ArrowSquareOut size={14} /> 问题反馈
-          </Button>
-        )}
-      </div>
-
-      <Tabs
-        label="资源详情标签"
-        value={tab}
-        onChange={setTab}
-        items={[
-          { id: 'overview', label: '简介与预览' },
-          { id: 'versions', label: '版本列表', count: versions.length || undefined }
-        ]}
-      />
-
-      {tab === 'overview' ? (
+          {tab === 'overview' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <section className="cd-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <h2 className="cd-section-title">摘要</h2>
@@ -912,6 +829,129 @@ export function ContentDetailView({
           )}
         </section>
       )}
+        </div>
+
+        <aside className="cd-detail-rail" aria-label="安装与项目信息">
+          <section className="cd-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <h2 className="cd-section-title">{isModpack ? '安装整合包' : '安装到实例'}</h2>
+            {isModpack ? (
+              <label className="cd-field">
+                <span style={{ fontSize: 13 }}>新实例名称</span>
+                <input
+                  className="cd-input"
+                  style={{ height: 34 }}
+                  aria-label="新实例名称"
+                  placeholder={project.slug}
+                  value={packInstanceName}
+                  onChange={(e) => setPackInstanceName(e.target.value)}
+                />
+              </label>
+            ) : instances.length > 0 ? (
+              <label className="cd-field">
+                <span style={{ fontSize: 13 }}>目标实例</span>
+                <select
+                  className="cd-select"
+                  style={{ height: 36 }}
+                  aria-label="安装目标实例"
+                  value={target?.versionId ?? ''}
+                  onChange={(e) => onTargetChange(e.target.value)}
+                >
+                  {instances.map((item) => (
+                    <option key={item.versionId} value={item.versionId}>
+                      {instanceLabel(item, metadata)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>请先在「游戏版本」安装一个实例。</p>
+            )}
+            <Button
+              variant="accent"
+              size="lg"
+              style={{ width: '100%' }}
+              disabled={installingId !== null || (!isModpack && (!target || isVanillaMod))}
+              onClick={() => void installVersion()}
+            >
+              <DownloadSimple size={15} />
+              {installingId === 'latest'
+                ? '正在提交…'
+                : isModpack
+                  ? '安装为新实例'
+                  : installed
+                    ? '重新安装最新版'
+                    : '安装最新版本'}
+            </Button>
+          </section>
+
+          <section className="cd-panel" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <h2 className="cd-section-title" style={{ marginBottom: 4 }}>项目信息</h2>
+            <dl style={{ margin: 0, fontSize: 13 }}>
+              <div className="cd-kv">
+                <dt>下载量</dt>
+                <dd className="num">{formatCount(detail?.downloads ?? project.downloads)}</dd>
+              </div>
+              {detail?.followers !== undefined && (
+                <div className="cd-kv">
+                  <dt>关注人数</dt>
+                  <dd className="num">{formatCount(detail.followers)}</dd>
+                </div>
+              )}
+              <div className="cd-kv">
+                <dt>最近更新</dt>
+                <dd className="num">{detail?.updated ? formatIsoDate(detail.updated) : (loadingDetail ? '…' : '—')}</dd>
+              </div>
+              <div className="cd-kv">
+                <dt>运行环境</dt>
+                <dd className="truncate" title={envSummary}>{envSummary}</dd>
+              </div>
+              <div className="cd-kv">
+                <dt>支持版本</dt>
+                <dd className="num truncate" title={versionRangeText}>{versionRangeText}</dd>
+              </div>
+              <div className="cd-kv">
+                <dt>加载器</dt>
+                <dd className="truncate" title={loadersSummary}>{loadersSummary}</dd>
+              </div>
+              {detail?.license && (
+                <div className="cd-kv">
+                  <dt>开源协议</dt>
+                  <dd className="truncate">{detail.license}</dd>
+                </div>
+              )}
+            </dl>
+          </section>
+
+          <section className="cd-panel" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <h2 className="cd-section-title" style={{ marginBottom: 4 }}>相关链接</h2>
+            {websiteUrl && (
+              <Button size="sm" style={{ justifyContent: 'flex-start' }} onClick={() => openLink(websiteUrl)}>
+                <ArrowSquareOut size={14} /> {project.provider === 'modrinth' ? 'Modrinth 主页' : 'CurseForge 主页'}
+              </Button>
+            )}
+            {mcmodUrl && (
+              <Button size="sm" style={{ justifyContent: 'flex-start' }} onClick={() => openLink(mcmodUrl)}>
+                <ArrowSquareOut size={14} /> MC百科词条
+              </Button>
+            )}
+            {detail?.links.wiki && (
+              <Button size="sm" variant="ghost" style={{ justifyContent: 'flex-start' }} onClick={() => openLink(detail.links.wiki!)}>
+                <ArrowSquareOut size={14} /> Wiki 文档
+              </Button>
+            )}
+            {detail?.links.source && (
+              <Button size="sm" variant="ghost" style={{ justifyContent: 'flex-start' }} onClick={() => openLink(detail.links.source!)}>
+                <ArrowSquareOut size={14} /> 开源代码
+              </Button>
+            )}
+            {detail?.links.issues && (
+              <Button size="sm" variant="ghost" style={{ justifyContent: 'flex-start' }} onClick={() => openLink(detail.links.issues!)}>
+                <ArrowSquareOut size={14} /> 问题反馈
+              </Button>
+            )}
+          </section>
+        </aside>
+      </div>
 
       {lightboxIndex !== null && localizedGallery[lightboxIndex] && (
         <div

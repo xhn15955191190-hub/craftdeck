@@ -3,6 +3,7 @@ import { AccountDrawer } from './components/AccountDrawer.js';
 import { DownloadCapsule } from './components/DownloadCapsule.js';
 import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
+import { formatErrorMessage } from './errors.js';
 import { useCraftDeck } from './hooks/useCraftDeck.js';
 import { DownloadView } from './views/DownloadView.js';
 import { HomeView } from './views/HomeView.js';
@@ -35,6 +36,29 @@ export function App() {
     if (!dir) return;
     await state.updateSettings({ minecraftRoot: dir });
     state.showToast('游戏目录已更新');
+  }
+
+  async function launchOrStopInstance(versionId?: string) {
+    if (state.launchStatus.status === 'running') {
+      await state.api.launcher.stop();
+      state.showToast('已请求结束游戏进程');
+      await state.refresh();
+      return;
+    }
+    const targetId = versionId || settings.selectedVersionId || state.instances[0]?.versionId;
+    if (!targetId) return;
+    const label = state.metadata[targetId]?.displayName?.trim() || targetId;
+    try {
+      const res = await state.api.launcher.start({
+        minecraftRoot: settings.minecraftRoot,
+        javaPath: settings.javaPath,
+        versionId: targetId
+      });
+      state.showToast(res.started ? `正在启动 ${label}` : res.reason || '未能启动，请检查 Java 与游戏文件');
+      await state.refresh();
+    } catch (error) {
+      state.showToast(formatErrorMessage(error, '启动失败'));
+    }
   }
 
   return (
@@ -70,6 +94,17 @@ export function App() {
         fallbackPlayerName={settings.playerName}
         onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
         instanceCount={state.instances.length}
+        instances={state.instances}
+        metadata={state.metadata}
+        selectedVersionId={settings.selectedVersionId}
+        launchStatus={state.launchStatus}
+        onQuickSelectInstance={(versionId) => {
+          void state.updateSettings({ selectedVersionId: versionId });
+          if (state.tab === 'instances' && state.selectedDetailId) {
+            state.setSelectedDetailId(versionId);
+          }
+        }}
+        onQuickLaunch={() => void launchOrStopInstance()}
       />
       <main className="cd-sheet">
         {state.tab === 'home' && (
@@ -86,8 +121,8 @@ export function App() {
               await state.updateSettings({ selectedVersionId: versionId });
             }}
             onNavigate={state.setTab}
-            onOpenInstanceDetail={(id) => {
-              setDetailInitialTab('diagnostics');
+            onOpenInstanceDetail={(id, initialTab = 'overview') => {
+              setDetailInitialTab(initialTab);
               state.setSelectedDetailId(id);
               state.setTab('instances');
             }}
@@ -115,6 +150,8 @@ export function App() {
               await state.updateSettings({ selectedVersionId: versionId });
               state.showToast(`当前实例已切换为 ${state.metadata[versionId]?.displayName?.trim() || versionId}`);
             }}
+            onLaunchInstance={(versionId) => void launchOrStopInstance(versionId)}
+            launchStatus={state.launchStatus}
             onPackInstallStarted={(snap) => state.setPackInstall(snap)}
             onNavigate={state.setTab}
             onRefresh={state.refresh}
