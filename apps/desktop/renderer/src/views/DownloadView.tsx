@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { MagnifyingGlass } from '@phosphor-icons/react';
+import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
 import type { GameInstallationSnapshot, GameVersionCatalog } from '../../../../../src/desktop/gameInstallationSchemas.js';
 import type {
   ContentKind,
@@ -13,6 +13,7 @@ import type { CraftDeckApi } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatCount, formatIsoDate, loaderLabel, shortPath } from '../format.js';
+import { ContentDetailView } from './ContentDetailView.js';
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
 type SearchKind = 'mod' | 'modpack' | 'shader' | 'resourcepack';
@@ -93,6 +94,8 @@ export function DownloadView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [installedKeys, setInstalledKeys] = useState<Set<string>>(new Set());
+  const [selectedProject, setSelectedProject] = useState<ContentProject | null>(null);
+  const [brokenIcons, setBrokenIcons] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (!targetId || !instances.some((i) => i.versionId === targetId)) {
@@ -386,6 +389,30 @@ export function DownloadView({
   const mergedExhausted = provider === 'all' && pageState.modrinthExhausted === true && pageState.curseforgeExhausted === true;
   const hasMore = results.length > 0 && results.length < pageState.total && !mergedExhausted;
 
+  if (selectedProject) {
+    return (
+      <ContentDetailView
+        api={api}
+        settings={settings}
+        project={selectedProject}
+        instances={instances}
+        metadata={metadata}
+        targetId={target?.versionId ?? ''}
+        installed={installedKeys.has(`${selectedProject.provider}:${selectedProject.id}`)}
+        onTargetChange={(nextId) => {
+          setTargetId(nextId);
+          const nextInst = instances.find((i) => i.versionId === nextId);
+          if (nextInst) void runSearch({ targetOverride: nextInst });
+        }}
+        onBack={() => setSelectedProject(null)}
+        onInstalled={(key) => setInstalledKeys((prev) => new Set(prev).add(key))}
+        onContentInstallStarted={onContentInstallStarted}
+        onPackInstallStarted={onPackInstallStarted}
+        onNotify={onNotify}
+      />
+    );
+  }
+
   return (
     <div className="cd-view" data-testid="view-download">
       <div className="cd-title-row">
@@ -604,30 +631,73 @@ export function DownloadView({
                 <tbody>
                   {results.map((p) => {
                     const desc = p.chineseDescription || p.description;
-                    const installed = installedKeys.has(`${p.provider}:${p.id}`);
+                    const projectKey = `${p.provider}:${p.id}`;
+                    const installed = installedKeys.has(projectKey);
+                    const showIcon = Boolean(p.iconUrl) && !brokenIcons.has(projectKey);
+                    const fallbackChar = (p.chineseTitle || p.title).slice(0, 1).toUpperCase();
                     return (
-                      <tr key={`${p.provider}-${p.id}`}>
+                      <tr
+                        key={`${p.provider}-${p.id}`}
+                        className="is-clickable"
+                        tabIndex={0}
+                        onClick={() => setSelectedProject(p)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedProject(p);
+                          }
+                        }}
+                      >
                         <td>
-                          <div className="cd-cell-title truncate" title={p.chineseTitle ? `${p.chineseTitle} (${p.title})` : p.title}>
-                            {p.chineseTitle ? (
-                              <>
-                                {p.chineseTitle}{' '}
-                                <span className="muted" style={{ fontWeight: 400 }}>{p.title}</span>
-                              </>
-                            ) : p.title}
-                          </div>
-                          <div className="cd-cell-sub truncate" title={p.description}>
-                            {desc}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                            {showIcon ? (
+                              <img
+                                src={p.iconUrl}
+                                alt=""
+                                className="cd-project-icon cd-project-icon--sm"
+                                loading="lazy"
+                                onError={() => setBrokenIcons((prev) => new Set(prev).add(projectKey))}
+                              />
+                            ) : (
+                              <div className="cd-project-icon cd-project-icon--sm cd-project-icon--fallback" aria-hidden="true">
+                                {fallbackChar}
+                              </div>
+                            )}
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div className="cd-cell-title truncate" title={p.chineseTitle ? `${p.chineseTitle} (${p.title})` : p.title}>
+                                {p.chineseTitle ? (
+                                  <>
+                                    {p.chineseTitle}{' '}
+                                    <span className="muted" style={{ fontWeight: 400 }}>{p.title}</span>
+                                  </>
+                                ) : p.title}
+                              </div>
+                              <div className="cd-cell-sub truncate" title={p.description}>
+                                {desc}
+                              </div>
+                            </div>
                           </div>
                         </td>
                         <td><Badge>{p.provider === 'modrinth' ? 'Modrinth' : 'CurseForge'}</Badge></td>
                         <td className="num muted">{formatCount(p.downloads)}</td>
                         <td style={{ textAlign: 'right' }}>
-                          {installed ? (
-                            <Badge tone="accent">已安装</Badge>
-                          ) : (
-                            <button type="button" className="cd-text-action" onClick={() => void installProject(p)}>安装</button>
-                          )}
+                          <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10 }}>
+                            {installed ? (
+                              <Badge tone="accent">已安装</Badge>
+                            ) : (
+                              <button
+                                type="button"
+                                className="cd-text-action"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void installProject(p);
+                                }}
+                              >
+                                安装
+                              </button>
+                            )}
+                            <CaretRight size={14} className="faint" aria-hidden="true" />
+                          </div>
                         </td>
                       </tr>
                     );

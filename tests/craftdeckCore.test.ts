@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { readBackupArchiveEntries } from '../src/desktop/backupService.js';
+import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
 import { analyzeCrashLocally } from '../src/launcher/crashAnalyzer.js';
 import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
@@ -128,5 +129,94 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(stopSpy).toHaveBeenCalledTimes(1);
     await expect(getStatus({} as never)).resolves.toMatchObject({ ok: false, code: 'SESSION_IDLE' });
     resetMultiplayerSessionForTests();
+  });
+
+  it('fetches and sanitizes Modrinth & CurseForge project details with trusted image URLs', async () => {
+    const fakeFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/v2/project/sodium')) {
+        return new Response(JSON.stringify({
+          id: 'sodium',
+          slug: 'sodium',
+          title: 'Sodium',
+          description: 'Modern rendering engine',
+          body: '# Overview\nFast FPS boost.',
+          project_type: 'mod',
+          downloads: 50_000_000,
+          followers: 100_000,
+          published: '2021-01-01T00:00:00Z',
+          updated: '2025-01-02T00:00:00Z',
+          categories: ['optimization'],
+          game_versions: ['1.20.1', '1.21.4'],
+          loaders: ['fabric', 'neoforge'],
+          client_side: 'required',
+          server_side: 'unsupported',
+          icon_url: 'https://cdn.modrinth.com/data/sodium/icon.png',
+          source_url: 'https://github.com/CaffeineMC/sodium',
+          license: { id: 'LGPL-3.0', name: 'LGPL-3.0' },
+          gallery: [
+            { url: 'https://cdn.modrinth.com/data/sodium/g1.png', title: 'FPS' },
+            { url: 'https://evil.example.com/tracker.png', title: 'Untrusted' }
+          ]
+        }), { status: 200 });
+      }
+      if (url.includes('/v1/mods/238222/description')) {
+        return new Response(JSON.stringify({
+          data: '<h2>Features</h2><p>View recipes &amp; uses.</p><ul><li>Item list</li></ul><script>alert(1)</script>'
+        }), { status: 200 });
+      }
+      if (url.includes('/v1/mods/238222')) {
+        return new Response(JSON.stringify({
+          data: {
+            id: 238222,
+            classId: 6,
+            slug: 'jei',
+            name: 'Just Enough Items (JEI)',
+            summary: 'View Items and Recipes',
+            downloadCount: 280_000_000,
+            dateCreated: '2015-11-29T00:00:00Z',
+            dateModified: '2025-02-01T00:00:00Z',
+            links: { websiteUrl: 'https://www.curseforge.com/minecraft/mc-mods/jei', sourceUrl: 'https://github.com/mezz/JustEnoughItems' },
+            authors: [{ name: 'mezz' }],
+            categories: [{ name: 'Utility' }],
+            logo: { thumbnailUrl: 'https://media.forgecdn.net/avatars/thumbnails/jei.png' },
+            screenshots: [{ url: 'https://media.forgecdn.net/attachments/jei-1.png', title: 'Recipes' }],
+            latestFilesIndexes: [{ gameVersion: '1.21.1', modLoader: 6 }]
+          }
+        }), { status: 200 });
+      }
+      if (url.includes('/translate/')) {
+        return new Response(JSON.stringify([
+          { project_id: 'sodium', translated: '现代渲染引擎，大幅提升帧率' },
+          { modid: 238222, translated: '查看物品与合成配方' }
+        ]), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = new ContentProviderClient({
+      fetch: fakeFetch as unknown as typeof fetch,
+      mcmodCatalog: { mods: [], modpacks: [], shaders: [], resourcepacks: [] }
+    });
+
+    const mr = await client.projectDetail({ provider: 'modrinth', projectId: 'sodium', kind: 'mod' });
+    expect(mr.title).toBe('Sodium');
+    expect(mr.chineseDescription).toBe('现代渲染引擎，大幅提升帧率');
+    expect(mr.iconUrl).toBe('https://cdn.modrinth.com/data/sodium/icon.png');
+    expect(mr.gallery).toHaveLength(1);
+    expect(mr.gallery[0]!.url).toBe('https://cdn.modrinth.com/data/sodium/g1.png');
+    expect(mr.clientSide).toBe('required');
+    expect(mr.serverSide).toBe('unsupported');
+
+    const cf = await client.projectDetail({ provider: 'curseforge', projectId: '238222', kind: 'mod' });
+    expect(cf.title).toBe('Just Enough Items (JEI)');
+    expect(cf.chineseDescription).toBe('查看物品与合成配方');
+    expect(cf.body).toContain('## Features');
+    expect(cf.body).toContain('View recipes & uses.');
+    expect(cf.body).toContain('- Item list');
+    expect(cf.body).not.toContain('<script>');
+    expect(cf.body).not.toContain('alert(1)');
+    expect(cf.authors).toEqual(['mezz']);
+    expect(cf.loaders).toEqual(['neoforge']);
   });
 });

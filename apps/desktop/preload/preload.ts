@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
   content: {
     location: (payload: unknown) => invoke(C.content.location, payload),
     search: (payload: unknown) => invoke(C.content.search, payload),
+    project: (payload: unknown) => invoke(C.content.project, payload),
     versions: (payload: unknown) => invoke(C.content.versions, payload),
     plan: (payload: unknown) => invoke(C.content.plan, payload),
     install: (payload: unknown) => invoke(C.content.install, payload),

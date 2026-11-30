@@ -317,6 +317,35 @@ export function createMockCraftDeckApi(): CraftDeckApi {
           }));
         return { projects, offset: 0, total: projects.length, limit: 20 };
       },
+      project: async (req) => ({
+        provider: req.provider,
+        id: req.projectId,
+        slug: req.projectId,
+        title: req.projectId === 'sodium' ? 'Sodium' : req.projectId,
+        chineseTitle: req.projectId === 'sodium' ? '钠' : undefined,
+        description: 'A modern rendering engine for Minecraft that greatly improves frame rates.',
+        chineseDescription: '重写渲染引擎，帧数通常能翻倍，并减少卡顿。',
+        body: '# 项目简介\n\n这是一个预览模式下的资源详情示例。\n\n## 主要特性\n- 显著提升渲染帧率与区块加载流畅度\n- 兼容主流光影与常见模组生态\n- 开箱即用，支持在视频设置中细致调整',
+        kind: req.kind ?? 'mod',
+        downloads: 98_400_000,
+        followers: 120_000,
+        published: '2021-01-01T00:00:00Z',
+        updated: '2025-02-15T10:00:00Z',
+        website: `https://modrinth.com/${req.kind ?? 'mod'}/${req.projectId}`,
+        author: 'jellysquid3',
+        authors: ['jellysquid3'],
+        categories: ['optimization', 'performance'],
+        gameVersions: ['1.21.4', '1.21.1', '1.20.1'],
+        loaders: ['fabric', 'neoforge'],
+        clientSide: 'required',
+        serverSide: 'unsupported',
+        license: 'LGPL-3.0',
+        links: {
+          website: `https://modrinth.com/${req.kind ?? 'mod'}/${req.projectId}`,
+          source: 'https://github.com/CaffeineMC/sodium'
+        },
+        gallery: []
+      }),
       versions: async (req) => [
         {
           provider: 'modrinth' as const,

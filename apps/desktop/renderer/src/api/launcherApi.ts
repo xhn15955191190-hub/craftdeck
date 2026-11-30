@@ -12,6 +12,8 @@ import type {
 import type {
   ContentInstallPlan,
   ContentInstallRequest,
+  ContentProjectDetail,
+  ContentProjectDetailRequest,
   ContentSearchRequest,
   ContentSearchResult,
   ContentTaskSnapshot,
@@ -127,6 +129,7 @@ export interface CraftDeckApi {
   content: {
     location(req: { minecraftRoot: string; versionId: string }): Promise<{ gameDir: string; minecraftVersion: string; loader: string }>;
     search(req: ContentSearchRequest): Promise<ContentSearchResult>;
+    project?(req: ContentProjectDetailRequest): Promise<ContentProjectDetail>;
     versions(req: ContentVersionsRequest): Promise<ContentVersion[]>;
     plan(req: ContentInstallRequest): Promise<ContentInstallPlan>;
     install(req: ContentInstallRequest): Promise<ContentTaskSnapshot>;

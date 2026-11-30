@@ -12,6 +12,8 @@ import type {
 import type {
   ContentInstallPlan,
   ContentInstallRequest,
+  ContentProjectDetail,
+  ContentProjectDetailRequest,
   ContentSearchRequest,
   ContentSearchResult,
   ContentTaskSnapshot,
@@ -85,6 +87,7 @@ export type FullLauncherApi = {
       loader: 'vanilla' | 'forge' | 'fabric' | 'quilt' | 'neoforge';
     }>;
     search(request: ContentSearchRequest): Promise<ContentSearchResult>;
+    project(request: ContentProjectDetailRequest): Promise<ContentProjectDetail>;
     versions(request: ContentVersionsRequest): Promise<ContentVersion[]>;
     plan(request: ContentInstallRequest): Promise<ContentInstallPlan>;
     install(request: ContentInstallRequest): Promise<ContentTaskSnapshot>;

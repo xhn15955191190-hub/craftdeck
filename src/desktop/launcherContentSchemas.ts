@@ -24,12 +24,41 @@ export const contentVersionsSchema = z.object({
   provider: contentProviderSchema, projectId: z.string().min(1).max(160), kind: contentKindSchema.optional(),
   minecraftVersion: z.string().max(80).optional(), loader: z.enum(['forge', 'fabric', 'quilt', 'vanilla', 'neoforge']).optional()
 }).strict();
+export const contentProjectDetailSchema = z.object({
+  provider: contentProviderSchema,
+  projectId: z.string().min(1).max(160),
+  kind: contentKindSchema.optional()
+}).strict();
 export type ContentProvider = z.infer<typeof contentProviderSchema>;
 export type ContentSearchProvider = z.infer<typeof contentSearchProviderSchema>;
 export type ContentKind = z.infer<typeof contentKindSchema>;
 export type ContentSearchRequest = z.input<typeof contentSearchSchema>;
 export type ContentVersionsRequest = z.infer<typeof contentVersionsSchema>;
-export type ContentProject = { provider: ContentProvider; id: string; slug: string; title: string; description: string; kind: ContentKind; downloads: number; website: string; author?: string; chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string };
+export type ContentProjectDetailRequest = z.infer<typeof contentProjectDetailSchema>;
+export type ContentProject = { provider: ContentProvider; id: string; slug: string; title: string; description: string; kind: ContentKind; downloads: number; website: string; author?: string; iconUrl?: string; chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string };
+export type ContentGalleryImage = { url: string; thumbnailUrl?: string; title?: string; description?: string; featured?: boolean };
+export type ContentSideSupport = 'required' | 'optional' | 'unsupported' | 'unknown';
+export type ContentProjectDetail = ContentProject & {
+  body: string;
+  authors: string[];
+  categories: string[];
+  gameVersions: string[];
+  loaders: string[];
+  published?: string;
+  updated?: string;
+  followers?: number;
+  clientSide?: ContentSideSupport;
+  serverSide?: ContentSideSupport;
+  license?: string;
+  links: {
+    website: string;
+    source?: string;
+    issues?: string;
+    wiki?: string;
+    discord?: string;
+  };
+  gallery: ContentGalleryImage[];
+};
 export type ContentSearchSourceError = { provider: ContentProvider; message: string };
 export type ContentSearchResult = {
   projects: ContentProject[]; offset: number; total: number; limit: number; sourceErrors?: ContentSearchSourceError[];

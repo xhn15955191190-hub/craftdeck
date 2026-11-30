@@ -15,6 +15,7 @@ import {
 } from '../../../../src/desktop/gameInstallationSchemas.js';
 import {
   contentKindSchema,
+  contentProjectDetailSchema,
   contentProviderSchema,
   contentSearchSchema,
   contentVersionsSchema,
@@ -149,6 +150,7 @@ export function registerFullLauncherIpc(ctx: FullLauncherIpcContext): void {
 
   handle(C.content.location, locationRequest, (request) => read(() => service.resolveContentLocation(request)));
   handle(C.content.search, contentSearchSchema, (request) => read(() => service.provider.search(request)));
+  handle(C.content.project, contentProjectDetailSchema, (request) => read(() => service.provider.projectDetail(request)));
   handle(C.content.versions, contentVersionsSchema, (request) => read(() => service.provider.versions(request)));
   handle(C.content.plan, contentInstallRequest, (request) => read(() => service.content.plan(request)));
   handle(C.content.install, contentInstallRequest, (request) => resource(() => service.content.start(request)));

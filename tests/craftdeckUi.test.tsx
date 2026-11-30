@@ -7,6 +7,7 @@ import { createMockCraftDeckApi } from '../apps/desktop/renderer/src/api/mockLau
 import { AccountDrawer } from '../apps/desktop/renderer/src/components/AccountDrawer.js';
 import { DownloadCapsule } from '../apps/desktop/renderer/src/components/DownloadCapsule.js';
 import { Sidebar } from '../apps/desktop/renderer/src/components/Sidebar.js';
+import { ContentDetailView } from '../apps/desktop/renderer/src/views/ContentDetailView.js';
 import { DownloadView } from '../apps/desktop/renderer/src/views/DownloadView.js';
 import { HomeView } from '../apps/desktop/renderer/src/views/HomeView.js';
 import { InstanceDetailView } from '../apps/desktop/renderer/src/views/InstanceDetailView.js';
@@ -162,6 +163,39 @@ describe('CraftDeck UI views & design constraints', () => {
       />
     );
     expect(downloadHtml).toContain('data-testid="view-download"');
+
+    const contentDetailHtml = renderToStaticMarkup(
+      <ContentDetailView
+        api={api}
+        settings={settings}
+        project={{
+          provider: 'modrinth',
+          id: 'sodium',
+          slug: 'sodium',
+          title: 'Sodium',
+          chineseTitle: '钠',
+          description: 'Modern rendering engine',
+          chineseDescription: '重写渲染引擎，帧数通常能翻倍',
+          kind: 'mod',
+          downloads: 98_400_000,
+          website: 'https://modrinth.com/mod/sodium',
+          mcmodUrl: 'https://www.mcmod.cn/class/2812.html'
+        }}
+        instances={instances}
+        targetId={instances[0]!.versionId}
+        installed={false}
+        onTargetChange={() => undefined}
+        onBack={() => undefined}
+        onInstalled={() => undefined}
+        onNotify={() => undefined}
+      />
+    );
+    expect(contentDetailHtml).toContain('data-testid="view-content-detail"');
+    expect(contentDetailHtml).toContain('返回列表');
+    expect(contentDetailHtml).toContain('安装最新版本');
+    expect(contentDetailHtml).toContain('MC百科词条');
+    expect(contentDetailHtml).toContain('简介与预览');
+    expect(contentDetailHtml).toContain('版本列表');
 
     const mpHtml = renderToStaticMarkup(
       <MultiplayerView

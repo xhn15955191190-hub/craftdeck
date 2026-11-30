@@ -1,6 +1,20 @@
 import { z } from 'zod';
-import { contentSearchSchema, contentVersionsSchema, type ContentFile, type ContentKind, type ContentProvider, type ContentSearchRequest,
-  type ContentSearchResult, type ContentVersion, type ContentVersionsRequest } from '../../desktop/launcherContentSchemas.js';
+import {
+  contentProjectDetailSchema,
+  contentSearchSchema,
+  contentVersionsSchema,
+  type ContentFile,
+  type ContentGalleryImage,
+  type ContentKind,
+  type ContentProjectDetail,
+  type ContentProjectDetailRequest,
+  type ContentProvider,
+  type ContentSearchRequest,
+  type ContentSearchResult,
+  type ContentSideSupport,
+  type ContentVersion,
+  type ContentVersionsRequest
+} from '../../desktop/launcherContentSchemas.js';
 import { ContentError, fetchContentJson, fetchContentJsonPost, safeRelativeContentPath } from './contentHttp.js';
 import { contentApiUrl, OFFICIAL_KEY_REQUIRED_AFTER_MIRROR, MIRROR_AND_OFFICIAL_UNAVAILABLE } from './contentMirror.js';
 import {
@@ -43,6 +57,7 @@ export class ContentProviderClient {
   private bundledFixturePromise?: Promise<McmodCatalog>;
   private readonly translationCache = new Map<string, string>();
   private readonly searchCache = new Map<string, { result: ContentSearchResult; at: number }>();
+  private readonly detailCache = new Map<string, { detail: ContentProjectDetail; at: number }>();
   constructor(private readonly options: {
     fetch?: typeof fetch;
     readCurseForgeKey?: () => Promise<string | undefined>;
@@ -382,13 +397,18 @@ export class ContentProviderClient {
     const query = new URLSearchParams({ query: request.query, facets: JSON.stringify(facets), limit: '20', offset: String(request.offset) });
     const data = await this.json('modrinth', `/v2/search?${query}`, signal, (raw) => z.object({ offset: z.number(), total_hits: z.number(), limit: z.number(), hits: z.array(z.object({
       project_id: z.string(), slug: z.string(), title: z.string(), description: z.string(), project_type: z.string(), downloads: z.number(),
-      author: z.string().optional()
+      author: z.string().optional(),
+      icon_url: z.string().nullable().optional()
     })).max(100) }).parse(raw));
-    return { offset: data.offset, total: data.total_hits, limit: data.limit, projects: data.hits.map(project => ({
-      provider: 'modrinth' as const, id: project.project_id, slug: project.slug, title: project.title, description: project.description,
-      downloads: project.downloads, kind: request.kind, website: `https://modrinth.com/${request.kind}/${encodeURIComponent(project.slug)}`,
-      ...(project.author ? { author: project.author } : {})
-    })) };
+    return { offset: data.offset, total: data.total_hits, limit: data.limit, projects: data.hits.map(project => {
+      const iconUrl = safeImageUrl(project.icon_url);
+      return {
+        provider: 'modrinth' as const, id: project.project_id, slug: project.slug, title: project.title, description: project.description,
+        downloads: project.downloads, kind: request.kind, website: `https://modrinth.com/${request.kind}/${encodeURIComponent(project.slug)}`,
+        ...(project.author ? { author: project.author } : {}),
+        ...(iconUrl ? { iconUrl } : {})
+      };
+    }) };
   }
 
   private async searchCurseForge(
@@ -401,15 +421,219 @@ export class ContentProviderClient {
     if (request.loader && request.kind === 'mod') query.set('modLoaderType', String({ forge: 1, fabric: 4, quilt: 5, vanilla: 0, neoforge: 6 }[request.loader]));
     const data = await this.json('curseforge', `/v1/mods/search?${query}`, signal, (raw) => z.object({ data: z.array(z.object({ id: z.number(), slug: z.string(), name: z.string(), summary: z.string(), downloadCount: z.number(),
       links: z.object({ websiteUrl: z.string() }),
-      authors: z.array(z.object({ name: z.string() })).max(32).optional()
+      authors: z.array(z.object({ name: z.string() })).max(32).optional(),
+      logo: z.object({ thumbnailUrl: z.string().nullable().optional(), url: z.string().nullable().optional() }).nullable().optional()
     })).max(100), pagination: z.object({ index: z.number(), pageSize: z.number(), totalCount: z.number() })
     }).parse(raw));
     return { offset: data.pagination.index, limit: data.pagination.pageSize, total: data.pagination.totalCount,
-      projects: data.data.map(project => ({
-        provider: 'curseforge' as const, id: String(project.id), slug: project.slug, title: project.name,
-        description: project.summary, downloads: project.downloadCount, kind: request.kind, website: project.links.websiteUrl,
-        ...(project.authors?.[0]?.name ? { author: project.authors[0].name } : {})
-      })) };
+      projects: data.data.map(project => {
+        const iconUrl = safeImageUrl(project.logo?.thumbnailUrl ?? project.logo?.url);
+        return {
+          provider: 'curseforge' as const, id: String(project.id), slug: project.slug, title: project.name,
+          description: project.summary, downloads: project.downloadCount, kind: request.kind, website: project.links.websiteUrl,
+          ...(project.authors?.[0]?.name ? { author: project.authors[0].name } : {}),
+          ...(iconUrl ? { iconUrl } : {})
+        };
+      }) };
+  }
+
+  async projectDetail(input: ContentProjectDetailRequest, signal?: AbortSignal): Promise<ContentProjectDetail> {
+    const request = contentProjectDetailSchema.parse(input);
+    const cacheKey = `${request.provider}:${request.projectId}`;
+    const cached = this.detailCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 5 * 60_000) {
+      return structuredClone(cached.detail);
+    }
+
+    let detail: ContentProjectDetail;
+    if (request.provider === 'modrinth') {
+      const raw = await this.json('modrinth', `/v2/project/${encodeURIComponent(request.projectId)}`, signal, (value) => z.object({
+        id: z.string(),
+        slug: z.string(),
+        title: z.string(),
+        description: z.string().default(''),
+        body: z.string().nullable().optional(),
+        project_type: z.enum(['mod', 'modpack', 'resourcepack', 'shader', 'datapack']),
+        downloads: z.number().default(0),
+        followers: z.number().optional(),
+        published: z.string().optional(),
+        updated: z.string().optional(),
+        categories: z.array(z.string()).max(64).default([]),
+        additional_categories: z.array(z.string()).max(64).optional(),
+        game_versions: z.array(z.string()).max(500).default([]),
+        loaders: z.array(z.string()).max(32).default([]),
+        client_side: z.string().optional(),
+        server_side: z.string().optional(),
+        icon_url: z.string().nullable().optional(),
+        source_url: z.string().nullable().optional(),
+        issues_url: z.string().nullable().optional(),
+        wiki_url: z.string().nullable().optional(),
+        discord_url: z.string().nullable().optional(),
+        license: z.object({ id: z.string().optional(), name: z.string().optional() }).nullable().optional(),
+        gallery: z.array(z.object({
+          url: z.string(),
+          title: z.string().nullable().optional(),
+          description: z.string().nullable().optional(),
+          featured: z.boolean().optional()
+        })).max(30).optional()
+      }).parse(value));
+
+      const website = `https://modrinth.com/${raw.project_type}/${encodeURIComponent(raw.slug)}`;
+      const iconUrl = safeImageUrl(raw.icon_url);
+      const gallery: ContentGalleryImage[] = (raw.gallery ?? [])
+        .map((item) => {
+          const url = safeImageUrl(item.url);
+          if (!url) return null;
+          return {
+            url,
+            ...(item.title ? { title: item.title } : {}),
+            ...(item.description ? { description: item.description } : {}),
+            ...(item.featured ? { featured: true } : {})
+          };
+        })
+        .filter((item): item is ContentGalleryImage => Boolean(item));
+      const categories = [...new Set([...raw.categories, ...(raw.additional_categories ?? [])])];
+      detail = {
+        provider: 'modrinth',
+        id: raw.id,
+        slug: raw.slug,
+        title: raw.title,
+        description: raw.description,
+        body: (raw.body ?? '').trim(),
+        kind: raw.project_type,
+        downloads: raw.downloads,
+        ...(raw.followers !== undefined ? { followers: raw.followers } : {}),
+        ...(raw.published ? { published: raw.published } : {}),
+        ...(raw.updated ? { updated: raw.updated } : {}),
+        website,
+        ...(iconUrl ? { iconUrl } : {}),
+        authors: [],
+        categories,
+        gameVersions: raw.game_versions,
+        loaders: raw.loaders,
+        clientSide: normalizeSideSupport(raw.client_side),
+        serverSide: normalizeSideSupport(raw.server_side),
+        ...(raw.license?.name || raw.license?.id ? { license: raw.license.name || raw.license.id } : {}),
+        links: {
+          website,
+          ...(safeHttpsUrl(raw.source_url) ? { source: safeHttpsUrl(raw.source_url) } : {}),
+          ...(safeHttpsUrl(raw.issues_url) ? { issues: safeHttpsUrl(raw.issues_url) } : {}),
+          ...(safeHttpsUrl(raw.wiki_url) ? { wiki: safeHttpsUrl(raw.wiki_url) } : {}),
+          ...(safeHttpsUrl(raw.discord_url) ? { discord: safeHttpsUrl(raw.discord_url) } : {})
+        },
+        gallery
+      };
+    } else {
+      const id = curseId(request.projectId);
+      const [modRes, descRes] = await Promise.all([
+        this.json('curseforge', `/v1/mods/${id}`, signal, (value) => z.object({
+          data: z.object({
+            id: z.number(),
+            classId: z.number().optional(),
+            slug: z.string(),
+            name: z.string(),
+            summary: z.string().default(''),
+            downloadCount: z.number().default(0),
+            dateCreated: z.string().optional(),
+            dateModified: z.string().optional(),
+            links: z.object({
+              websiteUrl: z.string().optional(),
+              wikiUrl: z.string().nullable().optional(),
+              issuesUrl: z.string().nullable().optional(),
+              sourceUrl: z.string().nullable().optional()
+            }).optional(),
+            authors: z.array(z.object({ name: z.string() })).max(32).optional(),
+            categories: z.array(z.object({ name: z.string() })).max(64).optional(),
+            logo: z.object({ url: z.string().nullable().optional(), thumbnailUrl: z.string().nullable().optional() }).nullable().optional(),
+            screenshots: z.array(z.object({
+              url: z.string().nullable().optional(),
+              thumbnailUrl: z.string().nullable().optional(),
+              title: z.string().nullable().optional(),
+              description: z.string().nullable().optional()
+            })).max(30).optional(),
+            latestFilesIndexes: z.array(z.object({
+              gameVersion: z.string().optional(),
+              modLoader: z.number().nullable().optional()
+            })).max(200).optional()
+          })
+        }).parse(value)),
+        this.json('curseforge', `/v1/mods/${id}/description`, signal, (value) => z.object({
+          data: z.string().nullable().optional()
+        }).parse(value)).catch(() => ({ data: '' }))
+      ]);
+
+      const d = modRes.data;
+      const kindMap: Record<number, ContentKind> = { 6: 'mod', 4471: 'modpack', 12: 'resourcepack', 6552: 'shader', 6945: 'datapack' };
+      const kind: ContentKind = (d.classId ? kindMap[d.classId] : undefined) ?? request.kind ?? 'mod';
+      const website = safeHttpsUrl(d.links?.websiteUrl) ?? `https://www.curseforge.com/projects/${encodeURIComponent(String(d.id))}`;
+      const authors = [...new Set((d.authors ?? []).map((a) => a.name).filter(Boolean))];
+      const iconUrl = safeImageUrl(d.logo?.thumbnailUrl ?? d.logo?.url);
+      const loaderMap: Record<number, string> = { 1: 'forge', 4: 'fabric', 5: 'quilt', 6: 'neoforge' };
+      const gameVersions = [...new Set((d.latestFilesIndexes ?? []).map((item) => item.gameVersion).filter((v): v is string => Boolean(v)))];
+      const loaders = [...new Set((d.latestFilesIndexes ?? []).map((item) => (item.modLoader ? loaderMap[item.modLoader] : undefined)).filter((v): v is string => Boolean(v)))];
+      const gallery: ContentGalleryImage[] = (d.screenshots ?? [])
+        .map((item) => {
+          const url = safeImageUrl(item.url ?? item.thumbnailUrl);
+          const thumbnailUrl = safeImageUrl(item.thumbnailUrl);
+          if (!url) return null;
+          return {
+            url,
+            ...(thumbnailUrl ? { thumbnailUrl } : {}),
+            ...(item.title ? { title: item.title } : {}),
+            ...(item.description ? { description: item.description } : {})
+          };
+        })
+        .filter((item): item is ContentGalleryImage => Boolean(item));
+
+      detail = {
+        provider: 'curseforge',
+        id: String(d.id),
+        slug: d.slug,
+        title: d.name,
+        description: d.summary,
+        body: htmlToReadableMarkdown(descRes.data ?? ''),
+        kind,
+        downloads: d.downloadCount,
+        ...(d.dateCreated ? { published: d.dateCreated } : {}),
+        ...(d.dateModified ? { updated: d.dateModified } : {}),
+        website,
+        ...(authors[0] ? { author: authors[0] } : {}),
+        authors,
+        ...(iconUrl ? { iconUrl } : {}),
+        categories: [...new Set((d.categories ?? []).map((c) => c.name).filter(Boolean))],
+        gameVersions,
+        loaders,
+        links: {
+          website,
+          ...(safeHttpsUrl(d.links?.sourceUrl) ? { source: safeHttpsUrl(d.links?.sourceUrl) } : {}),
+          ...(safeHttpsUrl(d.links?.issuesUrl) ? { issues: safeHttpsUrl(d.links?.issuesUrl) } : {}),
+          ...(safeHttpsUrl(d.links?.wikiUrl) ? { wiki: safeHttpsUrl(d.links?.wikiUrl) } : {})
+        },
+        gallery
+      };
+    }
+
+    // Enrich with MC百科 Chinese title/link + MCIM Chinese description
+    let catalog: McmodCatalog | undefined = this.mcmodCatalog;
+    if (!catalog) {
+      this.bundledFixturePromise ??= loadBundledMcmodFixtures().catch(() => ({ mods: [], modpacks: [], shaders: [], resourcepacks: [] }));
+      catalog = await this.bundledFixturePromise;
+    }
+    await this.populateMcimTranslations([detail], signal);
+    const enriched = this.enrichProjectWithMcmod(detail, catalog);
+    detail = {
+      ...detail,
+      ...(enriched.chineseTitle ? { chineseTitle: enriched.chineseTitle } : {}),
+      ...(enriched.chineseDescription ? { chineseDescription: enriched.chineseDescription } : {}),
+      ...(enriched.mcmodUrl ? { mcmodUrl: enriched.mcmodUrl } : {})
+    };
+
+    if (this.detailCache.size > 60) {
+      const oldest = this.detailCache.keys().next().value;
+      if (oldest) this.detailCache.delete(oldest);
+    }
+    this.detailCache.set(cacheKey, { detail: structuredClone(detail), at: Date.now() });
+    return detail;
   }
 
   async versions(input: ContentVersionsRequest, signal?: AbortSignal): Promise<ContentVersion[]> {
@@ -602,3 +826,77 @@ function isAbortError(error: unknown): boolean {
 }
 function curseId(value: string): string { if (!/^[1-9]\d{0,14}$/.test(value)) throw new ContentError('content_id_invalid', '资源标识无效。'); return value; }
 function safeFileName(value: string): string { const name = safeRelativeContentPath(value); if (name.includes('/')) throw new ContentError('content_filename_invalid', '资源文件名无效。'); return name; }
+
+const TRUSTED_IMAGE_HOSTS = new Set([
+  'cdn.modrinth.com',
+  'media.forgecdn.net',
+  'mediafilez.forgecdn.net',
+  'mod.mcimirror.top',
+  'mcimirror.top'
+]);
+
+function safeImageUrl(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== 'https:') return undefined;
+    if (!TRUSTED_IMAGE_HOSTS.has(parsed.hostname.toLowerCase())) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function safeHttpsUrl(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== 'https:') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeSideSupport(value: string | undefined): ContentSideSupport | undefined {
+  if (value === 'required' || value === 'optional' || value === 'unsupported' || value === 'unknown') return value;
+  return undefined;
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
+}
+
+function htmlToReadableMarkdown(html: string): string {
+  if (!html || !html.trim()) return '';
+  let text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n\n# $1\n\n')
+    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n\n## $1\n\n')
+    .replace(/<h[3-6][^>]*>([\s\S]*?)<\/h[3-6]>/gi, '\n\n### $1\n\n')
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '\n- $1')
+    .replace(/<a[^>]+href=["'](https:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => {
+      const cleanLabel = label.replace(/<[^>]+>/g, '').trim();
+      return cleanLabel ? `[${cleanLabel}](${href})` : href;
+    })
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|section|article|ul|ol|blockquote|pre|tr)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '');
+  text = decodeHtmlEntities(text)
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return text.slice(0, 24000);
+}
