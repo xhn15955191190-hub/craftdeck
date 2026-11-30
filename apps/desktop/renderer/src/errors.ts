@@ -23,7 +23,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   // Content & installation errors
   content_busy: '已有下载任务正在进行，请等待完成或先取消。',
   content_network_error: '网络连接失败，请检查网络或切换下载源后重试。',
-  content_provider_unconfigured: '尚未配置 CurseForge API Key，请先在「设置 → 外部服务」中填写，或改用 Modrinth。',
+  content_provider_unconfigured: 'CurseForge 镜像暂时不可用且未配置 CurseForge API Key，请稍后重试或改用 Modrinth。',
+  curseforge_mirror_unavailable: 'CurseForge 镜像暂时不可用，可在「设置 → 外部服务」填写 API Key 回退官方，或稍后重试。',
   content_rate_limited: '请求过于频繁，请稍后再试。',
   content_not_found: '未找到对应的模组或资源版本。',
   game_installation_in_progress: '已有游戏版本正在安装中，请等待完成或先取消。',

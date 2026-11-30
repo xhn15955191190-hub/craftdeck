@@ -169,6 +169,9 @@ export interface CraftDeckApi {
     listMods(payload: { minecraftRoot: string; versionId: string }): Promise<{ mods: ModListEntry[]; duplicates: unknown[] }>;
     toggleMod(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
     trashMod(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<unknown>;
+    restoreMod?(payload: { minecraftRoot: string; versionId: string; trashFileName: string; fileName: string }): Promise<unknown>;
+    listTrashedMods?(payload: { minecraftRoot: string; versionId: string }): Promise<Array<{ trashFileName: string; originalFileName: string; sizeBytes: number }>>;
+    checkModUpdates?(payload: { minecraftRoot: string; versionId: string }): Promise<Array<{ fileName: string; name?: string; currentVersion?: string; latestVersion?: string; updateAvailable?: boolean }>>;
     listResourcePacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
     toggleResourcePack(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
     listShaderPacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;

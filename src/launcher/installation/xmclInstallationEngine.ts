@@ -445,24 +445,36 @@ export async function listLoaderVersions(minecraftVersion: string, loader: GameI
   const result: LoaderVersionCatalog = { minecraftVersion, loader, versions: [] };
   if (loader === 'vanilla') return result;
   if (loader === 'forge') {
-    if (minecraftVersion !== '1.20.1') return result;
     const forgeMetaUrl = 'https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml';
+    const escapedMc = minecraftVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const forgeVersionRe = new RegExp(`<version>${escapedMc}-(\\d+(?:\\.\\d+){1,3})<\\/version>`, 'g');
     const loadForgeMeta = async (candidate: string) => {
       const xml = await fetchText(candidate, undefined, fetcher);
       // Reject non-Maven bodies (e.g. HTML/JSON error pages) so mirror falls back to official.
       if (!/<version>/.test(xml) || /<html[\s>]/i.test(xml)) {
         throw installationError('invalid_catalog', 'Forge 加载器目录格式无效。');
       }
-      const versions = [...xml.matchAll(/<version>1\.20\.1-(47\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))<\/version>/g)].map((match) => match[1]!);
-      const supported = [...new Set(versions)].filter((version) => { const [, minor, patch] = version.split('.').map(Number); return minor! > 3 || (minor === 3 && patch! >= 33); });
-      return supported.sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).map((version) => ({ version, recommended: version === '47.3.33' }));
+      const versions = [...xml.matchAll(forgeVersionRe)].map((match) => match[1]!);
+      let supported = [...new Set(versions)];
+      if (minecraftVersion === '1.20.1') {
+        supported = supported.filter((version) => {
+          const [major, minor, patch] = version.split('.').map(Number);
+          return major === 47 && ((minor ?? 0) > 3 || (minor === 3 && (patch ?? 0) >= 33));
+        });
+      }
+      const sorted = supported.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      const recommended = (minecraftVersion === '1.20.1' && sorted.includes('47.3.33')) ? '47.3.33' : sorted[0];
+      return sorted.map((version) => ({ version, recommended: version === recommended }));
     };
     result.versions = sources?.enabled
       ? await sources.read(forgeMetaUrl, 'maven', loadForgeMeta)
       : await loadForgeMeta(checkedUrl(forgeMetaUrl));
   } else if (loader === 'neoforge') {
     const parts = minecraftVersion.split('.');
-    if (parts[0] !== '1' || !/^\d+$/.test(parts[1] ?? '')) return result;
+    const first = Number(parts[0]);
+    const isClassic = parts[0] === '1' && /^\d+$/.test(parts[1] ?? '');
+    const isYearBased = Number.isInteger(first) && first >= 20 && /^\d+$/.test(parts[1] ?? '');
+    if (!isClassic && !isYearBased) return result;
     if (usesLegacyNeoForgeForgeArtifact(minecraftVersion)) {
       // Legacy FancyModLoader line: net.neoforged:forge / 1.20.1-47.x.x → expose 47.x.x
       const data = await readJsonMaybeMirrored('https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/forge', sources, undefined, fetcher);
@@ -479,12 +491,14 @@ export async function listLoaderVersions(minecraftVersion: string, loader: GameI
       const recommended = sorted.find((version) => !/-(?:beta|alpha)/i.test(version)) ?? sorted[0];
       result.versions = sorted.map((version) => ({ version, recommended: version === recommended }));
     } else {
-      const prefix = `${parts[1]}.${parts[2] ?? '0'}.`;
+      const prefixes = isYearBased
+        ? [`${parts[0]}.${parts[1]}.${parts[2] ?? '0'}.`, `${parts[0]}.${parts[1]}.`]
+        : [`${parts[1]}.${parts[2] ?? '0'}.`];
       const data = await readJsonMaybeMirrored('https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge', sources, undefined, fetcher);
       if (!data || !Array.isArray(data.versions) || data.versions.length > 100_000) throw installationError('invalid_catalog', 'NeoForge 加载器目录格式无效。');
       const rawVersions: unknown[] = Array.isArray(data.versions) ? data.versions : [];
       const matching: string[] = [...new Set(rawVersions.filter((version: unknown): version is string =>
-        typeof version === 'string' && version.startsWith(prefix) && /^[A-Za-z0-9_.+-]{1,100}$/.test(version)))];
+        typeof version === 'string' && prefixes.some((p) => version.startsWith(p)) && /^[A-Za-z0-9_.+-]{1,100}$/.test(version)))];
       const sorted = matching.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
       const recommended = sorted.find((version) => !/-(?:beta|alpha)/i.test(version)) ?? sorted[0];
       result.versions = sorted.map((version) => ({ version, recommended: version === recommended }));

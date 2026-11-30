@@ -58,10 +58,14 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     return { ...settings, minecraftRoot: defaultMinecraftRoot };
   };
 
-  const resolveEffectiveJavaPath = async (minecraftVersion: string, configuredJavaPath: string): Promise<string> => {
+  const resolveEffectiveJavaPath = async (
+    minecraftVersion: string,
+    configuredJavaPath: string,
+    requiredJavaMajor?: number
+  ): Promise<string> => {
     if (configuredJavaPath.trim()) return configuredJavaPath;
     const discovered = await discoverJavaRuntimes().catch(() => []);
-    return pickBestJavaRuntime(minecraftVersion, discovered)?.path ?? '';
+    return pickBestJavaRuntime(minecraftVersion, discovered, requiredJavaMajor)?.path ?? '';
   };
 
   const resolveGameDirectory = async (minecraftRoot: string, versionId?: string): Promise<string | undefined> => {
@@ -120,14 +124,14 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       : baseRuntimeSettings;
     const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
     const selectedVersion = await inspectVersionDirectory(request.minecraftRoot, request.versionId, gameDirectory);
-    const effectiveJavaPath = await resolveEffectiveJavaPath(selectedVersion.minecraftVersion, candidateSettings.javaPath);
+    const effectiveJavaPath = await resolveEffectiveJavaPath(selectedVersion.minecraftVersion, candidateSettings.javaPath, selectedVersion.requiredJavaMajor);
     const runtimeSettings = { ...candidateSettings, javaPath: effectiveJavaPath };
     const javaVersion = await readJavaVersionIfAvailable(runtimeSettings.javaPath);
     const modCount = await countInstanceMods(request.minecraftRoot, request.versionId, selectedVersion.hasMods);
     return {
       selectedVersion,
       javaVersion,
-      javaRecommendation: getJavaRecommendation(selectedVersion.minecraftVersion, javaVersion),
+      javaRecommendation: getJavaRecommendation(selectedVersion.minecraftVersion, javaVersion, selectedVersion.requiredJavaMajor),
       memorySuggestion: suggestMemorySettings({
         isModpack: selectedVersion.isModpack,
         modCount
@@ -160,7 +164,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       : baseRuntimeSettings;
     const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
     const selectedVersion = await inspectVersionDirectory(request.minecraftRoot, request.versionId, gameDirectory);
-    const effectiveJavaPath = await resolveEffectiveJavaPath(selectedVersion.minecraftVersion, candidateSettings.javaPath);
+    const effectiveJavaPath = await resolveEffectiveJavaPath(selectedVersion.minecraftVersion, candidateSettings.javaPath, selectedVersion.requiredJavaMajor);
     const runtimeSettings = { ...candidateSettings, javaPath: effectiveJavaPath };
     const javaVersion = await readJavaVersionIfAvailable(runtimeSettings.javaPath);
     return runPreLaunchHealthCheck({
@@ -184,6 +188,10 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     requireTrustedMainWindowFrame(event);
     const result = await fullLauncher.startGame(payload);
     await broadcastStatus();
+    if (result.started) {
+      const settings = await readHydratedSettings().catch(() => undefined);
+      ctx.applyAfterLaunchAction(settings?.afterLaunchAction ?? 'keep');
+    }
     return result;
   });
 

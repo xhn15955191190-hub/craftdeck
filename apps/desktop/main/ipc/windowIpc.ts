@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { dialog, ipcMain, shell } from 'electron';
 import { z } from 'zod';
 import type { MainIpcContext } from '../main.js';
@@ -39,7 +41,28 @@ export function registerWindowIpc(ctx: MainIpcContext): void {
     const win = ctx.mainWindow;
     if (!win || win.isDestroyed()) return null;
     const res = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
-    return res.canceled ? null : (res.filePaths[0] ?? null);
+    const picked = res.canceled ? null : (res.filePaths[0] ?? null);
+    if (!picked) return null;
+    // Guard against selecting a Windows drive root (e.g. D:\) so game files don't scatter across the root
+    const resolved = path.resolve(picked);
+    if (resolved === path.parse(resolved).root) {
+      const suggested = path.join(resolved, '.minecraft');
+      const choice = await dialog.showMessageBox(win, {
+        type: 'question',
+        title: '建议不要直接使用磁盘根目录',
+        message: `你选择了磁盘根目录（${resolved}）`,
+        detail: `直接安装在磁盘根目录会把 versions、assets、libraries 等文件散落在盘符下。建议改用子目录：${suggested}`,
+        buttons: [`改用 ${suggested}（推荐）`, `仍然使用 ${resolved}`, '取消'],
+        defaultId: 0,
+        cancelId: 2
+      });
+      if (choice.response === 2) return null;
+      if (choice.response === 0) {
+        await fs.mkdir(suggested, { recursive: true }).catch(() => undefined);
+        return suggested;
+      }
+    }
+    return picked;
   });
 
   ipcMain.handle('dialog:selectFile', async (event, filters?: Array<{ name: string; extensions: string[] }>) => {

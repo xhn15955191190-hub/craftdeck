@@ -97,6 +97,7 @@ export async function inspectVersionDirectory(minecraftRoot: string, versionId: 
     jsonPath,
     minecraftVersion: parsed?.minecraftVersion ?? '',
     loaderType: parsed?.loaderType ?? 'unknown',
+    ...(parsed?.requiredJavaMajor ? { requiredJavaMajor: parsed.requiredJavaMajor } : {}),
     mainClass: parsed?.mainClass ?? '',
     isModpack: hasMods || hasKubejs || isDirectory(contentPaths.config),
     isLaunchable: uniqueMissing.length === 0,

@@ -150,6 +150,7 @@ export function HomeView({
   }
 
   const meta = metadata[selected.versionId];
+  const selectedName = meta?.displayName?.trim() || selected.versionName || selected.versionId;
   const items = healthCheck?.items ?? [];
   const javaExistsItem = items.find((i) => i.id === 'java_exists');
   const javaVersionItem = items.find((i) => i.id === 'java_version');
@@ -242,7 +243,7 @@ export function HomeView({
         javaPath: settings.javaPath,
         versionId: selected.versionId
       });
-      onNotify(res.started ? `正在启动 ${selected.versionName || selected.versionId}` : res.reason || '没有启动成功，请检查 Java 和游戏文件');
+      onNotify(res.started ? `正在启动 ${selectedName}` : res.reason || '没有启动成功，请检查 Java 和游戏文件');
       await onRefresh();
     } catch (error) {
       onNotify(formatErrorMessage(error, '启动失败'));
@@ -275,7 +276,7 @@ export function HomeView({
     <div className="cd-view" data-testid="view-home">
       <div className="cd-title-row">
         <div>
-          <h1 className="cd-title truncate">{selected.versionName || selected.versionId}</h1>
+          <h1 className="cd-title truncate">{selectedName}</h1>
           <p className="cd-subline num">
             {loaderLabel(selected.loaderType)} · Minecraft {selected.minecraftVersion} · 上次游玩 {formatLastPlayed(meta?.lastPlayedAt)}
           </p>
@@ -290,7 +291,7 @@ export function HomeView({
           >
             {instances.map((item) => (
               <option key={item.versionId} value={item.versionId}>
-                {item.versionName || item.versionId}
+                {metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId}
               </option>
             ))}
           </select>
@@ -349,7 +350,7 @@ export function HomeView({
               {others.map((item) => (
                 <div className="cd-row" key={item.versionId}>
                   <div style={{ minWidth: 0 }}>
-                    <div className="cd-cell-title truncate">{item.versionName || item.versionId}</div>
+                    <div className="cd-cell-title truncate">{metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId}</div>
                     <div className="cd-cell-sub num">
                       {loaderLabel(item.loaderType)} · {item.minecraftVersion}
                       {item.missing.length > 0 && <span style={{ color: 'var(--negative)' }}> · 缺少 {item.missing.length} 个文件</span>}
@@ -392,7 +393,13 @@ export function HomeView({
             </p>
           )}
           <div className="cd-actions" style={{ marginTop: 'auto', paddingTop: 16 }}>
-            <Button size="sm" onClick={() => onOpenInstanceDetail(selected.versionId)}>日志与诊断</Button>
+            <Button
+              size="sm"
+              variant={launchStatus.status === 'error' ? 'primary' : 'secondary'}
+              onClick={() => onOpenInstanceDetail(selected.versionId)}
+            >
+              {launchStatus.status === 'error' ? '分析崩溃原因' : '日志与诊断'}
+            </Button>
             <Button size="sm" variant="ghost" onClick={() => void openGameDir()}>
               打开游戏目录
             </Button>

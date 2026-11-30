@@ -6,6 +6,7 @@ import { TitleBar } from './components/TitleBar.js';
 import { useCraftDeck } from './hooks/useCraftDeck.js';
 import { DownloadView } from './views/DownloadView.js';
 import { HomeView } from './views/HomeView.js';
+import type { DetailTab } from './views/InstanceDetailView.js';
 import { InstancesView } from './views/InstancesView.js';
 import { MultiplayerView } from './views/MultiplayerView.js';
 import { SettingsView } from './views/SettingsView.js';
@@ -13,6 +14,7 @@ import { SettingsView } from './views/SettingsView.js';
 export function App() {
   const state = useCraftDeck();
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
+  const [detailInitialTab, setDetailInitialTab] = useState<DetailTab>('overview');
 
   if (!state.ready || !state.settings) {
     return (
@@ -61,6 +63,7 @@ export function App() {
         enableMultiplayer={enableMultiplayer}
         onSelectTab={(next) => {
           state.setSelectedDetailId(null);
+          setDetailInitialTab('overview');
           state.setTab(next);
         }}
         accounts={state.accounts}
@@ -84,6 +87,7 @@ export function App() {
             }}
             onNavigate={state.setTab}
             onOpenInstanceDetail={(id) => {
+              setDetailInitialTab('diagnostics');
               state.setSelectedDetailId(id);
               state.setTab('instances');
             }}
@@ -102,10 +106,14 @@ export function App() {
             metadata={state.metadata}
             javaRuntimes={state.javaRuntimes}
             detailId={state.selectedDetailId}
-            onSelectDetailId={state.setSelectedDetailId}
+            detailInitialTab={detailInitialTab}
+            onSelectDetailId={(id) => {
+              setDetailInitialTab('overview');
+              state.setSelectedDetailId(id);
+            }}
             onActivateInstance={async (versionId) => {
               await state.updateSettings({ selectedVersionId: versionId });
-              state.showToast(`当前实例已切换为 ${versionId}`);
+              state.showToast(`当前实例已切换为 ${state.metadata[versionId]?.displayName?.trim() || versionId}`);
             }}
             onPackInstallStarted={(snap) => state.setPackInstall(snap)}
             onNavigate={state.setTab}
@@ -119,6 +127,7 @@ export function App() {
             api={state.api}
             settings={settings}
             instances={state.instances}
+            metadata={state.metadata}
             onGameInstallStarted={(snap) => state.setGameInstall(snap)}
             onContentInstallStarted={(snap) => state.setContentInstall(snap)}
             onPackInstallStarted={(snap) => state.setPackInstall(snap)}

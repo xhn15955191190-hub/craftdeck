@@ -145,7 +145,11 @@ describe('CraftDeck UI views & design constraints', () => {
       />
     );
     expect(detailHtml).toContain('data-testid="view-instance-detail"');
+    expect(detailHtml).toContain('显示名称');
     expect(detailHtml).toContain('实例 Java');
+    expect(detailHtml).toContain('窗口分辨率');
+    expect(detailHtml).toContain('额外 JVM 参数');
+    expect(detailHtml).toContain('复制实例');
     expect(detailHtml).toContain('移至回收站');
 
     const downloadHtml = renderToStaticMarkup(
@@ -182,6 +186,8 @@ describe('CraftDeck UI views & design constraints', () => {
         onNotify={() => undefined}
       />
     );
+    expect(settingsHtml).toContain('启动游戏后');
+    expect(settingsHtml).toContain('隐藏到托盘');
     expect(settingsHtml).toContain('data-testid="settings-integrations-section"');
     expect(settingsHtml).toContain('data-testid="settings-lab-section"');
     expect(settingsHtml).toContain('data-testid="settings-open-source-notices"');

@@ -8,7 +8,7 @@ import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
 import { Badge, Button, EmptyState, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatLastPlayed, loaderLabel } from '../format.js';
-import { InstanceDetailView } from './InstanceDetailView.js';
+import { InstanceDetailView, type DetailTab } from './InstanceDetailView.js';
 
 type Filter = 'all' | 'modded' | 'vanilla';
 
@@ -19,6 +19,7 @@ export function InstancesView({
   metadata,
   javaRuntimes = [],
   detailId,
+  detailInitialTab = 'overview',
   onSelectDetailId,
   onActivateInstance,
   onPackInstallStarted,
@@ -32,6 +33,7 @@ export function InstancesView({
   metadata: Record<string, InstanceMetadata>;
   javaRuntimes?: JavaRuntimeInfo[];
   detailId: string | null;
+  detailInitialTab?: DetailTab;
   onSelectDetailId: (id: string | null) => void;
   onActivateInstance: (versionId: string) => Promise<void>;
   onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
@@ -52,7 +54,11 @@ export function InstancesView({
     const q = query.trim().toLowerCase();
     return instances
       .filter((i) => filter === 'all' || (filter === 'vanilla' ? i.loaderType === 'vanilla' : i.loaderType !== 'vanilla'))
-      .filter((i) => !q || `${i.versionId} ${i.versionName} ${i.minecraftVersion} ${i.loaderType}`.toLowerCase().includes(q))
+      .filter((i) => {
+        if (!q) return true;
+        const customName = metadata[i.versionId]?.displayName ?? '';
+        return `${customName} ${i.versionId} ${i.versionName} ${i.minecraftVersion} ${i.loaderType}`.toLowerCase().includes(q);
+      })
       .sort((a, b) => (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? ''));
   }, [instances, filter, query, metadata]);
 
@@ -66,6 +72,7 @@ export function InstancesView({
         metadata={metadata[activeDetail.versionId]}
         javaRuntimes={javaRuntimes}
         isCurrent={activeDetail.versionId === settings.selectedVersionId}
+        initialTab={detailInitialTab}
         onActivate={() => onActivateInstance(activeDetail.versionId)}
         onBack={() => onSelectDetailId(null)}
         onRefresh={onRefresh}
@@ -171,7 +178,7 @@ export function InstancesView({
                   >
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <span className="cd-cell-title truncate">{item.versionName || item.versionId}</span>
+                        <span className="cd-cell-title truncate">{metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId}</span>
                         {current && <Badge tone="accent">当前</Badge>}
                       </div>
                       <div className="cd-cell-sub num">Minecraft {item.minecraftVersion}</div>

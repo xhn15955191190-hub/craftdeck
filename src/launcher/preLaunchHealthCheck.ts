@@ -51,7 +51,11 @@ export async function runPreLaunchHealthCheck(options: {
     detail: javaExists ? options.settings.javaPath : 'Java 路径不存在，或不是 java.exe/javaw.exe。'
   }));
 
-  const recommendation = getJavaRecommendation(selectedVersion?.minecraftVersion || options.config?.MC_VERSION || '', options.javaVersion);
+  const recommendation = getJavaRecommendation(
+    selectedVersion?.minecraftVersion || options.config?.MC_VERSION || '',
+    options.javaVersion,
+    selectedVersion?.requiredJavaMajor
+  );
   const javaVersionTooOld = Boolean(options.javaVersion && options.javaVersion.major < recommendation.minimumMajor);
   items.push(item({
     id: 'java_version',

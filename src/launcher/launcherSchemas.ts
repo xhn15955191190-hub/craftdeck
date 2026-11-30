@@ -13,6 +13,9 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   if (obj.theme !== 'light' && obj.theme !== 'dark' && obj.theme !== 'system') {
     obj.theme = 'light';
   }
+  if (obj.afterLaunchAction !== 'keep' && obj.afterLaunchAction !== 'minimize' && obj.afterLaunchAction !== 'tray') {
+    obj.afterLaunchAction = 'keep';
+  }
   return obj;
 }, z.object({
   downloadSourceMode: z.enum(downloadSourceModes).default('auto'),
@@ -21,6 +24,7 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   /** Opt-in only: Built-in Terracotta multiplayer workspace. Default off. */
   enableMultiplayer: z.boolean().default(false),
   theme: z.enum(['system', 'light', 'dark']).default('light'),
+  afterLaunchAction: z.enum(['keep', 'minimize', 'tray']).default('keep'),
   minecraftRoot: z.string().default(''),
   javaPath: z.string().default(''),
   playerName: z.string().min(1).default('Player'),
@@ -35,12 +39,13 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
 
 export type LauncherSettings = Omit<
   z.infer<typeof launcherSettingsSchema>,
-  'downloadSourceMode' | 'allowTemurinGithubProxies' | 'enableMultiplayer' | 'theme'
+  'downloadSourceMode' | 'allowTemurinGithubProxies' | 'enableMultiplayer' | 'theme' | 'afterLaunchAction'
 > & {
   downloadSourceMode?: 'auto' | 'bmclapi' | 'official';
   allowTemurinGithubProxies?: boolean;
   enableMultiplayer?: boolean;
   theme?: 'system' | 'light' | 'dark';
+  afterLaunchAction?: 'keep' | 'minimize' | 'tray';
 };
 
 export const supportedLoaderTypes = ['vanilla', 'forge', 'fabric', 'quilt', 'neoforge', 'unknown'] as const;
@@ -73,6 +78,7 @@ export type ParsedMinecraftVersion = {
   minecraftVersion: string;
   type: string;
   inheritsFrom?: string;
+  requiredJavaMajor?: number;
   assetIndexId: string;
   clientDownload?: MinecraftDownloadDescriptor;
   /** Absolute client JAR selected from the actual inheritance owner. */
@@ -95,6 +101,7 @@ export type LauncherVersionInfo = {
   jsonPath: string;
   minecraftVersion: string;
   loaderType: MinecraftLoaderType;
+  requiredJavaMajor?: number;
   mainClass: string;
   isModpack: boolean;
   isLaunchable: boolean;

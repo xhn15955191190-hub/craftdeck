@@ -239,7 +239,7 @@ export class FullLauncherService {
       let resolvedJava = metadata?.customJavaPath || explicitPayloadJava || record?.javaPath || payload.javaPath || settings.javaPath;
       if (!resolvedJava.trim()) {
         const discovered = await discoverJavaRuntimes().catch(() => []);
-        resolvedJava = pickBestJavaRuntime(version.minecraftVersion, discovered)?.path ?? '';
+        resolvedJava = pickBestJavaRuntime(version.minecraftVersion, discovered, version.requiredJavaMajor)?.path ?? '';
       }
       if (!resolvedJava.trim()) {
         throw new ContentError('launcher_java_required', '未检测到可用的 Java 运行时，请先安装或在设置中选择 Java。');

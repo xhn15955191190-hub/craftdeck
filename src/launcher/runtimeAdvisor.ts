@@ -34,7 +34,8 @@ export type JvmArgsAnalysis = {
 
 export function getJavaRecommendation(
   minecraftVersion: string,
-  currentJava?: JavaVersionInfo
+  currentJava?: JavaVersionInfo,
+  requiredJavaMajor?: number
 ): JavaRecommendation {
   const version = parseMinecraftVersion(minecraftVersion);
   let minimumMajor = 8;
@@ -43,7 +44,17 @@ export function getJavaRecommendation(
   let label = 'Java 8';
   let reason = '旧版 Minecraft 通常建议使用 Java 8。';
 
-  if (version.major > 1 || (version.major === 1 && version.minor >= 20 && version.patch >= 5) || (version.major === 1 && version.minor >= 21)) {
+  if (typeof requiredJavaMajor === 'number' && Number.isInteger(requiredJavaMajor) && requiredJavaMajor > 0) {
+    minimumMajor = requiredJavaMajor;
+    recommendedMajor = requiredJavaMajor;
+    label = requiredJavaMajor <= 8 ? 'Java 8' : `Java ${requiredJavaMajor} 或更高`;
+    if (requiredJavaMajor <= 8) {
+      maximumMajor = version.major === 1 && version.minor <= 12 ? 8 : 11;
+      reason = `该版本元数据要求 Java ${requiredJavaMajor}；高版本 Java（17/21）可能导致旧版或 Forge 崩溃。`;
+    } else {
+      reason = `该版本元数据要求 Java ${requiredJavaMajor} 或更高；低于 ${requiredJavaMajor} 将无法启动。`;
+    }
+  } else if (version.major > 1 || (version.major === 1 && version.minor >= 20 && version.patch >= 5) || (version.major === 1 && version.minor >= 21)) {
     minimumMajor = 21;
     recommendedMajor = 21;
     label = 'Java 21 或更高';
@@ -91,11 +102,12 @@ export function getJavaRecommendation(
 
 export function pickBestJavaRuntime(
   minecraftVersion: string,
-  runtimes: readonly JavaRuntimeInfo[]
+  runtimes: readonly JavaRuntimeInfo[],
+  requiredJavaMajor?: number
 ): JavaRuntimeInfo | undefined {
   const usable = runtimes.filter((runtime) => runtime.exists && runtime.version);
   if (!usable.length) return undefined;
-  const recommendation = getJavaRecommendation(minecraftVersion);
+  const recommendation = getJavaRecommendation(minecraftVersion, undefined, requiredJavaMajor);
   const score = (runtime: JavaRuntimeInfo): number => {
     const major = runtime.version!.major;
     const isJavaw = runtime.executable.toLowerCase() === 'javaw.exe' ? 0 : 1;

@@ -5,11 +5,11 @@ import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeMan
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
 import type { CraftDeckApi, ModListEntry, PackEntry, SaveEntry } from '../api/launcherApi.js';
-import { Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
+import { Badge, Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatBytes, formatIsoDate, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
 
-type DetailTab = 'overview' | 'content' | 'saves' | 'diagnostics';
+export type DetailTab = 'overview' | 'content' | 'saves' | 'diagnostics';
 type ContentKind = 'mods' | 'rp' | 'sp';
 
 export function InstanceDetailView({
@@ -19,6 +19,7 @@ export function InstanceDetailView({
   metadata,
   javaRuntimes = [],
   isCurrent = false,
+  initialTab = 'overview',
   onActivate,
   onBack,
   onRefresh,
@@ -30,15 +31,24 @@ export function InstanceDetailView({
   metadata?: InstanceMetadata;
   javaRuntimes?: JavaRuntimeInfo[];
   isCurrent?: boolean;
+  initialTab?: DetailTab;
   onActivate?: () => Promise<void>;
   onBack: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState<DetailTab>('overview');
+  const [tab, setTab] = useState<DetailTab>(initialTab);
+  const [displayName, setDisplayName] = useState(metadata?.displayName ?? '');
   const [customJavaPath, setCustomJavaPath] = useState(metadata?.customJavaPath ?? '');
   const [customMaxMem, setCustomMaxMem] = useState(String(metadata?.customMaxMemoryMb ?? settings.maxMemoryMb));
+  const [customWidth, setCustomWidth] = useState(String(metadata?.customWindowWidth ?? settings.gameWindowWidth));
+  const [customHeight, setCustomHeight] = useState(String(metadata?.customWindowHeight ?? settings.gameWindowHeight));
+  const [customJvmArgs, setCustomJvmArgs] = useState(metadata?.customJvmArgs ?? '');
+
   const [mods, setMods] = useState<ModListEntry[]>([]);
+  const [trashedMods, setTrashedMods] = useState<Array<{ trashFileName: string; originalFileName: string; sizeBytes: number }>>([]);
+  const [modUpdates, setModUpdates] = useState<Record<string, string>>({});
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [resourcePacks, setResourcePacks] = useState<PackEntry[]>([]);
   const [shaderPacks, setShaderPacks] = useState<PackEntry[]>([]);
   const [saves, setSaves] = useState<SaveEntry[]>([]);
@@ -47,21 +57,54 @@ export function InstanceDetailView({
   const [analysis, setAnalysis] = useState<LocalCrashAnalysis | null>(null);
   const [repairIssues, setRepairIssues] = useState<Array<{ label: string; reason: string }>>([]);
   const [contentKind, setContentKind] = useState<ContentKind>('mods');
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [copyName, setCopyName] = useState('');
   const [confirmTrash, setConfirmTrash] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const req = { minecraftRoot: settings.minecraftRoot, versionId: instance.versionId };
 
   useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, instance.versionId]);
+
+  useEffect(() => {
+    setDisplayName(metadata?.displayName ?? '');
     setCustomJavaPath(metadata?.customJavaPath ?? '');
     setCustomMaxMem(String(metadata?.customMaxMemoryMb ?? settings.maxMemoryMb));
+    setCustomWidth(String(metadata?.customWindowWidth ?? settings.gameWindowWidth));
+    setCustomHeight(String(metadata?.customWindowHeight ?? settings.gameWindowHeight));
+    setCustomJvmArgs(metadata?.customJvmArgs ?? '');
     setConfirmTrash(false);
+    setCopyOpen(false);
+    setCopyName('');
     setRepairIssues([]);
-  }, [instance.versionId, metadata?.customJavaPath, metadata?.customMaxMemoryMb, settings.maxMemoryMb]);
+    setModUpdates({});
+  }, [
+    instance.versionId,
+    metadata?.displayName,
+    metadata?.customJavaPath,
+    metadata?.customMaxMemoryMb,
+    metadata?.customWindowWidth,
+    metadata?.customWindowHeight,
+    metadata?.customJvmArgs,
+    settings.maxMemoryMb,
+    settings.gameWindowWidth,
+    settings.gameWindowHeight
+  ]);
+
+  const reloadMods = async () => {
+    const [m, t] = await Promise.all([
+      api.instances.listMods(req).then((r) => r.mods).catch(() => [] as ModListEntry[]),
+      api.instances.listTrashedMods?.(req).catch(() => []) ?? Promise.resolve([])
+    ]);
+    setMods(m);
+    setTrashedMods(t);
+  };
 
   useEffect(() => {
     if (tab === 'content') {
-      void api.instances.listMods(req).then((r) => setMods(r.mods)).catch(() => setMods([]));
+      void reloadMods();
       void api.instances.listResourcePacks(req).then(setResourcePacks).catch(() => setResourcePacks([]));
       void api.instances.listShaderPacks(req).then(setShaderPacks).catch(() => setShaderPacks([]));
     } else if (tab === 'saves') {
@@ -95,38 +138,86 @@ export function InstanceDetailView({
 
   const saveOverview = () => run(async () => {
     const parsedMem = Number(customMaxMem);
+    const parsedW = Number(customWidth);
+    const parsedH = Number(customHeight);
     if (!Number.isInteger(parsedMem) || parsedMem < 512 || parsedMem > 65536) {
       onNotify('最大内存需在 512 到 65536 MB 之间');
+      return;
+    }
+    if (!Number.isInteger(parsedW) || parsedW < 320 || parsedW > 7680 || !Number.isInteger(parsedH) || parsedH < 240 || parsedH > 4320) {
+      onNotify('窗口分辨率超出合理范围');
       return;
     }
     await api.instances.updateMetadata({
       versionId: instance.versionId,
       patch: {
+        displayName: displayName.trim(),
         customJavaPath: customJavaPath.trim(),
-        customMaxMemoryMb: parsedMem
+        customMaxMemoryMb: parsedMem,
+        customWindowWidth: parsedW,
+        customWindowHeight: parsedH,
+        customJvmArgs: customJvmArgs.trim()
       }
     });
     await onRefresh();
     onNotify('已保存实例启动设置');
   });
 
+  async function checkUpdates() {
+    if (!api.instances.checkModUpdates) return;
+    setCheckingUpdates(true);
+    try {
+      const updates = await api.instances.checkModUpdates(req);
+      const map: Record<string, string> = {};
+      for (const u of updates) {
+        if (u.updateAvailable && u.latestVersion) {
+          map[u.fileName] = u.latestVersion;
+        }
+      }
+      setModUpdates(map);
+      const count = Object.keys(map).length;
+      onNotify(count > 0 ? `发现 ${count} 个模组有新版本` : '已安装模组均为最新版本');
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '检查模组更新失败'));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
+  const shownTitle = metadata?.displayName?.trim() || instance.versionName || instance.versionId;
   const enabledMods = mods.filter((m) => m.enabled).length;
   const memory = metadata?.customMaxMemoryMb ?? settings.maxMemoryMb;
   const javaShown = metadata?.customJavaPath || settings.javaPath;
   const knownJava = javaRuntimes.some((j) => j.path === customJavaPath);
 
-  const contentRows: Array<{ key: string; name: string; sub: string; version?: string; size: number; enabled: boolean; toggle: () => Promise<void> }> =
+  const contentRows: Array<{
+    key: string;
+    name: string;
+    sub: string;
+    version?: string;
+    updateTo?: string;
+    size: number;
+    enabled: boolean;
+    toggle: () => Promise<void>;
+    trash?: () => Promise<void>;
+  }> =
     contentKind === 'mods'
       ? mods.map((m) => ({
           key: m.fileName,
           name: m.name || m.fileName,
           sub: m.fileName,
           version: m.version,
+          updateTo: modUpdates[m.fileName],
           size: m.sizeBytes,
           enabled: m.enabled,
           toggle: async () => {
             await api.instances.toggleMod({ ...req, fileName: m.fileName, enabled: !m.enabled });
-            setMods((await api.instances.listMods(req)).mods);
+            await reloadMods();
+          },
+          trash: async () => {
+            await api.instances.trashMod({ ...req, fileName: m.fileName });
+            await reloadMods();
+            onNotify(`已将 ${m.name || m.fileName} 移入模组回收站`);
           }
         }))
       : (contentKind === 'rp' ? resourcePacks : shaderPacks).map((p) => ({
@@ -147,7 +238,7 @@ export function InstanceDetailView({
         }));
 
   const contentFolder = contentKind === 'mods' ? 'mods' : contentKind === 'rp' ? 'resourcepacks' : 'shaderpacks';
-  const contentNoun = contentKind === 'mods' ? '模组' : contentKind === 'rp' ? '资源包' : '光影';
+  const contentNoun = contentKind === 'mods' ? '模组' : contentKind === 'rp' ? '材质包' : '光影';
 
   return (
     <div className="cd-view" data-testid="view-instance-detail">
@@ -157,9 +248,10 @@ export function InstanceDetailView({
             <button type="button" onClick={onBack}>实例</button>
             <span>/</span>
           </nav>
-          <h1 className="cd-title truncate">{instance.versionName || instance.versionId}</h1>
+          <h1 className="cd-title truncate">{shownTitle}</h1>
           <p className="cd-subline num">
-            {loaderLabel(instance.loaderType)} · Minecraft {instance.minecraftVersion} · 上次游玩 {formatLastPlayed(metadata?.lastPlayedAt)}
+            {loaderLabel(instance.loaderType)} · Minecraft {instance.minecraftVersion}
+            {instance.requiredJavaMajor ? ` · Java ${instance.requiredJavaMajor}+` : ''} · 上次游玩 {formatLastPlayed(metadata?.lastPlayedAt)}
           </p>
         </div>
         <div className="cd-actions">
@@ -223,8 +315,17 @@ export function InstanceDetailView({
           </div>
 
           <div className="cd-grid-2 cd-grid-2--stretch">
-            <section className="cd-panel" aria-labelledby="launch-settings" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <section className="cd-panel" aria-labelledby="launch-settings" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <h2 className="cd-section-title" id="launch-settings">启动设置</h2>
+              <label className="cd-field">
+                <span>显示名称</span>
+                <input
+                  className="cd-input"
+                  placeholder={instance.versionId}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                />
+              </label>
               <label className="cd-field">
                 <span>实例 Java</span>
                 <select
@@ -243,19 +344,48 @@ export function InstanceDetailView({
                   ))}
                 </select>
               </label>
+              <div className="cd-grid-2" style={{ gap: 10 }}>
+                <label className="cd-field">
+                  <span>最大内存（MB）</span>
+                  <input
+                    className="cd-input num"
+                    type="number"
+                    min={512}
+                    max={65536}
+                    step={256}
+                    value={customMaxMem}
+                    onChange={(e) => setCustomMaxMem(e.target.value)}
+                  />
+                </label>
+                <div className="cd-field">
+                  <span>窗口分辨率</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <input
+                      className="cd-input num"
+                      aria-label="窗口宽度"
+                      inputMode="numeric"
+                      value={customWidth}
+                      onChange={(e) => setCustomWidth(e.target.value)}
+                    />
+                    <span className="faint">×</span>
+                    <input
+                      className="cd-input num"
+                      aria-label="窗口高度"
+                      inputMode="numeric"
+                      value={customHeight}
+                      onChange={(e) => setCustomHeight(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
               <label className="cd-field">
-                <span>最大内存</span>
+                <span>额外 JVM 参数（可选）</span>
                 <input
-                  className="cd-input num"
-                  type="number"
-                  min={512}
-                  max={65536}
-                  step={256}
-                  value={customMaxMem}
-                  onChange={(e) => setCustomMaxMem(e.target.value)}
-                  aria-describedby="mem-help"
+                  className="cd-input code"
+                  placeholder="例如 -XX:+UseG1GC"
+                  value={customJvmArgs}
+                  onChange={(e) => setCustomJvmArgs(e.target.value)}
                 />
-                <span className="cd-field-help" id="mem-help">单位 MB，512 到 65,536。</span>
               </label>
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'auto' }}>
                 <Button disabled={busy} onClick={() => void saveOverview()}>保存</Button>
@@ -265,15 +395,61 @@ export function InstanceDetailView({
             <section className="cd-panel" aria-labelledby="instance-actions">
               <h2 className="cd-section-title" id="instance-actions">实例操作</h2>
               <div className="cd-rows" style={{ marginTop: 4 }}>
+                <div className="cd-row" style={{ flexWrap: 'wrap' }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cd-cell-title">复制实例</div>
+                    <div className="cd-cell-sub">克隆一份独立配置和模组用于测试</div>
+                  </div>
+                  {copyOpen ? (
+                    <div style={{ display: 'flex', gap: 6, width: '100%', marginTop: 8 }}>
+                      <input
+                        className="cd-input"
+                        placeholder={`${instance.versionId}-copy`}
+                        value={copyName}
+                        onChange={(e) => setCopyName(e.target.value)}
+                        disabled={busy}
+                      />
+                      <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(async () => {
+                        const targetId = copyName.trim() || `${instance.versionId}-copy`;
+                        await api.instances.copy({
+                          minecraftRoot: settings.minecraftRoot,
+                          sourceVersionId: instance.versionId,
+                          newVersionId: targetId
+                        });
+                        setCopyOpen(false);
+                        setCopyName('');
+                        await onRefresh();
+                        onNotify(`已复制为新实例 ${targetId}`);
+                      })}>确认</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setCopyOpen(false)}>取消</Button>
+                    </div>
+                  ) : (
+                    <Button size="sm" disabled={busy} onClick={() => { setCopyName(`${instance.versionId}-copy`); setCopyOpen(true); }}>复制</Button>
+                  )}
+                </div>
                 <div className="cd-row">
                   <div style={{ minWidth: 0 }}>
-                    <div className="cd-cell-title">备份实例</div>
-                    <div className="cd-cell-sub">把游戏目录打包成 ZIP，可随时还原</div>
+                    <div className="cd-cell-title">备份与还原</div>
+                    <div className="cd-cell-sub">打包为 ZIP 备份，或从已有备份 ZIP 恢复</div>
                   </div>
-                  <Button size="sm" disabled={busy} onClick={() => void run(async () => {
-                    const res = await api.instances.backup(req);
-                    onNotify(`已备份到 ${shortPath(res.backupPath, 2)}`);
-                  })}>备份</Button>
+                  <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                    <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+                      const res = await api.instances.backup(req);
+                      onNotify(`已备份到 ${shortPath(res.backupPath, 2)}`);
+                    })}>备份</Button>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
+                      const backupPath = await api.dialogs.selectFile([{ name: '实例备份 (.zip)', extensions: ['zip'] }]);
+                      if (!backupPath) return;
+                      await api.instances.restore({
+                        minecraftRoot: settings.minecraftRoot,
+                        backupPath,
+                        restoreVersionId: instance.versionId,
+                        overwrite: true
+                      });
+                      await onRefresh();
+                      onNotify('已从备份还原实例');
+                    })}>还原</Button>
+                  </div>
                 </div>
                 <div className="cd-row">
                   <div style={{ minWidth: 0 }}>
@@ -293,7 +469,7 @@ export function InstanceDetailView({
                     <div className="cd-cell-sub">双击直接打开 CraftDeck 并选中此实例</div>
                   </div>
                   <Button size="sm" disabled={busy} onClick={() => void run(async () => {
-                    const res = await api.instances.createShortcut({ instanceId: instance.versionId, displayName: instance.versionName });
+                    const res = await api.instances.createShortcut({ instanceId: instance.versionId, displayName: shownTitle });
                     onNotify(res.ok ? '已在桌面创建快捷方式' : '没有创建成功，可能已存在同名快捷方式');
                   })}>创建</Button>
                 </div>
@@ -307,7 +483,7 @@ export function InstanceDetailView({
                       <Button size="sm" variant="danger" disabled={busy} onClick={() => void run(async () => {
                         await api.instances.trash({ ...req, confirm: true });
                         await onRefresh();
-                        onNotify(`已将 ${instance.versionId} 移至回收站`);
+                        onNotify(`已将 ${shownTitle} 移至回收站`);
                         onBack();
                       })}>确认移除</Button>
                       <Button size="sm" variant="ghost" onClick={() => setConfirmTrash(false)}>取消</Button>
@@ -336,12 +512,21 @@ export function InstanceDetailView({
               onChange={setContentKind}
               items={[
                 { id: 'mods', label: `模组 ${mods.length}` },
-                { id: 'rp', label: `资源包 ${resourcePacks.length}` },
+                { id: 'rp', label: `材质包 ${resourcePacks.length}` },
                 { id: 'sp', label: `光影 ${shaderPacks.length}` }
               ]}
             />
             <div className="cd-actions">
-              {contentKind === 'mods' && <span className="muted num">已启用 {enabledMods} / {mods.length}</span>}
+              {contentKind === 'mods' && (
+                <>
+                  <span className="muted num">已启用 {enabledMods} / {mods.length}</span>
+                  {api.instances.checkModUpdates && mods.length > 0 && (
+                    <Button size="sm" disabled={busy || checkingUpdates} onClick={() => void checkUpdates()}>
+                      {checkingUpdates ? '检查中…' : '检查更新'}
+                    </Button>
+                  )}
+                </>
+              )}
               <Button size="sm" onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: contentFolder }), '无法打开目录')}>
                 打开文件夹
               </Button>
@@ -354,10 +539,11 @@ export function InstanceDetailView({
           ) : (
             <table className="cd-table">
               <colgroup>
-                <col style={{ width: '52%' }} />
-                <col style={{ width: '18%' }} />
-                <col style={{ width: '16%' }} />
+                <col style={{ width: '46%' }} />
+                <col style={{ width: '20%' }} />
                 <col style={{ width: '14%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '10%' }} />
               </colgroup>
               <thead>
                 <tr>
@@ -365,13 +551,17 @@ export function InstanceDetailView({
                   <th>版本</th>
                   <th className="num">大小</th>
                   <th className="num">启用</th>
+                  <th aria-label="操作" />
                 </tr>
               </thead>
               <tbody>
                 {contentRows.map((row) => (
                   <tr key={row.key}>
                     <td>
-                      <div className="cd-cell-title truncate" style={row.enabled ? undefined : { color: 'var(--muted)' }}>{row.name}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <span className="cd-cell-title truncate" style={row.enabled ? undefined : { color: 'var(--muted)' }}>{row.name}</span>
+                        {row.updateTo && <Badge tone="accent">可更新 {row.updateTo}</Badge>}
+                      </div>
                       <div className="cd-cell-sub truncate">{row.sub}</div>
                     </td>
                     <td className="num muted">{row.version ?? '—'}</td>
@@ -384,10 +574,58 @@ export function InstanceDetailView({
                         onChange={() => void run(row.toggle)}
                       />
                     </td>
+                    <td style={{ textAlign: 'right' }}>
+                      {row.trash && (
+                        <button
+                          type="button"
+                          className="cd-text-action"
+                          style={{ color: 'var(--muted)' }}
+                          disabled={busy}
+                          onClick={() => void run(row.trash!)}
+                        >
+                          移除
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          )}
+
+          {contentKind === 'mods' && trashedMods.length > 0 && (
+            <section className="cd-panel cd-panel--well" aria-labelledby="trashed-mods-title">
+              <div className="cd-panel-head">
+                <h2 className="cd-section-title" id="trashed-mods-title">模组回收站（{trashedMods.length}）</h2>
+                <span className="muted">已移除的模组可随时恢复</span>
+              </div>
+              <div className="cd-rows">
+                {trashedMods.map((tm) => (
+                  <div key={tm.trashFileName} className="cd-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="cd-cell-title truncate">{tm.originalFileName}</div>
+                      <div className="cd-cell-sub num">{formatBytes(tm.sizeBytes)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="cd-text-action"
+                      disabled={busy}
+                      onClick={() => void run(async () => {
+                        await api.instances.restoreMod?.({
+                          ...req,
+                          trashFileName: tm.trashFileName,
+                          fileName: tm.originalFileName
+                        });
+                        await reloadMods();
+                        onNotify(`已恢复模组 ${tm.originalFileName}`);
+                      })}
+                    >
+                      恢复
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
           )}
         </section>
       )}

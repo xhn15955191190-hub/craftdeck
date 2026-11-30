@@ -2,7 +2,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, nativeTheme, safeStorage, session } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, safeStorage, session, Tray } from 'electron';
 import {
   createDesktopWebPreferences,
   isDesktopNavigationAllowed,
@@ -48,11 +48,93 @@ import { createTrustedSenderHelpers } from './ipc/trustedSender.js';
 import { registerWindowIpc } from './ipc/windowIpc.js';
 
 let mainWindow: BrowserWindow | undefined;
+let tray: Tray | undefined;
+let forceQuitRequested = false;
 let quitCleanupPromise: Promise<void> | undefined;
 let quitCleanupComplete = false;
 let activeRepairPlan: RepairPlan | undefined;
 let downloadManager: DownloadManager | undefined;
 let downloadManagerSnapshotListener: ((snapshot: DownloadQueueSnapshot) => void) | undefined;
+
+const mainDir = path.dirname(fileURLToPath(import.meta.url));
+const desktopDistRoot = path.resolve(mainDir, '..');
+const appRoot = path.resolve(desktopDistRoot, '..', '..', '..');
+
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(appRoot, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    path.join(appRoot, 'assets', 'icon.png')
+  ];
+  return candidates.find((candidate) => fsSync.existsSync(candidate));
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function ensureTray(): Tray | undefined {
+  if (tray && !tray.isDestroyed()) return tray;
+  const iconPath = resolveAppIconPath();
+  if (!iconPath) return undefined;
+  const img = nativeImage.createFromPath(iconPath);
+  if (img.isEmpty()) return undefined;
+  tray = new Tray(img);
+  tray.setToolTip('CraftDeck');
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  const menu = Menu.buildFromTemplate([
+    { label: '显示 CraftDeck', click: () => showMainWindow() },
+    { type: 'separator' },
+    {
+      label: '退出 CraftDeck',
+      click: () => {
+        void requestQuitWithGameCheck();
+      }
+    }
+  ]);
+  tray.setContextMenu(menu);
+  return tray;
+}
+
+function hideToTray(): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const t = ensureTray();
+  if (!t) {
+    mainWindow.minimize();
+    return false;
+  }
+  mainWindow.hide();
+  return true;
+}
+
+async function requestQuitWithGameCheck(): Promise<void> {
+  if (minecraftLauncher.getSnapshot().status === 'running') {
+    const res = await dialog.showMessageBox({
+      type: 'warning',
+      title: 'CraftDeck',
+      message: 'Minecraft 正在运行中',
+      detail: '直接退出 CraftDeck 会关闭当前正在运行的 Minecraft 游戏进程，未保存的进度可能丢失。',
+      buttons: ['保持在后台运行', '仍要退出并结束游戏'],
+      defaultId: 0,
+      cancelId: 0
+    });
+    if (res.response !== 1) return;
+  }
+  forceQuitRequested = true;
+  app.quit();
+}
+
+function applyAfterLaunchAction(action: 'keep' | 'minimize' | 'tray'): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (action === 'minimize') {
+    mainWindow.minimize();
+  } else if (action === 'tray') {
+    hideToTray();
+  }
+}
 
 const managedRendererTargets = new Map<number, DesktopRendererLoadTarget>();
 
@@ -94,6 +176,9 @@ minecraftLauncher.on('output', (line: unknown) => {
 minecraftLauncher.on('status', (snapshot) => {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send('launcher:state', snapshot);
+    if (snapshot.status === 'error' && (!mainWindow.isVisible() || mainWindow.isMinimized())) {
+      showMainWindow();
+    }
   }
 });
 
@@ -251,6 +336,7 @@ function createMainIpcContext() {
     parseRepairControl,
     cancelRepairRun,
     broadcastStatus,
+    applyAfterLaunchAction,
     buildRuntimeDiagnostics,
     countInstanceMods,
     readJavaVersionIfAvailable,
@@ -302,9 +388,6 @@ function registerIpc(): void {
 async function createMainWindow(): Promise<BrowserWindow> {
   // Always resolve relative to compiled dist-desktop/apps/desktop/main/main.js
   // so both `electron .`, `electron dist-desktop/.../main.js`, and packaged builds resolve identically.
-  const mainDir = path.dirname(fileURLToPath(import.meta.url));
-  const desktopDistRoot = path.resolve(mainDir, '..');
-  const appRoot = path.resolve(desktopDistRoot, '..', '..', '..');
   const preloadPath = await resolveTrustedRuntimeFile({
     trustedRoot: desktopDistRoot,
     candidatePath: path.join(desktopDistRoot, 'preload', 'preload.cjs'),
@@ -330,11 +413,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
     initialTheme = 'light';
   }
   const isDark = initialTheme === 'dark' || (initialTheme === 'system' && nativeTheme.shouldUseDarkColors);
-  const iconCandidates = [
-    path.join(appRoot, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
-    path.join(appRoot, 'assets', 'icon.png')
-  ];
-  const windowIcon = iconCandidates.find((candidate) => fsSync.existsSync(candidate));
+  const windowIcon = resolveAppIconPath();
 
   const win = new BrowserWindow({
     title: 'CraftDeck',
@@ -357,6 +436,14 @@ async function createMainWindow(): Promise<BrowserWindow> {
   };
   win.on('maximize', emitMaximized);
   win.on('unmaximize', emitMaximized);
+
+  // Never silently kill a running Minecraft game when the user closes the launcher window
+  win.on('close', (event) => {
+    if (!forceQuitRequested && minecraftLauncher.getSnapshot().status === 'running') {
+      event.preventDefault();
+      hideToTray();
+    }
+  });
 
   const contentsId = win.webContents.id;
   managedRendererTargets.set(contentsId, target);
@@ -388,10 +475,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 
   void app.whenReady().then(async () => {
@@ -412,6 +496,8 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.on('window-all-closed', () => {
+  tray?.destroy();
+  tray = undefined;
   minecraftLauncher.stop();
   void downloadManager?.cancel();
   void disposeMultiplayerSession().catch(() => undefined);
@@ -421,9 +507,12 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', (event) => {
+  forceQuitRequested = true;
   if (quitCleanupComplete) return;
   event.preventDefault();
   if (quitCleanupPromise) return;
+  tray?.destroy();
+  tray = undefined;
   let guardTimer: ReturnType<typeof setTimeout> | undefined;
   const guard = new Promise<void>((resolve) => {
     guardTimer = setTimeout(resolve, 12_000);

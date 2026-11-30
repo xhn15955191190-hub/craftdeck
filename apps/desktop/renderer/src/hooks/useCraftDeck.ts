@@ -140,7 +140,17 @@ export function useCraftDeck() {
 
   useEffect(() => {
     void refresh();
-    const offLaunch = api.launcher.onState((snap) => setLaunchStatus(snap));
+    let prevLaunchStatus: MinecraftLauncherSnapshot['status'] = 'stopped';
+    const offLaunch = api.launcher.onState((snap) => {
+      setLaunchStatus(snap);
+      if (prevLaunchStatus === 'running' && snap.status !== 'running') {
+        void refresh();
+        if (snap.status === 'error') {
+          showToast('游戏异常退出，可在「日志与诊断」查看崩溃原因');
+        }
+      }
+      prevLaunchStatus = snap.status;
+    });
     const offRepair = api.repair.onProgress((snap) => {
       setRepairInstall(snap);
       const runKey = snap.run?.runId ? `repair:${snap.run.runId}:${snap.status}` : '';

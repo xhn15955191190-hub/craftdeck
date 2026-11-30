@@ -27,6 +27,10 @@ type RawVersionJson = {
   jar?: string;
   mainClass?: string;
   assets?: string;
+  javaVersion?: {
+    component?: string;
+    majorVersion?: number;
+  };
   downloads?: {
     client?: RawDownloadDescriptor;
   };
@@ -100,6 +104,9 @@ export async function parseInstalledVersion(
     minecraftVersion: tree.minecraftVersion,
     type: raw.type || 'release',
     inheritsFrom: raw.inheritsFrom,
+    ...(typeof raw.javaVersion?.majorVersion === 'number' && Number.isInteger(raw.javaVersion.majorVersion) && raw.javaVersion.majorVersion > 0
+      ? { requiredJavaMajor: raw.javaVersion.majorVersion }
+      : {}),
     assetIndexId: raw.assetIndex?.id || raw.assets || '',
     clientDownload: normalizeDownloadDescriptor(raw.downloads?.client),
     clientJarPath: path.join(root, 'versions', tree.clientJarId, `${tree.clientJarId}.jar`),
@@ -186,7 +193,8 @@ function mergeVersionJson(parent: RawVersionJson, child: RawVersionJson, environ
       ...(child.downloads ?? {})
     },
     assetIndex: child.assetIndex ?? parent.assetIndex,
-    assets: child.assets ?? parent.assets
+    assets: child.assets ?? parent.assets,
+    javaVersion: child.javaVersion ?? parent.javaVersion
   };
 }
 

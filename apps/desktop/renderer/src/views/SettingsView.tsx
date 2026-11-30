@@ -164,6 +164,20 @@ export function SettingsView({
               { id: 'system', label: '跟随系统' }
             ]}
           />
+          <div className="cd-field">
+            <span>启动游戏后</span>
+            <Segment
+              label="启动游戏后窗口行为"
+              value={settings.afterLaunchAction ?? 'keep'}
+              onChange={(afterLaunchAction) => void save({ afterLaunchAction }, '已更新启动后行为')}
+              items={[
+                { id: 'keep', label: '保持窗口' },
+                { id: 'minimize', label: '最小化' },
+                { id: 'tray', label: '隐藏到托盘' }
+              ]}
+            />
+            <span className="cd-field-help">游戏运行期间直接关闭窗口也会自动缩入托盘，不会强杀正在运行的 Minecraft。</span>
+          </div>
         </Section>
 
         <Section title="账号" description="启动游戏时使用的账号。支持离线、微软正版和外置登录。">
@@ -291,8 +305,8 @@ export function SettingsView({
             </div>
             <span className="cd-field-help">
               {secureStorageOk
-                ? '使用操作系统安全凭据库加密保存，仅用于向 CurseForge 请求模组信息。'
-                : '当前系统安全存储不可用，无法保存 API Key；可直接使用 Modrinth。'}
+                ? 'CurseForge 默认通过国内镜像免密钥可用；仅在镜像波动需回退官方接口时才需要填写，使用系统凭据库加密保存。'
+                : '当前系统安全存储不可用，无法保存 API Key；可直接使用默认镜像或 Modrinth。'}
             </span>
           </div>
         </Section>

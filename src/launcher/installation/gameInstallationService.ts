@@ -317,9 +317,13 @@ export class GameInstallationService {
     if (/[<>:"|?*]/.test(request.instanceId) || /[. ]$/.test(request.instanceId) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(request.instanceId)) throw installationError('invalid_request', '实例名称包含 Windows 不支持的字符或保留名称。');
     if (request.javaPath) request.javaPath = localAbsolute(request.javaPath);
     if (request.loader === 'forge') {
-      request.loaderVersion ??= '47.3.33';
-      const version = /^47\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(request.loaderVersion);
-      if (request.minecraftVersion !== '1.20.1' || !version || (Number(version[1]) < 3 || (Number(version[1]) === 3 && Number(version[2]) < 33))) throw installationError('unsupported_loader', '当前 Forge 安装支持 Minecraft 1.20.1 和 Forge 47.3.33 至 48.0.0 之前的数值版本。');
+      if (!request.loaderVersion) {
+        if (request.minecraftVersion === '1.20.1') request.loaderVersion = '47.3.33';
+        else throw installationError('invalid_request', '请选择 Forge 版本。');
+      }
+      if (!/^\d+(?:\.\d+){1,3}$/.test(request.loaderVersion)) {
+        throw installationError('unsupported_loader', 'Forge 版本号格式无效。');
+      }
     }
     if (request.loader === 'fabric' && !request.loaderVersion) throw installationError('invalid_request', '请选择 Fabric Loader 版本。');
     if (request.loader === 'neoforge' && !request.loaderVersion) throw installationError('invalid_request', '请选择 NeoForge 版本。');

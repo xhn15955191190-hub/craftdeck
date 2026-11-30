@@ -19,6 +19,7 @@ import {
   suggestMemorySettings
 } from '../src/launcher/runtimeAdvisor.js';
 import { parseInstalledVersion } from '../src/launcher/versionParser.js';
+import { listLoaderVersions } from '../src/launcher/installation/xmclInstallationEngine.js';
 
 function makeRuntime(major: number, version: string, executable = 'javaw.exe'): JavaRuntimeInfo {
   return {
@@ -268,5 +269,43 @@ describe('CraftDeck runtime advisor, health check, launch builder & repair plann
     await fs.writeFile(path.join(root, 'versions', '26.3', '.companion-installation.json'), JSON.stringify({ status: 'ready' }), 'utf8');
     const scannedBoth = await scanInstalledMinecraftVersions({ minecraftRoot: root });
     expect(scannedBoth.map((v) => v.versionId)).toEqual(['26.3', '26.3-fabric']);
+  });
+
+  it('supports Forge across non-1.20.1 versions, year-based NeoForge (26.x), and JSON javaVersion.majorVersion', async () => {
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('minecraftforge.net')) {
+        return new Response(
+          '<metadata><versioning><versions><version>1.21.4-54.1.0</version><version>1.21.4-54.0.26</version><version>1.19.2-43.4.0</version></versions></versioning></metadata>',
+          { status: 200 }
+        );
+      }
+      if (url.includes('maven.neoforged.net')) {
+        return new Response(
+          JSON.stringify({ versions: ['21.1.115', '26.3.0.4-beta', '26.3.0.12'] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const forge1214 = await listLoaderVersions('1.21.4', 'forge', fakeFetch);
+    expect(forge1214.versions.map((v) => v.version)).toEqual(['54.1.0', '54.0.26']);
+    const forge1192 = await listLoaderVersions('1.19.2', 'forge', fakeFetch);
+    expect(forge1192.versions.map((v) => v.version)).toEqual(['43.4.0']);
+
+    const neo26 = await listLoaderVersions('26.3', 'neoforge', fakeFetch);
+    expect(neo26.versions.map((v) => v.version)).toEqual(['26.3.0.12', '26.3.0.4-beta']);
+
+    // JSON javaVersion.majorVersion takes precedence (e.g., Java 25 for future MC 26.3)
+    const rec25 = getJavaRecommendation('26.3', { raw: '21.0.5', major: 21, version: '21.0.5' }, 25);
+    expect(rec25.minimumMajor).toBe(25);
+    expect(rec25.compatible).toBe(false);
+    expect(rec25.reason).toContain('Java 25');
+
+    // afterLaunchAction safe coercion
+    expect(launcherSettingsSchema.parse({}).afterLaunchAction).toBe('keep');
+    expect(launcherSettingsSchema.parse({ afterLaunchAction: 'tray' }).afterLaunchAction).toBe('tray');
+    expect(launcherSettingsSchema.parse({ afterLaunchAction: 'bogus' }).afterLaunchAction).toBe('keep');
   });
 });
