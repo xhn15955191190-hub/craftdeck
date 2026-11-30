@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   contentProjectDetailSchema,
   contentSearchSchema,
+  contentTranslateSchema,
   contentVersionsSchema,
   type ContentFile,
   type ContentGalleryImage,
@@ -12,9 +13,12 @@ import {
   type ContentSearchRequest,
   type ContentSearchResult,
   type ContentSideSupport,
+  type ContentTranslateRequest,
+  type ContentTranslateResult,
   type ContentVersion,
   type ContentVersionsRequest
 } from '../../desktop/launcherContentSchemas.js';
+import { ContentTranslator } from './contentTranslator.js';
 import { ContentError, fetchContentJson, fetchContentJsonPost, safeRelativeContentPath } from './contentHttp.js';
 import { contentApiUrl, OFFICIAL_KEY_REQUIRED_AFTER_MIRROR, MIRROR_AND_OFFICIAL_UNAVAILABLE } from './contentMirror.js';
 import {
@@ -50,6 +54,7 @@ const curseFileSchema = z.object({ id: z.number().int().positive(), modId: z.num
 
 export class ContentProviderClient {
   private readonly fetcher: typeof fetch;
+  private readonly translator: ContentTranslator;
   private mcmodCatalog?: McmodCatalog;
   private mcmodCatalogPromise?: Promise<McmodCatalog>;
   private mcmodCatalogSource?: 'cache' | 'fixture' | 'network';
@@ -65,7 +70,30 @@ export class ContentProviderClient {
     mcmodCatalog?: McmodCatalog | (() => Promise<McmodCatalog | { catalog: McmodCatalog; source?: 'cache' | 'fixture' | 'network' }>);
     /** Cache dir for HMCL mcmod catalog when no override is supplied. */
     mcmodCatalogCacheDirectory?: string;
-  } = {}) { this.fetcher = options.fetch ?? fetch; }
+  } = {}) {
+    this.fetcher = options.fetch ?? fetch;
+    this.translator = new ContentTranslator({ fetch: this.fetcher });
+  }
+
+  /** Translate resource detail body, summary, and gallery captions into Chinese (cached, multi-source fallback). */
+  async translateDetail(input: ContentTranslateRequest, signal?: AbortSignal): Promise<ContentTranslateResult> {
+    const request = contentTranslateSchema.parse(input);
+    const [summaryRes, bodyRes, captionsRes] = await Promise.all([
+      request.summary ? this.translator.translateMarkdown(request.summary, signal) : Promise.resolve(undefined),
+      request.body ? this.translator.translateMarkdown(request.body, signal) : Promise.resolve(undefined),
+      request.captions?.length ? this.translator.translateShortList(request.captions, signal) : Promise.resolve(undefined)
+    ]);
+    const translated =
+      (summaryRes !== undefined && summaryRes.provider !== 'none')
+      || (bodyRes !== undefined && bodyRes.provider !== 'none')
+      || Boolean(captionsRes && captionsRes.some((c, i) => c !== request.captions?.[i]));
+    return {
+      ...(summaryRes !== undefined ? { summary: summaryRes.translated } : {}),
+      ...(bodyRes !== undefined ? { body: bodyRes.translated } : {}),
+      ...(captionsRes !== undefined ? { captions: captionsRes } : {}),
+      translated
+    };
+  }
 
   /** Pre-warm the MC百科 Chinese title index in the background. */
   async preloadLocalization(): Promise<void> {

@@ -346,6 +346,12 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         },
         gallery: []
       }),
+      translate: async (req) => ({
+        summary: req.summary,
+        body: req.body,
+        captions: req.captions,
+        translated: true
+      }),
       versions: async (req) => [
         {
           provider: 'modrinth' as const,

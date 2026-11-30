@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { readBackupArchiveEntries } from '../src/desktop/backupService.js';
 import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
+import { ContentTranslator, isPredominantlyChinese } from '../src/launcher/content/contentTranslator.js';
 import { analyzeCrashLocally } from '../src/launcher/crashAnalyzer.js';
 import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
@@ -218,5 +219,56 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(cf.body).not.toContain('alert(1)');
     expect(cf.authors).toEqual(['mezz']);
     expect(cf.loaders).toEqual(['neoforge']);
+  });
+
+  it('translates Markdown body while preserving code blocks, inline code & links, with provider fallback & cache', async () => {
+    expect(isPredominantlyChinese('这是一个高性能渲染优化模组，兼容主流光影。')).toBe(true);
+    expect(isPredominantlyChinese('Modern rendering engine for Minecraft.')).toBe(false);
+
+    let myMemoryCalls = 0;
+    const fakeFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('bing.com')) {
+        return new Response('unavailable', { status: 503 });
+      }
+      if (url.includes('api.mymemory.translated.net')) {
+        myMemoryCalls += 1;
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get('q') ?? '';
+        const translated = q
+          .replace('# Overview', '# 概览')
+          .replace('See [docs]', '查看 [文档]')
+          .replace('and edit', '并编辑');
+        return new Response(JSON.stringify({
+          responseStatus: 200,
+          responseData: { translatedText: translated }
+        }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const translator = new ContentTranslator({ fetch: fakeFetch as unknown as typeof fetch });
+    const markdown = [
+      '# Overview',
+      '',
+      'See [docs](https://example.com/guide) and edit `config/sodium.json`.',
+      '',
+      '```json',
+      '{"enable": true}',
+      '```'
+    ].join('\n');
+
+    const first = await translator.translateMarkdown(markdown);
+    expect(first.provider).toBe('mymemory');
+    expect(first.translated).toContain('# 概览');
+    expect(first.translated).toContain('查看 [文档](https://example.com/guide)');
+    expect(first.translated).toContain('`config/sodium.json`');
+    expect(first.translated).toContain('{"enable": true}');
+
+    // Second call hits cache with zero extra network requests
+    const second = await translator.translateMarkdown(markdown);
+    expect(second.provider).toBe('cached');
+    expect(second.translated).toBe(first.translated);
+    expect(myMemoryCalls).toBe(1);
   });
 });

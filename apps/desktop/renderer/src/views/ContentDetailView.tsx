@@ -6,6 +6,7 @@ import type {
   ContentProjectDetail,
   ContentSideSupport,
   ContentTaskSnapshot,
+  ContentTranslateResult,
   ContentVersion
 } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
@@ -19,6 +20,7 @@ type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
 type DetailTab = 'overview' | 'versions';
 
 const cachedDetails = new Map<string, ContentProjectDetail>();
+const cachedTranslations = new Map<string, ContentTranslateResult>();
 
 const KIND_LABELS: Record<ContentKind, string> = {
   mod: '模组',
@@ -276,6 +278,11 @@ export function ContentDetailView({
   const [detail, setDetail] = useState<ContentProjectDetail | null>(cachedDetails.get(cacheKey) ?? null);
   const [loadingDetail, setLoadingDetail] = useState(!cachedDetails.has(cacheKey));
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [translation, setTranslation] = useState<ContentTranslateResult | null>(cachedTranslations.get(cacheKey) ?? null);
+  const [translating, setTranslating] = useState(false);
+  const [translateFailed, setTranslateFailed] = useState(false);
+  const [translateRetryTick, setTranslateRetryTick] = useState(0);
+  const [langMode, setLangMode] = useState<'zh' | 'original'>('zh');
   const [iconFailed, setIconFailed] = useState(false);
 
   const [versionScope, setVersionScope] = useState<'compatible' | 'all'>(project.kind === 'modpack' ? 'all' : 'compatible');
@@ -295,8 +302,12 @@ export function ContentDetailView({
   useEffect(() => {
     setIconFailed(false);
     setLightboxIndex(null);
+    setTranslation(cachedTranslations.get(cacheKey) ?? null);
+    setTranslateFailed(false);
+    setTranslateRetryTick(0);
+    setLangMode('zh');
     setPackInstanceName(project.slug.replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 48) || project.id);
-  }, [project.id, project.provider, project.slug]);
+  }, [cacheKey, project.id, project.provider, project.slug]);
 
   useEffect(() => {
     const hit = cachedDetails.get(cacheKey);
@@ -329,6 +340,47 @@ export function ContentDetailView({
     });
     return () => { live = false; };
   }, [api, cacheKey, project.id, project.kind, project.provider]);
+
+  // Automatically translate body, missing Chinese summary, and gallery captions in the background
+  useEffect(() => {
+    if (!detail || !api.content.translate) return;
+    const hit = cachedTranslations.get(cacheKey);
+    if (hit && translateRetryTick === 0) {
+      setTranslation(hit);
+      setTranslating(false);
+      setTranslateFailed(false);
+      return;
+    }
+    const needSummary = !(detail.chineseDescription ?? project.chineseDescription) && Boolean(detail.description?.trim());
+    const needBody = Boolean(detail.body?.trim());
+    const rawCaptions = detail.gallery.flatMap((img) => [img.title ?? '', img.description ?? '']);
+    const hasCaptions = rawCaptions.some((c) => c.trim().length > 0);
+    if (!needSummary && !needBody && !hasCaptions) {
+      setTranslating(false);
+      return;
+    }
+    let live = true;
+    setTranslating(true);
+    setTranslateFailed(false);
+    void api.content.translate({
+      ...(needSummary ? { summary: detail.description } : {}),
+      ...(needBody ? { body: detail.body } : {}),
+      ...(hasCaptions ? { captions: rawCaptions } : {})
+    }).then((res) => {
+      if (!live) return;
+      if (res.translated) {
+        cachedTranslations.set(cacheKey, res);
+        setTranslation(res);
+      } else {
+        setTranslateFailed(true);
+      }
+    }).catch(() => {
+      if (live) setTranslateFailed(true);
+    }).finally(() => {
+      if (live) setTranslating(false);
+    });
+    return () => { live = false; };
+  }, [api, cacheKey, detail, project.chineseDescription, translateRetryTick]);
 
   useEffect(() => {
     let live = true;
@@ -468,8 +520,17 @@ export function ContentDetailView({
 
   const titleZh = detail?.chineseTitle ?? project.chineseTitle;
   const titleEn = detail?.title ?? project.title;
-  const summaryZh = detail?.chineseDescription ?? project.chineseDescription;
+  const summaryZh = detail?.chineseDescription ?? project.chineseDescription ?? translation?.summary;
   const summaryRaw = detail?.description ?? project.description;
+  const bodyDisplay = langMode === 'zh' && translation?.body ? translation.body : (detail?.body ?? '');
+  const localizedGallery = useMemo(() => {
+    const caps = langMode === 'zh' ? translation?.captions : undefined;
+    return gallery.map((img, i) => ({
+      ...img,
+      displayTitle: (caps?.[i * 2] && caps[i * 2]!.trim()) ? caps[i * 2]! : img.title,
+      displayDescription: (caps?.[i * 2 + 1] && caps[i * 2 + 1]!.trim()) ? caps[i * 2 + 1]! : img.description
+    }));
+  }, [gallery, langMode, translation?.captions]);
   const iconUrl = !iconFailed ? (detail?.iconUrl ?? project.iconUrl) : undefined;
   const authors = detail?.authors?.length ? detail.authors : project.author ? [project.author] : [];
   const mcmodUrl = detail?.mcmodUrl ?? project.mcmodUrl;
@@ -665,23 +726,23 @@ export function ContentDetailView({
             )}
           </section>
 
-          {gallery.length > 0 && (
+          {localizedGallery.length > 0 && (
             <section className="cd-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="cd-panel-head" style={{ margin: 0 }}>
                 <h2 className="cd-section-title">预览截图</h2>
-                <span className="muted num" style={{ fontSize: 12 }}>{gallery.length} 张 · 点击放大查看</span>
+                <span className="muted num" style={{ fontSize: 12 }}>{localizedGallery.length} 张 · 点击放大查看</span>
               </div>
               <div className="cd-gallery">
-                {gallery.map((img, idx) => (
+                {localizedGallery.map((img, idx) => (
                   <button
                     key={img.url}
                     type="button"
                     className="cd-gallery-card"
                     onClick={() => setLightboxIndex(idx)}
-                    title={img.title || img.description || '点击查看大图'}
+                    title={img.displayTitle || img.displayDescription || '点击查看大图'}
                   >
-                    <img src={img.thumbnailUrl || img.url} alt={img.title || '预览图'} loading="lazy" />
-                    {img.title && <span className="cd-gallery-cap truncate">{img.title}</span>}
+                    <img src={img.thumbnailUrl || img.url} alt={img.displayTitle || '预览图'} loading="lazy" />
+                    {img.displayTitle && <span className="cd-gallery-cap truncate">{img.displayTitle}</span>}
                   </button>
                 ))}
               </div>
@@ -689,14 +750,33 @@ export function ContentDetailView({
           )}
 
           <section className="cd-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="cd-panel-head" style={{ margin: 0 }}>
-              <h2 className="cd-section-title">详细介绍</h2>
-              {loadingDetail && <span className="muted" style={{ fontSize: 12 }}>正在加载完整说明…</span>}
+            <div className="cd-panel-head" style={{ margin: 0, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <h2 className="cd-section-title">详细介绍</h2>
+                {translating && <span className="muted" style={{ fontSize: 12 }}>正在自动翻译为中文…</span>}
+                {!translating && translateFailed && (
+                  <>
+                    <span className="muted" style={{ fontSize: 12 }}>翻译暂不可用，已显示原文</span>
+                    <Button size="sm" variant="ghost" onClick={() => setTranslateRetryTick((n) => n + 1)}>重试翻译</Button>
+                  </>
+                )}
+              </div>
+              {translation?.body && (
+                <Segment
+                  label="介绍语言"
+                  value={langMode}
+                  onChange={setLangMode}
+                  items={[
+                    { id: 'zh', label: '中文' },
+                    { id: 'original', label: '原文' }
+                  ]}
+                />
+              )}
             </div>
             {loadingDetail && !detail?.body ? (
               <p className="muted" style={{ margin: 0 }}>正在从{project.provider === 'modrinth' ? ' Modrinth ' : ' CurseForge '}拉取项目详情…</p>
             ) : (
-              <SafeMarkdownBody text={detail?.body ?? ''} onOpenLink={openLink} />
+              <SafeMarkdownBody text={bodyDisplay} onOpenLink={openLink} />
             )}
           </section>
         </div>
@@ -819,7 +899,7 @@ export function ContentDetailView({
         </section>
       )}
 
-      {lightboxIndex !== null && gallery[lightboxIndex] && (
+      {lightboxIndex !== null && localizedGallery[lightboxIndex] && (
         <div
           className="cd-lightbox"
           role="dialog"
@@ -830,22 +910,22 @@ export function ContentDetailView({
           <div className="cd-lightbox-inner" onClick={(e) => e.stopPropagation()}>
             <div className="cd-lightbox-bar">
               <span className="truncate">
-                {gallery[lightboxIndex]!.title || `截图 ${lightboxIndex + 1} / ${gallery.length}`}
+                {localizedGallery[lightboxIndex]!.displayTitle || `截图 ${lightboxIndex + 1} / ${localizedGallery.length}`}
               </span>
               <div style={{ display: 'flex', gap: 6 }}>
-                {gallery.length > 1 && (
+                {localizedGallery.length > 1 && (
                   <>
                     <Button
                       size="sm"
                       aria-label="上一张"
-                      onClick={() => setLightboxIndex((lightboxIndex - 1 + gallery.length) % gallery.length)}
+                      onClick={() => setLightboxIndex((lightboxIndex - 1 + localizedGallery.length) % localizedGallery.length)}
                     >
                       <CaretLeft size={14} />
                     </Button>
                     <Button
                       size="sm"
                       aria-label="下一张"
-                      onClick={() => setLightboxIndex((lightboxIndex + 1) % gallery.length)}
+                      onClick={() => setLightboxIndex((lightboxIndex + 1) % localizedGallery.length)}
                     >
                       <CaretRight size={14} />
                     </Button>
@@ -857,12 +937,12 @@ export function ContentDetailView({
               </div>
             </div>
             <img
-              src={gallery[lightboxIndex]!.url}
-              alt={gallery[lightboxIndex]!.title || '预览大图'}
+              src={localizedGallery[lightboxIndex]!.url}
+              alt={localizedGallery[lightboxIndex]!.displayTitle || '预览大图'}
               className="cd-lightbox-img"
             />
-            {gallery[lightboxIndex]!.description && (
-              <p className="muted" style={{ margin: 0, fontSize: 13 }}>{gallery[lightboxIndex]!.description}</p>
+            {localizedGallery[lightboxIndex]!.displayDescription && (
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>{localizedGallery[lightboxIndex]!.displayDescription}</p>
             )}
           </div>
         </div>

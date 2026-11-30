@@ -17,6 +17,8 @@ import type {
   ContentSearchRequest,
   ContentSearchResult,
   ContentTaskSnapshot,
+  ContentTranslateRequest,
+  ContentTranslateResult,
   ContentVersion,
   ContentVersionsRequest,
   InstalledContent,
@@ -88,6 +90,7 @@ export type FullLauncherApi = {
     }>;
     search(request: ContentSearchRequest): Promise<ContentSearchResult>;
     project(request: ContentProjectDetailRequest): Promise<ContentProjectDetail>;
+    translate(request: ContentTranslateRequest): Promise<ContentTranslateResult>;
     versions(request: ContentVersionsRequest): Promise<ContentVersion[]>;
     plan(request: ContentInstallRequest): Promise<ContentInstallPlan>;
     install(request: ContentInstallRequest): Promise<ContentTaskSnapshot>;

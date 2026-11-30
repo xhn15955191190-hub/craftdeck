@@ -18,6 +18,7 @@ import {
   contentProjectDetailSchema,
   contentProviderSchema,
   contentSearchSchema,
+  contentTranslateSchema,
   contentVersionsSchema,
   type ContentTaskSnapshot
 } from '../../../../src/desktop/launcherContentSchemas.js';
@@ -151,6 +152,7 @@ export function registerFullLauncherIpc(ctx: FullLauncherIpcContext): void {
   handle(C.content.location, locationRequest, (request) => read(() => service.resolveContentLocation(request)));
   handle(C.content.search, contentSearchSchema, (request) => read(() => service.provider.search(request)));
   handle(C.content.project, contentProjectDetailSchema, (request) => read(() => service.provider.projectDetail(request)));
+  handle(C.content.translate, contentTranslateSchema, (request) => read(() => service.provider.translateDetail(request)));
   handle(C.content.versions, contentVersionsSchema, (request) => read(() => service.provider.versions(request)));
   handle(C.content.plan, contentInstallRequest, (request) => read(() => service.content.plan(request)));
   handle(C.content.install, contentInstallRequest, (request) => resource(() => service.content.start(request)));

@@ -29,12 +29,24 @@ export const contentProjectDetailSchema = z.object({
   projectId: z.string().min(1).max(160),
   kind: contentKindSchema.optional()
 }).strict();
+export const contentTranslateSchema = z.object({
+  summary: z.string().max(2000).optional(),
+  body: z.string().max(24000).optional(),
+  captions: z.array(z.string().max(400)).max(30).optional()
+}).strict();
 export type ContentProvider = z.infer<typeof contentProviderSchema>;
 export type ContentSearchProvider = z.infer<typeof contentSearchProviderSchema>;
 export type ContentKind = z.infer<typeof contentKindSchema>;
 export type ContentSearchRequest = z.input<typeof contentSearchSchema>;
 export type ContentVersionsRequest = z.infer<typeof contentVersionsSchema>;
 export type ContentProjectDetailRequest = z.infer<typeof contentProjectDetailSchema>;
+export type ContentTranslateRequest = z.infer<typeof contentTranslateSchema>;
+export type ContentTranslateResult = {
+  summary?: string;
+  body?: string;
+  captions?: string[];
+  translated: boolean;
+};
 export type ContentProject = { provider: ContentProvider; id: string; slug: string; title: string; description: string; kind: ContentKind; downloads: number; website: string; author?: string; iconUrl?: string; chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string };
 export type ContentGalleryImage = { url: string; thumbnailUrl?: string; title?: string; description?: string; featured?: boolean };
 export type ContentSideSupport = 'required' | 'optional' | 'unsupported' | 'unknown';

@@ -29,6 +29,7 @@ export const FULL_LAUNCHER_CHANNELS = {
     location: 'full-launcher:content:location',
     search: 'full-launcher:content:search',
     project: 'full-launcher:content:project',
+    translate: 'full-launcher:content:translate',
     versions: 'full-launcher:content:versions',
     plan: 'full-launcher:content:plan',
     install: 'full-launcher:content:install',
