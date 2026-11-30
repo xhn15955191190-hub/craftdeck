@@ -1,15 +1,44 @@
-import React from 'react';
-import { FolderOpen } from '@phosphor-icons/react';
+import React, { useEffect, useState, type ReactNode } from 'react';
 import { MULTIPLAYER_ABOUT_NOTICES } from '../../../../../src/multiplayer/aboutNotices.js';
+import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
-import { Button, ToggleSwitch } from '../components/UiPrimitives.js';
+import { Badge, Button, Segment, ToggleSwitch } from '../components/UiPrimitives.js';
+
+function Section({
+  title,
+  description,
+  children,
+  testId
+}: {
+  title: string;
+  description: string;
+  children: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <section className="cd-setting-section" data-testid={testId}>
+      <div className="cd-setting-label">
+        <h2>{title}</h2>
+        <p>{description}</p>
+      </div>
+      <div className="cd-setting-panel">{children}</div>
+    </section>
+  );
+}
+
+function providerLabel(provider: string | undefined, serverName?: string): string {
+  if (provider === 'microsoft') return '微软正版';
+  if (provider === 'authlib') return serverName || '外置登录';
+  return '离线账号';
+}
 
 export function SettingsView({
   api,
   settings,
   javaRuntimes,
+  accounts,
   onUpdateSettings,
   onOpenAccountDrawer,
   onNotify
@@ -17,139 +46,178 @@ export function SettingsView({
   api: CraftDeckApi;
   settings: LauncherSettings;
   javaRuntimes: JavaRuntimeInfo[];
+  accounts?: LauncherAccountCatalog | null;
   onUpdateSettings: (patch: Partial<LauncherSettings>) => Promise<unknown>;
   onOpenAccountDrawer: () => void;
   onNotify: (msg: string) => void;
 }) {
+  const [memory, setMemory] = useState(String(settings.maxMemoryMb));
+  useEffect(() => setMemory(String(settings.maxMemoryMb)), [settings.maxMemoryMb]);
+
+  async function save(patch: Partial<LauncherSettings>, message: string) {
+    try {
+      await onUpdateSettings(patch);
+      onNotify(message);
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : '保存失败');
+    }
+  }
+
   async function pickRoot() {
     const dir = await api.dialogs.selectDirectory();
     if (!dir) return;
-    await onUpdateSettings({ minecraftRoot: dir });
-    onNotify('已更新 .minecraft 游戏根目录');
+    await save({ minecraftRoot: dir }, '游戏目录已更新');
   }
+
+  function commitMemory() {
+    const value = Number(memory);
+    if (!Number.isInteger(value) || value < 512 || value > 65536) {
+      setMemory(String(settings.maxMemoryMb));
+      onNotify('内存上限需在 512 到 65536 MB 之间');
+      return;
+    }
+    if (value !== settings.maxMemoryMb) void save({ maxMemoryMb: value }, `默认内存上限改为 ${value} MB`);
+  }
+
+  const active = accounts?.activeAccountId
+    ? accounts.accounts.find((a) => a.id === accounts.activeAccountId)
+    : undefined;
+  const javaKnown = javaRuntimes.some((j) => j.path === settings.javaPath);
 
   return (
     <div className="cd-view" data-testid="view-settings">
-      <div className="cd-view-header">
+      <div className="cd-title-row">
         <div>
           <h1 className="cd-title">设置</h1>
-          <p className="cd-subtitle">统一管理外观主题、账号、Java 运行时、下载加速及实验室开关。</p>
+          <p className="cd-subline">每一项修改后立即保存。</p>
         </div>
       </div>
 
-      <section className="cd-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div className="cd-row">
-          <div>
-            <div style={{ fontWeight: 600 }}>界面主题</div>
-            <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>CraftDeck 采用无绿色的中性石板与钴蓝极简界面</div>
+      <div className="cd-settings">
+        <Section title="外观" description="浅色是默认主题。跟随系统会随 Windows 的设置切换。">
+          <Segment
+            label="界面主题"
+            value={settings.theme ?? 'light'}
+            onChange={(theme) => void save({ theme }, '主题已切换')}
+            items={[
+              { id: 'light', label: '浅色' },
+              { id: 'dark', label: '深色' },
+              { id: 'system', label: '跟随系统' }
+            ]}
+          />
+        </Section>
+
+        <Section title="账号" description="启动游戏时使用的账号。支持离线、微软正版和外置登录。">
+          <div className="cd-switch-row" style={{ alignItems: 'center' }}>
+            <div style={{ minWidth: 0 }}>
+              <div className="cd-cell-title truncate">{active?.profile.name ?? settings.playerName}</div>
+              <div className="cd-cell-sub">{providerLabel(active?.provider, active?.serverName)}</div>
+            </div>
+            <Button onClick={onOpenAccountDrawer}>管理账号</Button>
           </div>
-          <div style={{ width: 160 }}>
+        </Section>
+
+        <Section title="游戏目录" description="CraftDeck 从这个 .minecraft 目录读取和安装实例。">
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              className="cd-input code"
+              readOnly
+              value={settings.minecraftRoot}
+              placeholder="尚未选择目录"
+              aria-label="游戏目录"
+              title={settings.minecraftRoot}
+            />
+            <Button onClick={() => void pickRoot()}>浏览</Button>
+          </div>
+        </Section>
+
+        <Section title="Java 与内存" description="实例没有单独设置时使用这里的值。">
+          <label className="cd-field">
+            <span>Java</span>
             <select
               className="cd-select"
-              value={settings.theme ?? 'light'}
-              onChange={(e) => void onUpdateSettings({ theme: e.target.value as LauncherSettings['theme'] })}
-            >
-              <option value="light">浅色模式</option>
-              <option value="dark">深色模式</option>
-              <option value="system">跟随系统</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="cd-row">
-          <div>
-            <div style={{ fontWeight: 600 }}>游戏账号</div>
-            <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>支持离线账号、微软正版与 Authlib 外置登录</div>
-          </div>
-          <Button onClick={onOpenAccountDrawer}>管理游戏账号</Button>
-        </div>
-      </section>
-
-      <section className="cd-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h3 style={{ margin: 0, fontSize: 15 }}>游戏路径与 Java 运行时</h3>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <input
-            className="cd-input mono"
-            value={settings.minecraftRoot}
-            onChange={(e) => void onUpdateSettings({ minecraftRoot: e.target.value })}
-            placeholder=".minecraft 根目录"
-          />
-          <Button onClick={() => void pickRoot()}>
-            <FolderOpen size={15} />
-            <span>浏览</span>
-          </Button>
-        </div>
-        <div className="cd-grid-2">
-          <label>
-            <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginBottom: 4 }}>Java 路径</div>
-            <select
-              className="cd-select mono"
               value={settings.javaPath}
-              onChange={(e) => void onUpdateSettings({ javaPath: e.target.value })}
+              onChange={(e) => void save({ javaPath: e.target.value }, e.target.value ? 'Java 已更新' : '改为自动选择 Java')}
             >
-              <option value="">自动选择 / 手动填写</option>
+              <option value="">自动选择（按实例需要的版本）</option>
+              {!javaKnown && settings.javaPath && <option value={settings.javaPath}>{settings.javaPath}</option>}
               {javaRuntimes.map((j) => (
                 <option key={j.path} value={j.path}>
-                  {j.version ? `Java ${j.version.major} (${j.version.version})` : j.executable} - {j.path}
+                  {j.version ? `Java ${j.version.major}（${j.version.version}）` : j.executable} · {j.path}
                 </option>
               ))}
             </select>
+            <span className="cd-field-help">检测到 {javaRuntimes.length} 个 Java。启动时会自动检查版本是否合适。</span>
           </label>
-          <label>
-            <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginBottom: 4 }}>默认下载源</div>
-            <select
-              className="cd-select"
-              value={settings.downloadSourceMode ?? 'auto'}
-              onChange={(e) => void onUpdateSettings({ downloadSourceMode: e.target.value as LauncherSettings['downloadSourceMode'] })}
-            >
-              <option value="auto">智能优选（自动切换 BMCLAPI / 官方）</option>
-              <option value="bmclapi">BMCLAPI 镜像加速</option>
-              <option value="official">Mojang / 官方直连</option>
-            </select>
+          <label className="cd-field" style={{ maxWidth: 240 }}>
+            <span>默认最大内存（MB）</span>
+            <input
+              className="cd-input num"
+              inputMode="numeric"
+              value={memory}
+              onChange={(e) => setMemory(e.target.value)}
+              onBlur={commitMemory}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
+            />
           </label>
-        </div>
-      </section>
+        </Section>
 
-      <section className="cd-card" data-testid="settings-lab-section" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <h3 style={{ margin: 0, fontSize: 15 }}>实验室功能</h3>
-        <div className="cd-row">
-          <div>
-            <div style={{ fontWeight: 600 }}>开启内置联机（Terracotta 陶瓦内核）</div>
-            <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-              开启后左侧导航栏显示「联机」入口；关闭时不会下载或启动任何联机子进程。
-            </div>
-          </div>
-          <ToggleSwitch
-            label="开启内置联机"
-            checked={settings.enableMultiplayer === true}
-            onChange={(next) => {
-              void onUpdateSettings({ enableMultiplayer: next }).then(() =>
-                onNotify(next ? '已开启联机功能' : '已关闭联机功能并清理后台会话')
-              );
-            }}
+        <Section title="下载源" description="国内网络建议保持自动，失败时会换另一个源重试。">
+          <Segment
+            label="下载源"
+            value={settings.downloadSourceMode ?? 'auto'}
+            onChange={(downloadSourceMode) => void save({ downloadSourceMode }, '下载源已更新')}
+            items={[
+              { id: 'auto', label: '自动' },
+              { id: 'bmclapi', label: 'BMCLAPI 镜像' },
+              { id: 'official', label: '官方' }
+            ]}
           />
-        </div>
-      </section>
+        </Section>
 
-      <section className="cd-card" data-testid="settings-open-source-notices" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <h3 style={{ margin: 0, fontSize: 15 }}>关于 CraftDeck 与开源许可</h3>
-        <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)' }}>
-          CraftDeck 遵循 MIT 开源协议。下列组件许可证完整文本位于程序目录 <code className="mono">licenses/launcher/</code> 与 <code className="mono">licenses/multiplayer/</code>（无论联机开关是否开启均展示）。
-        </p>
-        <div className="cd-list">
-          {MULTIPLAYER_ABOUT_NOTICES.components.map((c) => (
-            <div key={c.id} className="cd-list-item">
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 600 }}>
-                  {c.name} {c.version || ''} <span style={{ color: 'var(--ink-muted)', fontWeight: 400 }}>· {c.license}</span>
-                </div>
-                <div className="cd-truncate" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{c.role}</div>
+        <Section title="实验室" description="还在打磨的功能，默认关闭。" testId="settings-lab-section">
+          <div className="cd-switch-row">
+            <div>
+              <div className="cd-switch-row-title">
+                一键联机
+                <Badge tone="warning">实验性</Badge>
               </div>
-              <Button size="sm" onClick={() => void api.openExternalHttps(c.homepage)}>上游仓库</Button>
+              <p className="cd-subline">基于 Terracotta 与 EasyTier。打开后侧栏出现「联机」；关闭时不会下载或运行任何联机组件。</p>
             </div>
-          ))}
-        </div>
-      </section>
+            <ToggleSwitch
+              label="一键联机"
+              checked={settings.enableMultiplayer === true}
+              onChange={(next) => void save({ enableMultiplayer: next }, next ? '已打开联机，侧栏出现「联机」' : '已关闭联机并结束后台会话')}
+            />
+          </div>
+        </Section>
+
+        <Section
+          title="关于与开源协议"
+          description="CraftDeck 0.1.0，MIT 协议。第三方组件的完整许可证随程序放在 licenses 目录。"
+          testId="settings-open-source-notices"
+        >
+          <div className="cd-rows">
+            {MULTIPLAYER_ABOUT_NOTICES.components.map((c) => (
+              <div key={c.id} className="cd-row">
+                <div style={{ minWidth: 0 }}>
+                  <div className="cd-cell-title truncate">
+                    {c.name} {c.version ? <span className="num muted">{c.version}</span> : null}
+                  </div>
+                  <div className="cd-cell-sub truncate" title={`${c.license} · ${c.role}`}>
+                    {c.license} · {c.role}
+                  </div>
+                </div>
+                <button type="button" className="cd-text-action" onClick={() => void api.openExternalHttps(c.homepage)}>
+                  上游仓库
+                </button>
+              </div>
+            ))}
+          </div>
+        </Section>
+      </div>
     </div>
   );
 }

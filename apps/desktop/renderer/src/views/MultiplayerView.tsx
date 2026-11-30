@@ -1,21 +1,28 @@
 import React, { useRef, useState } from 'react';
-import { Copy, Play, PlugsConnected, Stop } from '@phosphor-icons/react';
+import { Copy } from '@phosphor-icons/react';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
-import { Badge, Button } from '../components/UiPrimitives.js';
+import { Badge, Button, type Tone } from '../components/UiPrimitives.js';
 
 const PHASE_LABELS: Record<MultiplayerSnapshot['phase'], string> = {
-  idle: '空闲',
-  preparing_kernel: '准备联机内核',
-  host_waiting_lan: '等待游戏「对局域网开放」',
+  idle: '未连接',
+  preparing_kernel: '正在准备联机组件',
+  host_waiting_lan: '等待游戏对局域网开放',
   host_starting: '正在创建房间',
-  hosting: '房主开房中',
-  join_connecting: '正在建立联机通道',
-  joined: '已连接至房间',
+  hosting: '房间已开启',
+  join_connecting: '正在连接房间',
+  joined: '已加入房间',
   stopping: '正在断开',
-  error: '联机异常'
+  error: '联机出错'
 };
+
+function phaseTone(phase: MultiplayerSnapshot['phase'] | undefined): Tone {
+  if (!phase || phase === 'idle') return 'neutral';
+  if (phase === 'error') return 'negative';
+  if (phase === 'host_waiting_lan') return 'warning';
+  return 'accent';
+}
 
 export function MultiplayerView({
   api,
@@ -57,9 +64,9 @@ export function MultiplayerView({
     opEpochRef.current += 1;
     try {
       await (snapshot?.role === 'guest' ? api.multiplayer.joinStop() : api.multiplayer.hostStop());
-      onNotify('已停止联机会话');
+      onNotify('已断开联机');
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '停止联机失败');
+      onNotify(error instanceof Error ? error.message : '断开联机失败');
     } finally {
       setBusy(false);
       await onRefresh();
@@ -70,10 +77,10 @@ export function MultiplayerView({
     const res = await api.multiplayer.inviteCopy();
     try {
       await navigator.clipboard.writeText(res.inviteCode);
-      onNotify('已复制邀请码');
+      onNotify('邀请码已复制，发给好友即可');
     } catch {
       setInviteCode(res.inviteCode);
-      onNotify('请手动复制输入框中的邀请码');
+      onNotify('无法写入剪贴板，请手动复制邀请码');
     }
   }
 
@@ -90,111 +97,159 @@ export function MultiplayerView({
     }
   }
 
-  const phaseText = snapshot ? PHASE_LABELS[snapshot.phase] : '准备中';
+  const phase = snapshot?.phase;
+  const role = snapshot?.role ?? 'none';
+  const hostActive = role === 'host' && phase !== 'idle';
+  const guestActive = role === 'guest' && phase !== 'idle';
+  const portValid = !lanPort.trim() || /^\d{2,5}$/.test(lanPort.trim());
 
   return (
     <div className="cd-view" data-testid="view-multiplayer">
-      <div className="cd-view-header">
+      <div className="cd-title-row">
         <div>
-          <h1 className="cd-title">好友联机</h1>
-          <p className="cd-subtitle">按需调用未修改陶瓦内核（Terracotta），游戏内对局域网开放即可自动生成邀请码。</p>
+          <h1 className="cd-title">联机</h1>
+          <p className="cd-subline">
+            {snapshot?.phase === 'error' && snapshot.errorMessage
+              ? snapshot.errorMessage
+              : '和好友在同一个世界里玩，不需要公网 IP。'}
+          </p>
         </div>
-        <Badge tone={snapshot?.phase === 'error' ? 'danger' : snapshot?.phase === 'idle' ? 'neutral' : 'info'}>
-          {phaseText}
-        </Badge>
+        <Badge tone={phaseTone(phase)}>{phase ? PHASE_LABELS[phase] : '准备中'}</Badge>
       </div>
 
-      <div className="cd-grid-2">
-        <section className="cd-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h3 style={{ margin: 0, fontSize: 15 }}>我是房主</h3>
-          <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)' }}>
-            无需填写端口即可点击开房，随后在游戏暂停菜单点「对局域网开放」，启动器将自动识别端口。
-          </p>
-          <label>
-            <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginBottom: 4 }}>指定端口（可选）</div>
+      <div className="cd-grid-2 cd-grid-2--stretch">
+        <section className="cd-panel" aria-labelledby="mp-host-title" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div>
+            <h2 className="cd-section-title" id="mp-host-title">我是房主</h2>
+            <p className="cd-subline">点开房后，在游戏暂停菜单里选「对局域网开放」，端口会自动识别。</p>
+          </div>
+          <label className="cd-field">
+            <span>局域网端口（可选）</span>
             <input
-              className="cd-input tabular"
-              placeholder="例如 54321（留空自动探测）"
+              className="cd-input num"
+              inputMode="numeric"
+              placeholder="留空自动识别"
               value={lanPort}
               onChange={(e) => setLanPort(e.target.value)}
-              disabled={busy}
+              disabled={busy || hostActive}
+              aria-invalid={!portValid}
             />
+            {!portValid && <span className="cd-field-help" style={{ color: 'var(--negative)' }}>端口应为 2–5 位数字</span>}
           </label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <Button
-              variant="primary"
-              disabled={busy}
-              onClick={() =>
-                void runOp(
-                  async () => {
-                    const port = lanPort.trim() ? Number(lanPort.trim()) : undefined;
-                    await api.multiplayer.hostStart({ lanPort: port, hostPlayerName: settings.playerName });
-                  },
-                  '已开启房主通道'
-                )
-              }
-            >
-              <PlugsConnected size={15} />
-              <span>开房</span>
-            </Button>
-            {snapshot?.phase === 'host_waiting_lan' && lanPort.trim() && (
-              <Button
-                disabled={busy}
-                onClick={() =>
-                  void runOp(
-                    () => api.multiplayer.hostContinue({ lanPort: Number(lanPort.trim()), hostPlayerName: settings.playerName }),
-                    '已确认端口并继续开房'
-                  )
-                }
-              >
-                继续开房
-              </Button>
-            )}
-            <Button onClick={() => void runStop()}>
-              <Stop size={15} />
-              <span>停止开房</span>
-            </Button>
-          </div>
-          {snapshot?.inviteCode && (
-            <div className="cd-list-item" style={{ background: 'var(--bg-surface-subtle)' }}>
-              <span className="mono cd-truncate" style={{ fontWeight: 600 }}>{snapshot.inviteCode}</span>
-              <Button size="sm" onClick={() => void copyInvite()}>
-                <Copy size={14} />
-                <span>复制</span>
-              </Button>
+
+          {snapshot?.inviteCode && role === 'host' && (
+            <div className="cd-field">
+              <span>邀请码</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input className="cd-input code" readOnly value={snapshot.inviteCode} aria-label="邀请码" />
+                <Button onClick={() => void copyInvite()}>
+                  <Copy size={15} />
+                  <span>复制</span>
+                </Button>
+              </div>
             </div>
           )}
+
+          <div className="cd-actions" style={{ marginTop: 'auto' }}>
+            {hostActive ? (
+              <>
+                {phase === 'host_waiting_lan' && lanPort.trim() && portValid && (
+                  <Button
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() =>
+                      void runOp(
+                        () => api.multiplayer.hostContinue({ lanPort: Number(lanPort.trim()), hostPlayerName: settings.playerName }),
+                        '已使用指定端口继续开房'
+                      )
+                    }
+                  >
+                    用这个端口继续
+                  </Button>
+                )}
+                <Button onClick={() => void runStop()}>关闭房间</Button>
+              </>
+            ) : (
+              <Button
+                variant="primary"
+                disabled={busy || guestActive || !portValid}
+                onClick={() =>
+                  void runOp(async () => {
+                    const port = lanPort.trim() ? Number(lanPort.trim()) : undefined;
+                    await api.multiplayer.hostStart({ lanPort: port, hostPlayerName: settings.playerName });
+                  }, '房间已创建，等待游戏对局域网开放')
+                }
+              >
+                开房
+              </Button>
+            )}
+          </div>
         </section>
 
-        <section className="cd-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h3 style={{ margin: 0, fontSize: 15 }}>加入好友</h3>
-          <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-muted)' }}>
-            粘贴好友发来的邀请码（可直接整段粘贴聊天消息），连接成功后自动启动并直连进入服务器。
-          </p>
-          <label>
-            <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginBottom: 4 }}>邀请码</div>
+        <section className="cd-panel" aria-labelledby="mp-join-title" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div>
+            <h2 className="cd-section-title" id="mp-join-title">加入好友</h2>
+            <p className="cd-subline">粘贴好友发来的邀请码，整段聊天消息也可以。连上后会用当前实例直接进入。</p>
+          </div>
+          <label className="cd-field">
+            <span>邀请码</span>
             <input
-              className="cd-input mono"
+              className="cd-input code"
               placeholder="U/XXXX-XXXX-XXXX-XXXX"
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}
-              disabled={busy}
+              disabled={busy || guestActive}
             />
           </label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <Button variant="primary" disabled={busy} onClick={() => void runOp(joinAndLaunch, '已连接房间，正在准备启动游戏')}>
-              <Play size={15} />
-              <span>加入并启动</span>
-            </Button>
-            <Button onClick={() => void runStop()}>离开房间</Button>
-          </div>
-          {serverAddress && (
-            <div className="cd-list-item" style={{ background: 'var(--bg-surface-subtle)' }}>
-              <span className="mono">直连地址：{serverAddress.host}:{serverAddress.port}</span>
-            </div>
+
+          {serverAddress && guestActive && (
+            <dl style={{ margin: 0 }}>
+              <div className="cd-kv">
+                <dt>连接地址</dt>
+                <dd className="code">{serverAddress.host}:{serverAddress.port}</dd>
+              </div>
+            </dl>
           )}
+
+          <div className="cd-actions" style={{ marginTop: 'auto' }}>
+            {guestActive ? (
+              <Button onClick={() => void runStop()}>离开房间</Button>
+            ) : (
+              <Button
+                variant="primary"
+                disabled={busy || hostActive || !inviteCode.trim()}
+                onClick={() => void runOp(joinAndLaunch, '已连接房间，正在启动游戏')}
+              >
+                加入并启动
+              </Button>
+            )}
+            {busy && !guestActive && !hostActive && (
+              <Button variant="ghost" onClick={() => void runStop()}>取消</Button>
+            )}
+          </div>
         </section>
       </div>
+
+      <section aria-labelledby="mp-steps-title">
+        <h2 className="cd-section-title" id="mp-steps-title" style={{ marginBottom: 12 }}>第一次联机</h2>
+        <div className="cd-strip" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+          <div>
+            <div className="cd-strip-label">房主</div>
+            <div className="cd-strip-value" style={{ fontSize: 'var(--fs-body)' }}>进入单人世界，点开房</div>
+            <div className="cd-strip-note">首次使用会自动下载联机组件</div>
+          </div>
+          <div>
+            <div className="cd-strip-label">房主</div>
+            <div className="cd-strip-value" style={{ fontSize: 'var(--fs-body)' }}>暂停菜单 → 对局域网开放</div>
+            <div className="cd-strip-note">邀请码会出现在上面，点复制</div>
+          </div>
+          <div>
+            <div className="cd-strip-label">好友</div>
+            <div className="cd-strip-value" style={{ fontSize: 'var(--fs-body)' }}>粘贴邀请码，加入并启动</div>
+            <div className="cd-strip-note">双方的游戏版本和模组需要一致</div>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

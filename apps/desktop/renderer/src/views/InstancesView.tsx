@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { MagnifyingGlass, UploadSimple } from '@phosphor-icons/react';
+import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
-import { Badge, Button, EmptyState } from '../components/UiPrimitives.js';
+import { Badge, Button, EmptyState, Tabs } from '../components/UiPrimitives.js';
+import { formatLastPlayed, loaderLabel } from '../format.js';
 import { InstanceDetailView } from './InstanceDetailView.js';
+
+type Filter = 'all' | 'modded' | 'vanilla';
 
 export function InstancesView({
   api,
@@ -30,17 +33,21 @@ export function InstancesView({
   onNotify: (msg: string) => void;
 }) {
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
 
-  const filtered = useMemo(() => {
+  const counts = useMemo(() => ({
+    all: instances.length,
+    modded: instances.filter((i) => i.loaderType !== 'vanilla').length,
+    vanilla: instances.filter((i) => i.loaderType === 'vanilla').length
+  }), [instances]);
+
+  const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return instances;
-    return instances.filter(
-      (i) =>
-        i.versionId.toLowerCase().includes(q) ||
-        (i.versionName ?? '').toLowerCase().includes(q) ||
-        i.minecraftVersion.toLowerCase().includes(q)
-    );
-  }, [instances, query]);
+    return instances
+      .filter((i) => filter === 'all' || (filter === 'vanilla' ? i.loaderType === 'vanilla' : i.loaderType !== 'vanilla'))
+      .filter((i) => !q || `${i.versionId} ${i.versionName} ${i.minecraftVersion} ${i.loaderType}`.toLowerCase().includes(q))
+      .sort((a, b) => (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? ''));
+  }, [instances, filter, query, metadata]);
 
   const activeDetail = detailId ? instances.find((i) => i.versionId === detailId) : undefined;
   if (activeDetail) {
@@ -50,6 +57,8 @@ export function InstancesView({
         settings={settings}
         instance={activeDetail}
         metadata={metadata[activeDetail.versionId]}
+        isCurrent={activeDetail.versionId === settings.selectedVersionId}
+        onActivate={() => onActivateInstance(activeDetail.versionId)}
         onBack={() => onSelectDetailId(null)}
         onRefresh={onRefresh}
         onNotify={onNotify}
@@ -57,10 +66,8 @@ export function InstancesView({
     );
   }
 
-  async function importMrpack() {
-    const archivePath = await api.dialogs.selectFile([
-      { name: '整合包 (.mrpack / .zip)', extensions: ['mrpack', 'zip'] }
-    ]);
+  async function importPack() {
+    const archivePath = await api.dialogs.selectFile([{ name: '整合包 (.mrpack / .zip)', extensions: ['mrpack', 'zip'] }]);
     if (!archivePath) return;
     try {
       const inspected = await api.content.inspectPack({ archivePath });
@@ -69,7 +76,7 @@ export function InstancesView({
         minecraftRoot: settings.minecraftRoot,
         instanceId: inspected.name.replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 48) || 'modpack'
       });
-      onNotify(`已提交整合包导入任务：${inspected.name}`);
+      onNotify(`已开始导入 ${inspected.name}（${inspected.files} 个文件）`);
       await onRefresh();
     } catch (error) {
       onNotify(error instanceof Error ? error.message : '导入整合包失败');
@@ -78,83 +85,104 @@ export function InstancesView({
 
   return (
     <div className="cd-view" data-testid="view-instances">
-      <div className="cd-view-header">
+      <div className="cd-title-row">
         <div>
-          <h1 className="cd-title">游戏实例</h1>
-          <p className="cd-subtitle">点击任意实例管理模组、存档备份、日志与独立启动设置。</p>
+          <h1 className="cd-title">实例</h1>
+          <p className="cd-subline">每个实例有自己的版本、加载器、模组和存档。</p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button onClick={() => void importMrpack()}>
-            <UploadSimple size={15} />
-            <span>导入整合包</span>
-          </Button>
-          <Button variant="primary" onClick={() => onNavigate('download')}>
-            新建实例
-          </Button>
+        <div className="cd-actions">
+          <Button onClick={() => void importPack()}>导入整合包</Button>
+          <Button variant="primary" onClick={() => onNavigate('download')}>新建实例</Button>
         </div>
       </div>
 
-      <div style={{ position: 'relative', maxWidth: 320 }}>
-        <MagnifyingGlass
-          size={15}
-          style={{ position: 'absolute', left: 10, top: 9, color: 'var(--ink-muted)' }}
-        />
-        <input
-          className="cd-input"
-          style={{ paddingLeft: 32 }}
-          placeholder="搜索实例名称或 MC 版本…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
-
-      {filtered.length === 0 ? (
+      {instances.length === 0 ? (
         <EmptyState
-          title="没有匹配的实例"
-          description="前往下载页安装游戏版本，或导入 .mrpack 整合包。"
+          title="还没有实例"
+          description="在下载页选择 Minecraft 版本安装，或导入一个 .mrpack 整合包。"
           action={<Button variant="primary" onClick={() => onNavigate('download')}>前往下载</Button>}
         />
       ) : (
-        <div className="cd-grid-cards">
-          {filtered.map((item) => {
-            const isSelected = item.versionId === settings.selectedVersionId;
-            return (
-              <div
-                key={item.versionId}
-                className="cd-card cd-card-compact"
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  borderColor: isSelected ? 'var(--accent)' : undefined
-                }}
-              >
-                <div>
-                  <div className="cd-row" style={{ marginBottom: 6 }}>
-                    <Badge tone="info">{item.loaderType.toUpperCase()}</Badge>
-                    {isSelected && <Badge tone="info">当前默认</Badge>}
-                  </div>
-                  <div className="cd-truncate" style={{ fontSize: 15, fontWeight: 600 }}>
-                    {item.versionName || item.versionId}
-                  </div>
-                  <div className="tabular" style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
-                    Minecraft {item.minecraftVersion}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  {!isSelected && (
-                    <Button size="sm" onClick={() => void onActivateInstance(item.versionId)}>
-                      设为当前
-                    </Button>
-                  )}
-                  <Button size="sm" variant="primary" onClick={() => onSelectDetailId(item.versionId)}>
-                    管理详情
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <Tabs
+            label="按加载器筛选"
+            value={filter}
+            onChange={setFilter}
+            items={[
+              { id: 'all', label: '全部', count: counts.all },
+              { id: 'modded', label: '模组实例', count: counts.modded },
+              { id: 'vanilla', label: '原版', count: counts.vanilla }
+            ]}
+          />
+          <div className="cd-panel-head" style={{ margin: 0 }}>
+            <label className="cd-search">
+              <MagnifyingGlass size={14} />
+              <input
+                className="cd-input"
+                aria-label="搜索实例"
+                placeholder="搜索名称或版本"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            <span className="muted num">{rows.length} 个实例</span>
+          </div>
+
+          <table className="cd-table">
+            <colgroup>
+              <col style={{ width: '42%' }} />
+              <col style={{ width: '15%' }} />
+              <col style={{ width: '18%' }} />
+              <col style={{ width: '19%' }} />
+              <col style={{ width: 32 }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>名称</th>
+                <th>加载器</th>
+                <th>状态</th>
+                <th className="num">上次游玩</th>
+                <th aria-label="打开" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((item) => {
+                const current = item.versionId === settings.selectedVersionId;
+                return (
+                  <tr
+                    key={item.versionId}
+                    className="is-clickable"
+                    tabIndex={0}
+                    onClick={() => onSelectDetailId(item.versionId)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') onSelectDetailId(item.versionId); }}
+                  >
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <span className="cd-cell-title truncate">{item.versionName || item.versionId}</span>
+                        {current && <Badge tone="accent">当前</Badge>}
+                      </div>
+                      <div className="cd-cell-sub num">Minecraft {item.minecraftVersion}</div>
+                    </td>
+                    <td>{loaderLabel(item.loaderType)}</td>
+                    <td>
+                      {item.missing.length > 0
+                        ? <Badge tone="negative">缺少 {item.missing.length} 个文件</Badge>
+                        : <span className="muted">可以启动</span>}
+                    </td>
+                    <td className="num muted">{formatLastPlayed(metadata[item.versionId]?.lastPlayedAt)}</td>
+                    <td style={{ textAlign: 'right' }}><CaretRight size={14} className="faint" /></td>
+                  </tr>
+                );
+              })}
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={5}>
+                    <span className="muted">没有符合“{query}”的实例。</span>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       )}
     </div>

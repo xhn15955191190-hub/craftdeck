@@ -1,74 +1,90 @@
-/* CraftDeck Design System Tokens — Direction A (Minimalist Desktop, Strictly NO GREEN) */
+/*
+ * CraftDeck tokens — style "framed-sheet" (seed 1829485110), Direction A.
+ * Face: the chrome frame is a low-chroma step of the brand cobalt; cobalt is the one data hue,
+ * the selected tab underline and the single Launch action. No green anywhere.
+ */
 
 :root,
 [data-theme='light'] {
-  --bg-canvas: #f7f8fa;
-  --bg-sidebar: #f1f3f6;
-  --bg-surface: #ffffff;
-  --bg-surface-subtle: #f4f6f9;
-  --bg-hover: #eef1f5;
-  --bg-active: #e7ecf4;
+  color-scheme: light;
+  --chrome: #f2f4f7;        /* tinted L-frame: sidebar + top bar */
+  --surface: #ffffff;       /* the sheet */
+  --raised: #f6f7f9;        /* panels and wells inside the sheet */
+  --active: #e4e7ec;        /* nav pill, selected row */
+  --hover: #eceef2;
 
-  --border-subtle: #e4e7ec;
-  --border-strong: #d0d5dd;
+  --border: #e6e8ec;        /* sheet edge, panel edge */
+  --rule: #eff1f4;          /* row rules */
+  --control: #cfd4dc;       /* control borders */
 
-  --ink-primary: #111318;
-  --ink-secondary: #4e5664;
-  --ink-muted: #7a8394;
+  --text: #111318;
+  --muted: #555b67;         /* 7.0:1 on white */
+  --faint: #6b7080;         /* 4.9:1 on white, placeholders */
 
-  /* Steel Cobalt — Primary Accent (No Green) */
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-subtle: rgba(37, 99, 235, 0.1);
-  --accent-contrast: #ffffff;
+  --primary: #16181d;       /* near-black fill, white label */
+  --primary-ink: #ffffff;
+  --accent: #2459d6;        /* cobalt, 5.6:1 on white */
+  --accent-hover: #1c49b4;
+  --accent-ink: #ffffff;
+  --accent-soft: #eaf0fd;
+  --accent-soft-ink: #1a3f9c;
 
-  /* Semantic Status (No Green) */
-  --info: #2563eb;
-  --info-bg: rgba(37, 99, 235, 0.1);
-  --warn: #d97706;
-  --warn-bg: rgba(217, 119, 6, 0.11);
-  --danger: #dc2626;
-  --danger-bg: rgba(220, 38, 38, 0.1);
+  --pill-neutral-bg: #eef0f3;  --pill-neutral-ink: #3b404a;
+  --pill-warning-bg: #fff6e0;  --pill-warning-ink: #8a4b05;
+  --pill-negative-bg: #ffecea; --pill-negative-ink: #8f1d1f;
+  --negative: #c4242a;
 
-  --shadow-card: 0 1px 2px rgba(17, 19, 24, 0.04), 0 1px 4px rgba(17, 19, 24, 0.03);
-  --shadow-float: 0 10px 28px rgba(17, 19, 24, 0.12), 0 2px 6px rgba(17, 19, 24, 0.05);
+  --shadow-float: 0 12px 32px rgba(17, 19, 24, 0.14), 0 2px 6px rgba(17, 19, 24, 0.06);
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sheet: 16px;
+  --radius-panel: 12px;
+  --radius-control: 8px;
   --radius-pill: 999px;
 
-  --font-sans: 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  --gap: 16px;
+  --pad: 24px;
+  --card-pad: 20px;
+  --nav-row: 32px;
+  --control-height: 34px;
+  --row-height: 48px;
+
+  --font: 'IBM Plex Sans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+  --fs-title: 22px;
+  --fs-section: 16px;
+  --fs-kpi: 28px;
+  --fs-body: 14px;
+  --fs-small: 12px;
 }
 
 [data-theme='dark'] {
-  --bg-canvas: #101216;
-  --bg-sidebar: #14171d;
-  --bg-surface: #181c23;
-  --bg-surface-subtle: #1e232c;
-  --bg-hover: #222834;
-  --bg-active: #273041;
+  color-scheme: dark;
+  --chrome: #0f0f10;
+  --surface: #171718;
+  --raised: #1e1e20;
+  --active: #2a2a2d;
+  --hover: #232326;
 
-  --border-subtle: #252b36;
-  --border-strong: #323a48;
+  --border: #2a2a2d;
+  --rule: #222224;
+  --control: #3f3f44;
 
-  --ink-primary: #f3f4f6;
-  --ink-secondary: #a1a9b8;
-  --ink-muted: #727b8c;
+  --text: #f5f5f6;
+  --muted: #b4b4b8;
+  --faint: #95959b;
 
-  --accent: #4f8bff;
-  --accent-hover: #3b7bff;
-  --accent-subtle: rgba(79, 139, 255, 0.14);
-  --accent-contrast: #ffffff;
+  --primary: #f5f5f6;
+  --primary-ink: #111214;
+  --accent: #5b8cff;
+  --accent-hover: #7aa2ff;
+  --accent-ink: #0b1430;
+  --accent-soft: #1a2440;
+  --accent-soft-ink: #a9c2ff;
 
-  --info: #4f8bff;
-  --info-bg: rgba(79, 139, 255, 0.14);
-  --warn: #f59e0b;
-  --warn-bg: rgba(245, 158, 11, 0.14);
-  --danger: #f87171;
-  --danger-bg: rgba(248, 113, 113, 0.14);
+  --pill-neutral-bg: #26262a;  --pill-neutral-ink: #d0d0d4;
+  --pill-warning-bg: #2e2412;  --pill-warning-ink: #f1b860;
+  --pill-negative-bg: #2e1a1d;  --pill-negative-ink: #f08a92;
+  --negative: #ec6a72;
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-float: 0 14px 32px rgba(0, 0, 0, 0.45);
+  --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.55);
 }

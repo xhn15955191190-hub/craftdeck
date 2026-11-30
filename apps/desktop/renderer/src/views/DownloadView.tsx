@@ -1,41 +1,55 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import type { GameInstallationSnapshot, GameVersionCatalog } from '../../../../../src/desktop/gameInstallationSchemas.js';
-import type { ContentProject } from '../../../../../src/desktop/launcherContentSchemas.js';
+import type { ContentKind, ContentProject, ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
-import { Badge, Button } from '../components/UiPrimitives.js';
+import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
+import { formatCount, formatIsoDate, loaderLabel, shortPath } from '../format.js';
+
+type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
+type SearchKind = 'mod' | 'modpack' | 'resourcepack' | 'shader';
+
+const KIND_LABELS: Record<SearchKind, string> = { mod: '模组', modpack: '整合包', resourcepack: '资源包', shader: '光影' };
 
 export function DownloadView({
   api,
   settings,
   instances,
   onGameInstallStarted,
+  onContentInstallStarted,
   onNotify
 }: {
   api: CraftDeckApi;
   settings: LauncherSettings;
   instances: LauncherVersionInfo[];
   onGameInstallStarted: (snap: GameInstallationSnapshot) => void;
+  onContentInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onNotify: (msg: string) => void;
 }) {
-  const [subTab, setSubTab] = useState<'game' | 'content'>('game');
+  const [tab, setTab] = useState<'game' | 'content'>('game');
   const [catalog, setCatalog] = useState<GameVersionCatalog | null>(null);
-  const [mcVersion, setMcVersion] = useState('1.21.4');
-  const [loader, setLoader] = useState<'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt'>('fabric');
+  const [channel, setChannel] = useState<'release' | 'snapshot'>('release');
+  const [mcVersion, setMcVersion] = useState('');
+  const [loader, setLoader] = useState<Loader>('fabric');
   const [loaderVersions, setLoaderVersions] = useState<string[]>([]);
   const [loaderVersion, setLoaderVersion] = useState('');
-  const [instanceId, setInstanceId] = useState('');
+  const [instanceName, setInstanceName] = useState('');
+  const [installing, setInstalling] = useState(false);
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [query, setQuery] = useState('');
   const [provider, setProvider] = useState<'modrinth' | 'curseforge'>('modrinth');
-  const [kind, setKind] = useState<'mod' | 'modpack' | 'resourcepack' | 'shader'>('mod');
-  const [items, setItems] = useState<ContentProject[]>([]);
+  const [kind, setKind] = useState<SearchKind>('mod');
+  const [results, setResults] = useState<ContentProject[]>([]);
+  const [searched, setSearched] = useState(false);
+  const [searching, setSearching] = useState(false);
+
+  const target = instances.find((i) => i.versionId === settings.selectedVersionId) ?? instances[0];
 
   useEffect(() => {
     void api.games.catalog().then((c) => {
       setCatalog(c);
-      if (c.latest.release) setMcVersion(c.latest.release);
+      setMcVersion((v) => v || c.latest.release);
     }).catch(() => undefined);
   }, [api]);
 
@@ -45,86 +59,187 @@ export function DownloadView({
       setLoaderVersion('');
       return;
     }
+    let live = true;
     void api.games.loaders({ minecraftVersion: mcVersion, loader }).then((res) => {
+      if (!live) return;
       const list = res.versions.map((v) => v.version);
       setLoaderVersions(list);
       setLoaderVersion(list[0] ?? '');
     }).catch(() => {
+      if (!live) return;
       setLoaderVersions([]);
       setLoaderVersion('');
     });
+    return () => { live = false; };
   }, [api, mcVersion, loader]);
 
+  const versions = useMemo(
+    () => (catalog?.versions ?? []).filter((v) => (channel === 'release' ? v.type === 'release' : v.type === 'snapshot')).slice(0, 60),
+    [catalog, channel]
+  );
+
+  const defaultName = `${mcVersion}${loader === 'vanilla' ? '' : `-${loader}`}`;
+
   async function installGame() {
+    setInstalling(true);
     try {
       const snap = await api.games.install({
         minecraftRoot: settings.minecraftRoot,
-        instanceId: instanceId.trim() || `${mcVersion}-${loader}`,
+        instanceId: instanceName.trim() || defaultName,
         minecraftVersion: mcVersion,
         loader,
         ...(loader !== 'vanilla' && loaderVersion ? { loaderVersion } : {})
       });
       onGameInstallStarted(snap);
-      onNotify(`已加入安装队列：${snap.versionId}`);
+      onNotify(`开始安装 ${snap.request.instanceId}，进度显示在顶部`);
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '发起安装失败');
+      onNotify(error instanceof Error ? error.message : '没能开始安装');
+    } finally {
+      setInstalling(false);
     }
   }
 
-  async function searchResources() {
+  async function search() {
+    setSearching(true);
     try {
       const res = await api.content.search({
         provider,
-        query: searchQuery.trim() || 'optimization',
         kind,
+        query: query.trim(),
+        ...(target && kind !== 'modpack' ? { minecraftVersion: target.minecraftVersion } : {}),
+        ...(target && kind === 'mod' && target.loaderType !== 'unknown' ? { loader: target.loaderType } : {}),
         offset: 0
       });
-      setItems(res.projects);
+      setResults(res.projects);
+      setSearched(true);
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '搜索失败');
+      onNotify(error instanceof Error ? error.message : '搜索失败，请检查网络');
+    } finally {
+      setSearching(false);
     }
   }
 
   useEffect(() => {
-    if (subTab === 'content' && items.length === 0) {
-      void searchResources();
-    }
-  }, [subTab]);
+    if (tab === 'content' && !searched) void search();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
-  const releases = (catalog?.versions ?? []).filter((v) => v.type === 'release').slice(0, 40);
+  async function installProject(project: ContentProject) {
+    if (!target) {
+      onNotify('先安装一个游戏实例');
+      return;
+    }
+    if (project.kind === 'modpack') {
+      onNotify('整合包会作为新实例安装，请在实例页使用“导入整合包”');
+      return;
+    }
+    try {
+      const location = await api.content.location({ minecraftRoot: settings.minecraftRoot, versionId: target.versionId });
+      const loaderKey = location.loader as Loader;
+      const versionsForTarget = await api.content.versions({
+        provider: project.provider,
+        projectId: project.id,
+        kind: project.kind,
+        minecraftVersion: location.minecraftVersion,
+        ...(project.kind === 'mod' ? { loader: loaderKey } : {})
+      });
+      const pick = versionsForTarget[0];
+      if (!pick) {
+        onNotify(`${project.title} 没有适配 ${location.minecraftVersion} ${loaderLabel(loaderKey)} 的版本`);
+        return;
+      }
+      const task = await api.content.install({
+        gameDir: location.gameDir,
+        provider: project.provider,
+        projectId: project.id,
+        versionId: pick.id,
+        minecraftVersion: location.minecraftVersion,
+        loader: loaderKey,
+        kind: project.kind as Exclude<ContentKind, 'modpack'>
+      });
+      onContentInstallStarted?.(task);
+      onNotify(`正在把 ${project.title} 装进 ${target.versionName || target.versionId}`);
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : '安装失败');
+    }
+  }
 
   return (
     <div className="cd-view" data-testid="view-download">
-      <div className="cd-view-header">
+      <div className="cd-title-row">
         <div>
-          <h1 className="cd-title">下载与安装</h1>
-          <p className="cd-subtitle">自动匹配镜像源下载原版游戏、加载器，或搜索 Modrinth / CurseForge 资源。</p>
-        </div>
-        <div className="cd-tabs">
-          <button type="button" className={`cd-tab ${subTab === 'game' ? 'is-active' : ''}`} onClick={() => setSubTab('game')}>
-            游戏版本
-          </button>
-          <button type="button" className={`cd-tab ${subTab === 'content' ? 'is-active' : ''}`} onClick={() => setSubTab('content')}>
-            整合包与资源
-          </button>
+          <h1 className="cd-title">下载</h1>
+          <p className="cd-subline">
+            {tab === 'game'
+              ? '新建实例：选一个 Minecraft 版本，再选加载器。'
+              : target
+                ? `搜索结果按当前实例 ${target.versionName || target.versionId}（${loaderLabel(target.loaderType)} ${target.minecraftVersion}）过滤。`
+                : '先安装一个实例，再为它添加模组。'}
+          </p>
         </div>
       </div>
 
-      {subTab === 'game' ? (
-        <section className="cd-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="cd-grid-2">
-            <label>
-              <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginBottom: 6 }}>Minecraft 版本</div>
-              <select className="cd-select tabular" value={mcVersion} onChange={(e) => setMcVersion(e.target.value)}>
-                {releases.length ? releases.map((v) => (
-                  <option key={v.id} value={v.id}>{v.id}</option>
-                )) : <option value={mcVersion}>{mcVersion}</option>}
-              </select>
-            </label>
-            <label>
-              <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginBottom: 6 }}>模组加载器</div>
-              <select className="cd-select" value={loader} onChange={(e) => setLoader(e.target.value as typeof loader)}>
-                <option value="vanilla">原版 (Vanilla)</option>
+      <Tabs
+        label="下载类型"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'game', label: '游戏版本' },
+          { id: 'content', label: '模组与资源' }
+        ]}
+      />
+
+      {tab === 'game' ? (
+        <div className="cd-grid-wide">
+          <section className="cd-panel" aria-labelledby="versions-title">
+            <div className="cd-panel-head">
+              <h2 className="cd-section-title" id="versions-title">Minecraft 版本</h2>
+              <Segment
+                label="版本类型"
+                value={channel}
+                onChange={setChannel}
+                items={[{ id: 'release', label: '正式版' }, { id: 'snapshot', label: '快照' }]}
+              />
+            </div>
+            <div style={{ maxHeight: 380, overflowY: 'auto' }}>
+              <table className="cd-table">
+                <thead>
+                  <tr>
+                    <th>版本</th>
+                    <th className="num">发布日期</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {versions.map((v) => (
+                    <tr
+                      key={v.id}
+                      className={`is-clickable ${v.id === mcVersion ? 'is-selected' : ''}`}
+                      tabIndex={0}
+                      aria-selected={v.id === mcVersion}
+                      onClick={() => setMcVersion(v.id)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') setMcVersion(v.id); }}
+                    >
+                      <td>
+                        <span className="cd-cell-title num">{v.id}</span>
+                        {v.id === catalog?.latest.release && <span className="faint" style={{ marginLeft: 8 }}>最新</span>}
+                      </td>
+                      <td className="num muted">{formatIsoDate(v.releaseTime)}</td>
+                    </tr>
+                  ))}
+                  {versions.length === 0 && (
+                    <tr><td colSpan={2}><span className="muted">{catalog ? '没有这一类版本。' : '正在读取版本列表…'}</span></td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="cd-panel" aria-labelledby="install-title" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <h2 className="cd-section-title num" id="install-title">安装 {mcVersion || '…'}</h2>
+            <label className="cd-field">
+              <span>加载器</span>
+              <select className="cd-select" value={loader} onChange={(e) => setLoader(e.target.value as Loader)}>
+                <option value="vanilla">原版（不装模组）</option>
                 <option value="fabric">Fabric</option>
                 <option value="forge">Forge</option>
                 <option value="neoforge">NeoForge</option>
@@ -132,62 +247,96 @@ export function DownloadView({
               </select>
             </label>
             {loader !== 'vanilla' && (
-              <label>
-                <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginBottom: 6 }}>加载器版本</div>
-                <select className="cd-select tabular" value={loaderVersion} onChange={(e) => setLoaderVersion(e.target.value)}>
-                  {loaderVersions.length ? loaderVersions.map((v) => <option key={v} value={v}>{v}</option>) : <option value="">自动获取中…</option>}
+              <label className="cd-field">
+                <span>{loaderLabel(loader)} 版本</span>
+                <select className="cd-select num" value={loaderVersion} onChange={(e) => setLoaderVersion(e.target.value)} disabled={!loaderVersions.length}>
+                  {loaderVersions.length
+                    ? loaderVersions.map((v, i) => <option key={v} value={v}>{v}{i === 0 ? '（推荐）' : ''}</option>)
+                    : <option value="">{mcVersion ? `暂无支持 ${mcVersion} 的版本` : '先选择游戏版本'}</option>}
                 </select>
               </label>
             )}
-            <label>
-              <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginBottom: 6 }}>实例名称（可选）</div>
-              <input className="cd-input" placeholder={`${mcVersion}-${loader}`} value={instanceId} onChange={(e) => setInstanceId(e.target.value)} />
+            <label className="cd-field">
+              <span>实例名称</span>
+              <input className="cd-input" placeholder={defaultName} value={instanceName} onChange={(e) => setInstanceName(e.target.value)} />
             </label>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <Button variant="primary" onClick={() => void installGame()}>安装到当前目录</Button>
-          </div>
-        </section>
-      ) : (
-        <section className="cd-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <div style={{ position: 'relative', flex: '1 1 220px' }}>
-              <MagnifyingGlass size={15} style={{ position: 'absolute', left: 10, top: 9, color: 'var(--ink-muted)' }} />
-              <input className="cd-input" style={{ paddingLeft: 32 }} placeholder="搜索模组 / 光影 / 整合包…" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+            <div className="cd-kv" style={{ padding: 0 }}>
+              <dt className="muted">安装到</dt>
+              <dd className="truncate" title={settings.minecraftRoot}>{shortPath(settings.minecraftRoot, 2) || '未设置游戏目录'}</dd>
             </div>
-            <select className="cd-select" style={{ width: 120 }} value={provider} onChange={(e) => setProvider(e.target.value as 'modrinth' | 'curseforge')}>
+            <Button
+              variant="primary"
+              disabled={installing || !mcVersion || (loader !== 'vanilla' && !loaderVersion)}
+              onClick={() => void installGame()}
+            >
+              {installing ? '正在提交…' : '安装'}
+            </Button>
+          </section>
+        </div>
+      ) : (
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <form
+            className="cd-panel-head"
+            style={{ margin: 0, flexWrap: 'wrap', justifyContent: 'flex-start' }}
+            onSubmit={(e) => { e.preventDefault(); void search(); }}
+          >
+            <label className="cd-search">
+              <MagnifyingGlass size={14} />
+              <input className="cd-input" aria-label="搜索资源" placeholder={`搜索${KIND_LABELS[kind]}`} value={query} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+            <Segment
+              label="资源类型"
+              value={kind}
+              onChange={(next) => { setKind(next); setSearched(false); }}
+              items={(Object.keys(KIND_LABELS) as SearchKind[]).map((id) => ({ id, label: KIND_LABELS[id] }))}
+            />
+            <select className="cd-select" style={{ width: 128, height: 34 }} aria-label="来源" value={provider} onChange={(e) => setProvider(e.target.value as 'modrinth' | 'curseforge')}>
               <option value="modrinth">Modrinth</option>
               <option value="curseforge">CurseForge</option>
             </select>
-            <select className="cd-select" style={{ width: 110 }} value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
-              <option value="mod">模组</option>
-              <option value="modpack">整合包</option>
-              <option value="resourcepack">资源包</option>
-              <option value="shader">光影</option>
-            </select>
-            <Button variant="primary" onClick={() => void searchResources()}>搜索</Button>
-          </div>
+            <Button type="submit" variant="primary" disabled={searching}>{searching ? '搜索中…' : '搜索'}</Button>
+          </form>
 
-          <div className="cd-list">
-            {items.map((item) => (
-              <div key={`${item.provider}-${item.id}`} className="cd-list-item">
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontWeight: 600 }}>{item.chineseTitle || item.title}</span>
-                    <Badge>{item.provider}</Badge>
-                  </div>
-                  <div className="cd-truncate" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{item.description}</div>
-                </div>
-                <Button
-                  size="sm"
-                  disabled={instances.length === 0}
-                  onClick={() => onNotify(`请在“实例 → 内容管理”确认目标版本后安装 ${item.title}`)}
-                >
-                  安装
-                </Button>
-              </div>
-            ))}
-          </div>
+          {results.length === 0 ? (
+            <p className="cd-empty" style={{ margin: 0 }}>
+              {searched ? `没有找到符合条件的${KIND_LABELS[kind]}，换个关键词试试。` : '输入关键词后按回车搜索。'}
+            </p>
+          ) : (
+            <table className="cd-table">
+              <colgroup>
+                <col style={{ width: '62%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '10%' }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>来源</th>
+                  <th className="num">下载量</th>
+                  <th aria-label="操作" />
+                </tr>
+              </thead>
+              <tbody>
+                {results.map((p) => (
+                  <tr key={`${p.provider}-${p.id}`}>
+                    <td>
+                      <div className="cd-cell-title truncate">
+                        {p.chineseTitle ? `${p.chineseTitle} ` : ''}
+                        <span className={p.chineseTitle ? 'muted' : undefined}>{p.title}</span>
+                      </div>
+                      <div className="cd-cell-sub truncate">{p.description}</div>
+                    </td>
+                    <td><Badge>{p.provider === 'modrinth' ? 'Modrinth' : 'CurseForge'}</Badge></td>
+                    <td className="num muted">{formatCount(p.downloads)}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" className="cd-text-action" onClick={() => void installProject(p)}>安装</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </section>
       )}
     </div>

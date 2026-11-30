@@ -5,3 +5,7 @@ release/
 *.log
 .DS_Store
 Thumbs.db
+
+# design-skill screenshots (direction.json is kept)
+.taste-skill/inspect*/
+

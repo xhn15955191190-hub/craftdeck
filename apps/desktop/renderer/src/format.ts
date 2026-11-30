@@ -1,0 +1,67 @@
+const LOADER_LABELS: Record<string, string> = {
+  vanilla: '原版',
+  fabric: 'Fabric',
+  forge: 'Forge',
+  neoforge: 'NeoForge',
+  quilt: 'Quilt',
+  unknown: '未知'
+};
+
+export function loaderLabel(loader: string | undefined): string {
+  return LOADER_LABELS[loader ?? 'unknown'] ?? loader ?? '未知';
+}
+
+export function formatMb(mb: number): string {
+  return `${mb.toLocaleString('en-US')} MB`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024)).toLocaleString('en-US')} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+export function formatCount(value: number): string {
+  return value.toLocaleString('en-US');
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** "今天 14:20", "昨天 21:05", "3 天前", or an ISO date for anything older than a week. */
+export function formatLastPlayed(iso: string | undefined, now: Date = new Date()): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (date.getTime() >= startOfToday) return `今天 ${time}`;
+  if (date.getTime() >= startOfToday - dayMs) return `昨天 ${time}`;
+  const days = Math.floor((startOfToday - date.getTime()) / dayMs) + 1;
+  if (days <= 7) return `${days} 天前`;
+  return formatIsoDate(iso);
+}
+
+export function formatIsoDate(iso: string | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+export function formatClock(iso: string | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function shortPath(value: string, keep = 2): string {
+  if (!value) return '';
+  const parts = value.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= keep + 1) return value;
+  return `…\\${parts.slice(-keep).join('\\')}`;
+}

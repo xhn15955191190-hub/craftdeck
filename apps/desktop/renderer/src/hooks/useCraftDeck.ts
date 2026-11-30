@@ -33,10 +33,19 @@ export type CraftDeckState = {
   toast: string | null;
 };
 
+function previewParam(name: string): string | null {
+  if (typeof window === 'undefined') return null;
+  return new URLSearchParams(window.location.search).get(name);
+}
+
+const NAV_TABS: NavTabId[] = ['home', 'instances', 'download', 'multiplayer', 'settings'];
+
 export function useCraftDeck() {
   const api = getCraftDeckApi();
-  const [tab, setTab] = useState<NavTabId>('home');
-  const [selectedDetailId, setSelectedDetailId] = useState<string | null>(null);
+  // Browser preview only: ?tab=settings opens a screen directly. Ignored in the real desktop app.
+  const initialTab = api.isMock ? (previewParam('tab') as NavTabId | null) : null;
+  const [tab, setTab] = useState<NavTabId>(initialTab && NAV_TABS.includes(initialTab) ? initialTab : 'home');
+  const [selectedDetailId, setSelectedDetailId] = useState<string | null>(api.isMock ? previewParam('detail') : null);
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
   const [accounts, setAccounts] = useState<LauncherAccountCatalog | null>(null);
   const [instances, setInstances] = useState<LauncherVersionInfo[]>([]);
@@ -128,13 +137,14 @@ export function useCraftDeck() {
   useEffect(() => {
     if (typeof document === 'undefined' || !settings) return;
     const pref = settings.theme ?? 'light';
-    const resolved =
-      pref === 'system'
-        ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
-          ? 'dark'
-          : 'light'
-        : pref;
-    document.documentElement.setAttribute('data-theme', resolved);
+    const media = pref === 'system' ? window.matchMedia?.('(prefers-color-scheme: dark)') : undefined;
+    const apply = () => {
+      const resolved = pref === 'system' ? (media?.matches ? 'dark' : 'light') : pref;
+      document.documentElement.setAttribute('data-theme', resolved);
+    };
+    apply();
+    media?.addEventListener?.('change', apply);
+    return () => media?.removeEventListener?.('change', apply);
   }, [settings?.theme]);
 
   // Keep user off multiplayer tab if toggle turns off

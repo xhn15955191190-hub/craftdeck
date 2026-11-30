@@ -1,3 +1,4 @@
+import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import type { CraftDeckApi } from './launcherApi.js';
@@ -16,13 +17,16 @@ function makeVersionPaths(base: string) {
 }
 
 export function createMockCraftDeckApi(): CraftDeckApi {
+  // Browser preview switches: ?theme=dark, ?mp=1 (multiplayer on).
+  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const previewTheme = params.get('theme');
   let settings: LauncherSettings = {
     downloadSourceMode: 'auto',
     allowTemurinGithubProxies: false,
-    enableMultiplayer: false,
-    theme: 'light',
+    enableMultiplayer: params.get('mp') === '1',
+    theme: previewTheme === 'dark' || previewTheme === 'system' ? previewTheme : 'light',
     minecraftRoot: 'C:\\Games\\CraftDeck\\.minecraft',
-    javaPath: 'C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.5\\bin\\javaw.exe',
+    javaPath: 'C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.5.11-hotspot\\bin\\javaw.exe',
     playerName: 'Alex',
     maxMemoryMb: 4096,
     minMemoryMb: 512,
@@ -33,44 +37,97 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     authMode: 'offline'
   };
 
-  let instances: LauncherVersionInfo[] = [
-    {
-      versionId: 'Fabric 1.20.1',
-      versionName: 'Fabric 1.20.1',
-      versionPath: 'C:\\Games\\CraftDeck\\.minecraft\\versions\\Fabric 1.20.1',
-      jsonPath: 'C:\\Games\\CraftDeck\\.minecraft\\versions\\Fabric 1.20.1\\Fabric 1.20.1.json',
-      minecraftVersion: '1.20.1',
-      loaderType: 'fabric',
-      mainClass: 'net.fabricmc.loader.impl.launch.knot.KnotClient',
+  const ROOT = 'C:\\Games\\CraftDeck\\.minecraft';
+  const makeInstance = (
+    versionId: string,
+    minecraftVersion: string,
+    loaderType: LauncherVersionInfo['loaderType'],
+    extra: Partial<LauncherVersionInfo> = {}
+  ): LauncherVersionInfo => {
+    const versionPath = `${ROOT}\\versions\\${versionId}`;
+    return {
+      versionId,
+      versionName: versionId,
+      versionPath,
+      jsonPath: `${versionPath}\\${versionId}.json`,
+      minecraftVersion,
+      loaderType,
+      mainClass: loaderType === 'vanilla' ? 'net.minecraft.client.main.Main' : 'cpw.mods.bootstraplauncher.BootstrapLauncher',
       isModpack: false,
       isLaunchable: true,
       missing: [],
-      hasMods: true,
-      hasConfig: true,
+      hasMods: loaderType !== 'vanilla',
+      hasConfig: loaderType !== 'vanilla',
       hasKubejs: false,
       hasResourcepacks: true,
       hasSaves: true,
       hasLogs: true,
-      paths: makeVersionPaths('C:\\Games\\CraftDeck\\.minecraft\\versions\\Fabric 1.20.1')
+      paths: makeVersionPaths(versionPath),
+      ...extra
+    };
+  };
+
+  // Sample data for the browser preview only. Real data comes from the user's .minecraft.
+  let instances: LauncherVersionInfo[] = [
+    makeInstance('Fabric 1.20.1', '1.20.1', 'fabric', { mainClass: 'net.fabricmc.loader.impl.launch.knot.KnotClient' }),
+    makeInstance('1.21.4', '1.21.4', 'vanilla', { versionName: '1.21.4 原版' }),
+    makeInstance('暮色森林整合包', '1.20.1', 'forge', { isModpack: true, hasKubejs: true }),
+    makeInstance('NeoForge 1.21.1', '1.21.1', 'neoforge'),
+    makeInstance('Forge 1.12.2', '1.12.2', 'forge', {
+      missing: ['libraries/net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860.jar', 'assets/indexes/1.12.json']
+    })
+  ];
+
+  const daysAgo = (days: number, hour = 21) => {
+    const d = new Date();
+    d.setDate(d.getDate() - days);
+    d.setHours(hour, 14, 0, 0);
+    return d.toISOString();
+  };
+  const meta = (versionId: string, lastPlayedAt: string, extra: Partial<InstanceMetadata> = {}): InstanceMetadata => ({
+    versionId,
+    displayName: '',
+    notes: '',
+    iconPath: '',
+    tags: [],
+    lastPlayedAt,
+    favorite: false,
+    customJavaPath: '',
+    customJvmArgs: '',
+    linkedModpackKnowledgeId: '',
+    createdAt: daysAgo(60),
+    updatedAt: lastPlayedAt,
+    ...extra
+  });
+  let metadata: Record<string, InstanceMetadata> = {
+    'Fabric 1.20.1': meta('Fabric 1.20.1', daysAgo(0, 20)),
+    '1.21.4': meta('1.21.4', daysAgo(3)),
+    '暮色森林整合包': meta('暮色森林整合包', daysAgo(1), { customMaxMemoryMb: 6144, favorite: true }),
+    'NeoForge 1.21.1': meta('NeoForge 1.21.1', daysAgo(12)),
+    'Forge 1.12.2': meta('Forge 1.12.2', '')
+  };
+
+  const JAVA_21 = 'C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.5.11-hotspot\\bin\\javaw.exe';
+  const JAVA_17 = 'C:\\Program Files\\Eclipse Adoptium\\jdk-17.0.13.11-hotspot\\bin\\javaw.exe';
+  const JAVA_8 = 'C:\\Program Files\\Java\\jre1.8.0_421\\bin\\javaw.exe';
+
+  const ACCOUNT_OFFLINE = '00000000-0000-4000-8000-000000000001';
+  const ACCOUNT_MS = '00000000-0000-4000-8000-000000000003';
+  let activeAccountId = ACCOUNT_OFFLINE;
+  let accountList = [
+    {
+      id: ACCOUNT_OFFLINE,
+      provider: 'offline' as const,
+      profile: { id: '00000000-0000-4000-8000-000000000002', name: 'Alex' },
+      status: 'ready' as const,
+      updatedAt: daysAgo(0)
     },
     {
-      versionId: '1.21.4',
-      versionName: '1.21.4 Vanilla',
-      versionPath: 'C:\\Games\\CraftDeck\\.minecraft\\versions\\1.21.4',
-      jsonPath: 'C:\\Games\\CraftDeck\\.minecraft\\versions\\1.21.4\\1.21.4.json',
-      minecraftVersion: '1.21.4',
-      loaderType: 'vanilla',
-      mainClass: 'net.minecraft.client.main.Main',
-      isModpack: false,
-      isLaunchable: true,
-      missing: [],
-      hasMods: false,
-      hasConfig: false,
-      hasKubejs: false,
-      hasResourcepacks: true,
-      hasSaves: true,
-      hasLogs: true,
-      paths: makeVersionPaths('C:\\Games\\CraftDeck\\.minecraft')
+      id: ACCOUNT_MS,
+      provider: 'microsoft' as const,
+      profile: { id: '00000000-0000-4000-8000-000000000004', name: 'Steve_CN' },
+      status: 'ready' as const,
+      updatedAt: daysAgo(5)
     }
   ];
 
@@ -89,16 +146,8 @@ export function createMockCraftDeckApi(): CraftDeckApi {
   });
 
   const sampleCatalog = () => ({
-    accounts: [
-      {
-        id: '00000000-0000-4000-8000-000000000001',
-        provider: 'offline' as const,
-        profile: { id: '00000000-0000-4000-8000-000000000002', name: settings.playerName },
-        status: 'ready' as const,
-        updatedAt: new Date().toISOString()
-      }
-    ],
-    activeAccountId: '00000000-0000-4000-8000-000000000001',
+    accounts: accountList.map((a) => ({ ...a, profile: { ...a.profile } })),
+    activeAccountId,
     microsoft: { state: 'needs_configuration' as const }
   });
 
@@ -143,10 +192,19 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     accounts: {
       catalog: async () => sampleCatalog(),
       addOffline: async (req) => {
+        const id = `00000000-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, '0')}`;
+        accountList = [
+          ...accountList,
+          { id, provider: 'offline' as const, profile: { id: `${id}-p`, name: req.name }, status: 'ready' as const, updatedAt: new Date().toISOString() }
+        ];
+        activeAccountId = id;
         settings.playerName = req.name;
         return sampleCatalog();
       },
-      activate: async () => sampleCatalog(),
+      activate: async ({ accountId }) => {
+        activeAccountId = accountId;
+        return sampleCatalog();
+      },
       beginMicrosoft: async () => {
         throw new Error('请先配置微软 Client ID');
       },
@@ -158,24 +216,42 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       },
       chooseProfile: async () => sampleCatalog(),
       refresh: async () => sampleCatalog(),
-      forget: async () => ({ accounts: [], microsoft: { state: 'needs_configuration' } })
+      forget: async ({ accountId }) => {
+        accountList = accountList.filter((a) => a.id !== accountId);
+        if (activeAccountId === accountId) activeAccountId = accountList[0]?.id ?? '';
+        return sampleCatalog();
+      }
     },
     games: {
       catalog: async () => ({
         latest: { release: '1.21.4', snapshot: '25w08a' },
         versions: [
+          { id: '25w08a', type: 'snapshot', releaseTime: '2025-02-19T13:00:00Z' },
+          { id: '25w07a', type: 'snapshot', releaseTime: '2025-02-12T13:00:00Z' },
           { id: '1.21.4', type: 'release', releaseTime: '2024-12-03T10:00:00Z' },
-          { id: '1.20.1', type: 'release', releaseTime: '2023-06-12T10:00:00Z' }
+          { id: '1.21.3', type: 'release', releaseTime: '2024-10-23T10:00:00Z' },
+          { id: '1.21.1', type: 'release', releaseTime: '2024-08-08T10:00:00Z' },
+          { id: '1.20.6', type: 'release', releaseTime: '2024-04-29T10:00:00Z' },
+          { id: '1.20.4', type: 'release', releaseTime: '2023-12-07T10:00:00Z' },
+          { id: '1.20.1', type: 'release', releaseTime: '2023-06-12T10:00:00Z' },
+          { id: '1.19.2', type: 'release', releaseTime: '2022-08-05T10:00:00Z' },
+          { id: '1.18.2', type: 'release', releaseTime: '2022-02-28T10:00:00Z' },
+          { id: '1.16.5', type: 'release', releaseTime: '2021-01-15T10:00:00Z' },
+          { id: '1.12.2', type: 'release', releaseTime: '2017-09-18T10:00:00Z' }
         ]
       }),
-      loaders: async ({ loader }) => ({
-        minecraftVersion: '1.20.1',
+      loaders: async ({ minecraftVersion, loader }) => ({
+        minecraftVersion,
         loader,
         versions: loader === 'fabric'
-          ? [{ version: '0.16.10', stable: true }]
-          : loader === 'forge'
-            ? [{ version: '47.3.12', stable: true }]
-            : []
+          ? [{ version: '0.16.10', stable: true }, { version: '0.16.9', stable: true }]
+          : loader === 'quilt'
+            ? [{ version: '0.28.0', stable: true }]
+            : loader === 'forge'
+              ? [{ version: '47.3.12', stable: true }, { version: '47.3.0', stable: true }]
+              : loader === 'neoforge'
+                ? [{ version: '21.1.115', stable: true }]
+                : []
       }),
       install: async () => {
         throw new Error('预览模式下不执行真实游戏下载');
@@ -196,38 +272,52 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       setGameDirectory: async (req) => ({ gameDir: req.gameDir })
     },
     content: {
-      location: async (req) => ({ gameDir: `${req.minecraftRoot}\\versions\\${req.versionId}`, minecraftVersion: '1.20.1', loader: 'fabric' }),
+      location: async (req) => {
+        const inst = instances.find((i) => i.versionId === req.versionId);
+        return { gameDir: `${req.minecraftRoot}\\versions\\${req.versionId}`, minecraftVersion: inst?.minecraftVersion ?? '1.20.1', loader: inst?.loaderType ?? 'fabric' };
+      },
       search: async (req) => {
         const provider = req.provider === 'all' ? 'modrinth' : req.provider;
-        return {
-          projects: [
-            {
-              provider,
-              id: 'sodium',
-              slug: 'sodium',
-              title: 'Sodium',
-              description: '现代 Minecraft 渲染性能大幅优化模组',
-              kind: req.kind,
-              downloads: 42_000_000,
-              website: 'https://modrinth.com/mod/sodium'
-            },
-            {
-              provider,
-              id: 'iris',
-              slug: 'iris',
-              title: 'Iris Shaders',
-              description: '高性能开源光影加载器，兼容 Sodium',
-              kind: req.kind,
-              downloads: 18_500_000,
-              website: 'https://modrinth.com/mod/iris'
-            }
-          ],
-          offset: 0,
-          total: 2,
-          limit: 20
-        };
+        const rows = [
+          ['sodium', 'Sodium', '钠', '重写渲染引擎，帧数通常能翻倍', 98_400_000],
+          ['iris', 'Iris Shaders', '鸢尾花', '与 Sodium 兼容的光影加载器', 61_200_000],
+          ['fabric-api', 'Fabric API', undefined, 'Fabric 模组的基础依赖库', 112_700_000],
+          ['lithium', 'Lithium', '锂', '优化游戏逻辑和服务端性能，不改变玩法', 45_900_000],
+          ['modmenu', 'Mod Menu', '模组菜单', '在游戏里查看和配置已安装的模组', 52_300_000],
+          ['jei', 'Just Enough Items', 'JEI 物品管理器', '查看物品合成配方和用途', 286_000_000],
+          ['xaeros-minimap', "Xaero's Minimap", 'Xaero 小地图', '屏幕角落的小地图和路径点', 74_800_000]
+        ] as const;
+        const q = (req.query ?? '').trim().toLowerCase();
+        const projects = rows
+          .filter(([, title, zh]) => !q || title.toLowerCase().includes(q) || (zh ?? '').includes(q))
+          .map(([id, title, chineseTitle, description, downloads]) => ({
+            provider,
+            id,
+            slug: id,
+            title,
+            ...(chineseTitle ? { chineseTitle } : {}),
+            description,
+            kind: req.kind,
+            downloads,
+            website: `https://modrinth.com/mod/${id}`
+          }));
+        return { projects, offset: 0, total: projects.length, limit: 20 };
       },
-      versions: async () => [],
+      versions: async (req) => [
+        {
+          provider: 'modrinth' as const,
+          id: `${req.projectId}-latest`,
+          projectId: req.projectId,
+          name: `${req.projectId} for ${req.minecraftVersion ?? '1.20.1'}`,
+          version: '1.0.0',
+          published: '2025-01-20T08:00:00Z',
+          releaseChannel: 'release' as const,
+          minecraftVersions: [req.minecraftVersion ?? '1.20.1'],
+          loaders: ['fabric', 'forge', 'neoforge', 'quilt'],
+          files: [],
+          dependencies: []
+        }
+      ],
       plan: async () => ({ request: {} as never, versions: [], files: [], warnings: [], blocked: [], manualDownloads: [] }),
       install: async () => idleTask('ready'),
       snapshot: async () => idleTask('idle'),
@@ -260,16 +350,24 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       status: async () => ({ status: 'stopped' }),
       onState: () => () => undefined,
       scanJava: async () => [
-        {
-          path: settings.javaPath,
-          source: 'common',
-          executable: 'javaw.exe',
-          exists: true,
-          version: { raw: '21.0.5', major: 21, version: '21.0.5', checkedPath: settings.javaPath }
-        }
+        { path: JAVA_21, source: 'common', executable: 'javaw.exe', exists: true, version: { raw: '21.0.5', major: 21, version: '21.0.5', checkedPath: JAVA_21 } },
+        { path: JAVA_17, source: 'common', executable: 'javaw.exe', exists: true, version: { raw: '17.0.13', major: 17, version: '17.0.13', checkedPath: JAVA_17 } },
+        { path: JAVA_8, source: 'common', executable: 'javaw.exe', exists: true, version: { raw: '1.8.0_421', major: 8, version: '1.8.0_421', checkedPath: JAVA_8 } }
       ],
       checkJavaVersion: async () => ({ version: '21.0.5', major: 21, raw: '21.0.5' }),
-      healthCheck: async () => ({ ok: true, checkedAt: new Date().toISOString(), items: [] }),
+      healthCheck: async (req) => {
+        const inst = instances.find((i) => i.versionId === (req?.versionId ?? settings.selectedVersionId));
+        const broken = Boolean(inst && inst.missing.length > 0);
+        const items = [
+          { id: 'java_exists' as const, label: 'Java 可执行文件', ok: true, severity: 'ok' as const, detail: 'Java 21.0.5' },
+          { id: 'java_version' as const, label: 'Java 版本', ok: true, severity: 'ok' as const, detail: '满足当前实例要求' },
+          broken
+            ? { id: 'libraries' as const, label: '依赖库', ok: false, severity: 'error' as const, detail: `缺少 ${inst!.missing.length} 个文件` }
+            : { id: 'libraries' as const, label: '依赖库', ok: true, severity: 'ok' as const, detail: '完整' },
+          { id: 'jvm_args' as const, label: '内存参数', ok: true, severity: 'ok' as const, detail: '系统可用内存 16 GB' }
+        ];
+        return { ok: !broken, checkedAt: new Date().toISOString(), items };
+      },
       openInstanceGameDirectory: async () => '',
       openInstanceContentDir: async () => '',
       tailLatestLog: async () => ['[12:00:00] [main/INFO]: Environment initialized.'],
@@ -283,8 +381,12 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       })
     },
     instances: {
-      readMetadata: async () => ({ instances: {} }),
-      updateMetadata: async () => ({ instances: {} }),
+      readMetadata: async () => ({ instances: { ...metadata } }),
+      updateMetadata: async ({ versionId, patch }) => {
+        const current = metadata[versionId] ?? meta(versionId, '');
+        metadata = { ...metadata, [versionId]: { ...current, ...(patch as Partial<InstanceMetadata>), updatedAt: new Date().toISOString() } };
+        return { instances: { ...metadata } };
+      },
       copy: async ({ newVersionId }) => {
         const base = instances[0]!;
         instances = [...instances, { ...base, versionId: newVersionId, versionName: newVersionId }];
@@ -299,7 +401,10 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       exportMrpack: async ({ outputPath }) => ({ outputPath }),
       listMods: async () => ({
         mods: [
+          { fileName: 'fabric-api-0.92.3+1.20.1.jar', filePath: 'fabric-api.jar', enabled: true, modId: 'fabric-api', name: 'Fabric API', version: '0.92.3', sizeBytes: 2_180_000 },
           { fileName: 'sodium-fabric-0.5.11.jar', filePath: 'sodium.jar', enabled: true, modId: 'sodium', name: 'Sodium', version: '0.5.11', sizeBytes: 1_240_000 },
+          { fileName: 'lithium-fabric-0.11.2.jar', filePath: 'lithium.jar', enabled: true, modId: 'lithium', name: 'Lithium', version: '0.11.2', sizeBytes: 740_000 },
+          { fileName: 'modmenu-7.2.2.jar', filePath: 'modmenu.jar', enabled: true, modId: 'modmenu', name: 'Mod Menu', version: '7.2.2', sizeBytes: 610_000 },
           { fileName: 'iris-1.7.5.jar.disabled', filePath: 'iris.jar.disabled', enabled: false, modId: 'iris', name: 'Iris Shaders', version: '1.7.5', sizeBytes: 2_310_000 }
         ],
         duplicates: []
@@ -310,7 +415,11 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       toggleResourcePack: async () => ({}),
       listShaderPacks: async () => [],
       toggleShaderPack: async () => ({}),
-      listSaves: async () => [{ saveName: 'New World', savePath: 'C:\\saves\\New World', sizeBytes: 14_500_000 }],
+      listSaves: async () => [
+        { saveName: '生存一周目', savePath: 'C:\\saves\\生存一周目', levelName: '生存一周目', lastPlayed: daysAgo(0, 20), sizeBytes: 182_400_000 },
+        { saveName: '红石实验', savePath: 'C:\\saves\\红石实验', levelName: '红石实验', lastPlayed: daysAgo(6), sizeBytes: 24_100_000 },
+        { saveName: 'New World', savePath: 'C:\\saves\\New World', levelName: 'New World', lastPlayed: daysAgo(30), sizeBytes: 14_500_000 }
+      ],
       backupSave: async () => ({ backupPath: 'C:\\backups\\world.zip' }),
       shortcutSupport: async () => ({ supported: true }),
       createShortcut: async () => ({ ok: true, shortcutPath: 'C:\\Users\\Demo\\Desktop\\CraftDeck.lnk' })

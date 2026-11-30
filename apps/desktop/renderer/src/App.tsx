@@ -16,11 +16,11 @@ export function App() {
 
   if (!state.ready || !state.settings) {
     return (
-      <div className="cd-shell">
+      <div className="cd-app">
         <TitleBar api={state.api} />
-        <div style={{ display: 'grid', placeItems: 'center', color: 'var(--ink-muted)' }}>
-          正在初始化 CraftDeck…
-        </div>
+        <main className="cd-sheet">
+          <div className="cd-loading" role="status">正在读取游戏目录…</div>
+        </main>
       </div>
     );
   }
@@ -28,93 +28,115 @@ export function App() {
   const settings = state.settings;
   const enableMultiplayer = settings.enableMultiplayer === true;
 
+  async function pickRoot() {
+    const dir = await state.api.dialogs.selectDirectory();
+    if (!dir) return;
+    await state.updateSettings({ minecraftRoot: dir });
+    state.showToast('游戏目录已更新');
+  }
+
   return (
-    <div className="cd-shell" data-testid="craftdeck-app">
-      <TitleBar api={state.api} />
-      <div className="cd-body">
-        <Sidebar
-          activeTab={state.tab}
-          enableMultiplayer={enableMultiplayer}
-          onSelectTab={(next) => {
-            state.setSelectedDetailId(null);
-            state.setTab(next);
-          }}
-          accounts={state.accounts}
-          fallbackPlayerName={settings.playerName}
-          onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
-        />
-        <main className="cd-main">
-          {state.tab === 'home' && (
-            <HomeView
-              api={state.api}
-              settings={settings}
-              instances={state.instances}
-              launchStatus={state.launchStatus}
-              healthCheck={state.healthCheck}
-              onSelectInstance={async (versionId) => {
-                await state.updateSettings({ selectedVersionId: versionId });
-              }}
-              onNavigate={state.setTab}
-              onOpenInstanceDetail={(id) => {
-                state.setSelectedDetailId(id);
-                state.setTab('instances');
-              }}
-              onNotify={state.showToast}
-              onRefresh={state.refresh}
-            />
-          )}
+    <div className="cd-app" data-testid="craftdeck-app">
+      <TitleBar
+        api={state.api}
+        minecraftRoot={settings.minecraftRoot}
+        onPickRoot={() => void pickRoot()}
+        task={
+          <DownloadCapsule
+            api={state.api}
+            gameInstall={state.gameInstall}
+            contentInstall={state.contentInstall}
+            repairInstall={state.repairInstall}
+          />
+        }
+      />
+      <Sidebar
+        activeTab={state.tab}
+        enableMultiplayer={enableMultiplayer}
+        onSelectTab={(next) => {
+          state.setSelectedDetailId(null);
+          state.setTab(next);
+        }}
+        accounts={state.accounts}
+        fallbackPlayerName={settings.playerName}
+        onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
+        instanceCount={state.instances.length}
+      />
+      <main className="cd-sheet">
+        {state.tab === 'home' && (
+          <HomeView
+            api={state.api}
+            settings={settings}
+            instances={state.instances}
+            launchStatus={state.launchStatus}
+            healthCheck={state.healthCheck}
+            accounts={state.accounts}
+            metadata={state.metadata}
+            onSelectInstance={async (versionId) => {
+              await state.updateSettings({ selectedVersionId: versionId });
+            }}
+            onNavigate={state.setTab}
+            onOpenInstanceDetail={(id) => {
+              state.setSelectedDetailId(id);
+              state.setTab('instances');
+            }}
+            onNotify={state.showToast}
+            onRefresh={state.refresh}
+          />
+        )}
 
-          {state.tab === 'instances' && (
-            <InstancesView
-              api={state.api}
-              settings={settings}
-              instances={state.instances}
-              metadata={state.metadata}
-              detailId={state.selectedDetailId}
-              onSelectDetailId={state.setSelectedDetailId}
-              onActivateInstance={async (versionId) => {
-                await state.updateSettings({ selectedVersionId: versionId });
-                state.showToast(`已切换当前实例为 ${versionId}`);
-              }}
-              onNavigate={state.setTab}
-              onRefresh={state.refresh}
-              onNotify={state.showToast}
-            />
-          )}
+        {state.tab === 'instances' && (
+          <InstancesView
+            api={state.api}
+            settings={settings}
+            instances={state.instances}
+            metadata={state.metadata}
+            detailId={state.selectedDetailId}
+            onSelectDetailId={state.setSelectedDetailId}
+            onActivateInstance={async (versionId) => {
+              await state.updateSettings({ selectedVersionId: versionId });
+              state.showToast(`当前实例已切换为 ${versionId}`);
+            }}
+            onNavigate={state.setTab}
+            onRefresh={state.refresh}
+            onNotify={state.showToast}
+          />
+        )}
 
-          {state.tab === 'download' && (
-            <DownloadView
-              api={state.api}
-              settings={settings}
-              instances={state.instances}
-              onGameInstallStarted={(snap) => state.setGameInstall(snap)}
-              onNotify={state.showToast}
-            />
-          )}
+        {state.tab === 'download' && (
+          <DownloadView
+            api={state.api}
+            settings={settings}
+            instances={state.instances}
+            onGameInstallStarted={(snap) => state.setGameInstall(snap)}
+            onContentInstallStarted={(snap) => state.setContentInstall(snap)}
+            onNotify={state.showToast}
+          />
+        )}
 
-          {state.tab === 'multiplayer' && enableMultiplayer && (
-            <MultiplayerView
-              api={state.api}
-              settings={settings}
-              snapshot={state.multiplayer}
-              serverAddress={state.serverAddress}
-              onNotify={state.showToast}
-              onRefresh={state.refresh}
-            />
-          )}
+        {state.tab === 'multiplayer' && enableMultiplayer && (
+          <MultiplayerView
+            api={state.api}
+            settings={settings}
+            snapshot={state.multiplayer}
+            serverAddress={state.serverAddress}
+            onNotify={state.showToast}
+            onRefresh={state.refresh}
+          />
+        )}
 
-          {state.tab === 'settings' && (
-            <SettingsView
-              api={state.api}
-              settings={settings}
-              javaRuntimes={state.javaRuntimes}
-              onUpdateSettings={state.updateSettings}
-              onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
-              onNotify={state.showToast}
-            />
-          )}
-        </main>
-      </div>
+        {state.tab === 'settings' && (
+          <SettingsView
+            api={state.api}
+            settings={settings}
+            javaRuntimes={state.javaRuntimes}
+            accounts={state.accounts}
+            onUpdateSettings={state.updateSettings}
+            onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
+            onNotify={state.showToast}
+          />
+        )}
+      </main>
 
       <AccountDrawer
         open={accountDrawerOpen}
@@ -123,13 +145,6 @@ export function App() {
         accounts={state.accounts}
         onChanged={state.refresh}
         onNotify={state.showToast}
-      />
-
-      <DownloadCapsule
-        api={state.api}
-        gameInstall={state.gameInstall}
-        contentInstall={state.contentInstall}
-        repairInstall={state.repairInstall}
       />
 
       {state.toast && (
