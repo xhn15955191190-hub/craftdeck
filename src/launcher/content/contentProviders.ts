@@ -245,7 +245,9 @@ export class ContentProviderClient {
       request.query.trim().toLowerCase(),
       request.minecraftVersion ?? '',
       request.loader ?? '',
-      request.offset
+      request.offset,
+      request.modrinthOffset ?? 0,
+      request.curseforgeOffset ?? 0
     ]);
     const cached = this.searchCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 3 * 60_000 && !request.excludeKeys?.length) {
@@ -296,7 +298,7 @@ export class ContentProviderClient {
       const effectiveCatalog = catalog ?? { mods: [], modpacks: [], shaders: [], resourcepacks: [] };
       result = { ...result, projects: result.projects.map(project => this.enrichProjectWithMcmod(project, effectiveCatalog)) };
     }
-    if (!request.excludeKeys?.length) {
+    if (!request.excludeKeys?.length && !result.sourceErrors?.length) {
       if (this.searchCache.size > 60) {
         const oldest = this.searchCache.keys().next().value;
         if (oldest) this.searchCache.delete(oldest);
@@ -527,7 +529,7 @@ export class ContentProviderClient {
         slug: raw.slug,
         title: raw.title,
         description: raw.description,
-        body: (raw.body ?? '').trim(),
+        body: (raw.body ?? '').trim().slice(0, 24000),
         kind: raw.project_type,
         downloads: raw.downloads,
         ...(raw.followers !== undefined ? { followers: raw.followers } : {}),

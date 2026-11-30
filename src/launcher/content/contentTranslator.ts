@@ -58,6 +58,8 @@ export class ContentTranslator {
     // Split out fenced code blocks so code/JSON/commands are never mangled.
     const segments = splitFencedCode(clipped);
     let usedProvider: TranslateResult['provider'] = 'none';
+    let attemptedNonChinese = false;
+    let translatedAny = false;
     const outSegments: string[] = [];
 
     for (const seg of segments) {
@@ -65,21 +67,34 @@ export class ContentTranslator {
         outSegments.push(seg.text);
         continue;
       }
+      attemptedNonChinese = true;
       const { masked, tokens } = maskInlineTokens(seg.text);
       const chunks = chunkParagraphs(masked, 450);
       const translatedChunks = await mapWithConcurrency(chunks, 3, async (chunk) => {
-        const res = await this.translateChunk(chunk, signal);
-        if (res.provider !== 'none') usedProvider = res.provider;
-        return res.translated;
+        const res = await this.translateChunk(chunk.text, signal);
+        if (res.provider === 'bing' || res.provider === 'mymemory' || res.provider === 'google') {
+          usedProvider = res.provider;
+          translatedAny = true;
+        }
+        return { text: res.translated, joinWith: chunk.joinWith };
       });
-      outSegments.push(restoreInlineTokens(translatedChunks.join('\n\n'), tokens));
+      let joined = '';
+      for (let i = 0; i < translatedChunks.length; i += 1) {
+        const part = translatedChunks[i]!;
+        joined += i === 0 ? part.text : `${part.joinWith}${part.text}`;
+      }
+      outSegments.push(restoreInlineTokens(joined, tokens));
     }
 
     const combined = outSegments.join('\n\n').trim();
-    if (usedProvider !== 'none' && combined) {
-      this.remember(hash, combined);
+    if (!attemptedNonChinese) {
+      return { translated: combined || trimmed, provider: 'already_zh' };
     }
-    return { translated: combined || trimmed, provider: usedProvider };
+    if (translatedAny && combined) {
+      this.remember(hash, combined);
+      return { translated: combined, provider: usedProvider };
+    }
+    return { translated: trimmed, provider: 'none' };
   }
 
   async translateShortList(texts: string[], signal?: AbortSignal): Promise<string[]> {
@@ -147,13 +162,13 @@ export class ContentTranslator {
     if (this.bingSession && Date.now() < this.bingSession.expiresAt) {
       return this.bingSession;
     }
+    // Never bind one caller's AbortSignal to the shared session promise,
+    // otherwise aborting a single caller poisons concurrent requests.
     this.bingSessionPromise ??= (async () => {
       try {
-        const timeout = AbortSignal.timeout(5_000);
-        const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
         const page = await this.fetcher('https://www.bing.com/translator', {
           headers: { 'User-Agent': BROWSER_UA },
-          signal: combined
+          signal: AbortSignal.timeout(5_000)
         });
         if (!page.ok) return null;
         const rawCookies = typeof page.headers.getSetCookie === 'function'
@@ -183,7 +198,16 @@ export class ContentTranslator {
         this.bingSessionPromise = undefined;
       }
     })();
-    return this.bingSessionPromise;
+    if (!signal) return this.bingSessionPromise;
+    signal.throwIfAborted();
+    return new Promise<BingSession | null>((resolve, reject) => {
+      const onAbort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.bingSessionPromise!.then(
+        (res) => { signal.removeEventListener('abort', onAbort); resolve(res); },
+        (err) => { signal.removeEventListener('abort', onAbort); reject(err); }
+      );
+    });
   }
 
   private async translateViaBing(text: string, signal?: AbortSignal): Promise<string | null> {
@@ -283,53 +307,94 @@ function maskInlineTokens(text: string): { masked: string; tokens: string[] } {
     tokens.push(original);
     return `[[CDT_${idx}]]`;
   };
-  // Protect inline code spans and link URLs (keep link text translatable when possible, or preserve exact syntax)
+  // Protect inline code spans and both http/https link URLs
   const masked = text
     .replace(/`[^`\n]+`/g, (m) => push(m))
-    .replace(/\]\((https:\/\/[^)\s]+)\)/g, (_m, url) => `](${push(url)})`)
+    .replace(/\]\((https?:\/\/[^)\s]+)\)/g, (_m, url) => `](${push(url)})`)
     .replace(/(?<!\()https?:\/\/[^\s)]+/g, (m) => push(m));
   return { masked, tokens };
 }
 
 function restoreInlineTokens(text: string, tokens: string[]): string {
-  return text.replace(/\[\[\s*CDT_(\d+)\s*\]\]/gi, (full, idxStr) => {
+  // Tolerate full-width brackets and stray spaces injected by EN->ZH translators
+  const restored = text.replace(/[\[\【\［]\s*[\[\【\［]\s*CDT\s*_\s*(\d+)\s*[\]\】\］]\s*[\]\】\］]/gi, (full, idxStr) => {
     const idx = Number(idxStr);
     return Number.isInteger(idx) && idx >= 0 && idx < tokens.length ? tokens[idx]! : full;
   });
+  // Normalize full-width markdown link delimiters produced by translators: 【文档】（https://...） -> [文档](https://...)
+  return restored.replace(/[\[\【]\s*([^\]\】]+?)\s*[\]\】]\s*[（(]\s*(https?:\/\/[^)\s）]+)\s*[）)]/g, '[$1]($2)');
 }
 
-function chunkParagraphs(text: string, maxLen: number): string[] {
+function splitLongLineSafely(line: string, maxLen: number): string[] {
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < line.length) {
+    if (line.length - cursor <= maxLen) {
+      parts.push(line.slice(cursor));
+      break;
+    }
+    let end = cursor + maxLen;
+    // Never slice inside a [[CDT_N]] placeholder token
+    const openIdx = line.lastIndexOf('[[CDT_', end);
+    if (openIdx >= cursor) {
+      const closeIdx = line.indexOf(']]', openIdx);
+      if (closeIdx !== -1 && closeIdx + 2 > end) {
+        end = openIdx > cursor ? openIdx : closeIdx + 2;
+      }
+    }
+    // Prefer breaking at whitespace or sentence punctuation when possible
+    if (end < line.length) {
+      const slice = line.slice(cursor, end);
+      const bp = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '), slice.lastIndexOf(' '));
+      if (bp > maxLen * 0.45) {
+        end = cursor + bp + 1;
+      }
+    }
+    parts.push(line.slice(cursor, end).trimEnd());
+    cursor = end;
+    while (cursor < line.length && line[cursor] === ' ') cursor += 1;
+  }
+  return parts.filter(Boolean);
+}
+
+function chunkParagraphs(text: string, maxLen: number): Array<{ text: string; joinWith: string }> {
   const paragraphs = text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-  const chunks: string[] = [];
+  const chunks: Array<{ text: string; joinWith: string }> = [];
   let buf = '';
+  const flushBuf = () => {
+    if (buf) {
+      chunks.push({ text: buf, joinWith: '\n\n' });
+      buf = '';
+    }
+  };
   for (const para of paragraphs) {
     if (para.length > maxLen) {
-      if (buf) {
-        chunks.push(buf);
-        buf = '';
-      }
-      // Split oversized paragraph by single lines or sentence boundaries
+      flushBuf();
       const lines = para.split('\n');
       let lineBuf = '';
+      let firstInPara = true;
+      const pushLinePart = (part: string, joinWith: string) => {
+        chunks.push({ text: part, joinWith: firstInPara ? '\n\n' : joinWith });
+        firstInPara = false;
+      };
       for (const line of lines) {
         if (line.length > maxLen) {
           if (lineBuf) {
-            chunks.push(lineBuf);
+            pushLinePart(lineBuf, '\n');
             lineBuf = '';
           }
-          for (let i = 0; i < line.length; i += maxLen) {
-            chunks.push(line.slice(i, i + maxLen));
-          }
+          const pieces = splitLongLineSafely(line, maxLen);
+          pieces.forEach((piece, idx) => pushLinePart(piece, idx === 0 ? '\n' : ' '));
         } else if (!lineBuf) {
           lineBuf = line;
         } else if (lineBuf.length + 1 + line.length <= maxLen) {
           lineBuf += `\n${line}`;
         } else {
-          chunks.push(lineBuf);
+          pushLinePart(lineBuf, '\n');
           lineBuf = line;
         }
       }
-      if (lineBuf) chunks.push(lineBuf);
+      if (lineBuf) pushLinePart(lineBuf, '\n');
       continue;
     }
     if (!buf) {
@@ -337,11 +402,11 @@ function chunkParagraphs(text: string, maxLen: number): string[] {
     } else if (buf.length + 2 + para.length <= maxLen) {
       buf += `\n\n${para}`;
     } else {
-      chunks.push(buf);
+      flushBuf();
       buf = para;
     }
   }
-  if (buf) chunks.push(buf);
+  flushBuf();
   return chunks;
 }
 

@@ -7,7 +7,7 @@ import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/l
 import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
 import { Badge, Button, EmptyState, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatLastPlayed, loaderLabel } from '../format.js';
+import { formatLastPlayed, loaderLabel, sanitizeInstanceId } from '../format.js';
 import { InstanceDetailView, type DetailTab } from './InstanceDetailView.js';
 
 type Filter = 'all' | 'modded' | 'vanilla';
@@ -93,7 +93,7 @@ export function InstancesView({
       const task = await api.content.importPack({
         archivePath,
         minecraftRoot: settings.minecraftRoot,
-        instanceId: inspected.name.replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 48) || 'modpack'
+        instanceId: sanitizeInstanceId(inspected.name, `modpack-${Date.now().toString(36).slice(-4)}`)
       });
       onPackInstallStarted?.(task);
       onNotify(`已开始导入 ${inspected.name}（${inspected.files} 个文件），进度显示在顶部`);

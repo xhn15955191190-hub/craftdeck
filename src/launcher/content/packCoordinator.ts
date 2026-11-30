@@ -253,12 +253,20 @@ export class PackCoordinator {
         throw error;
       }
       await pruneIncompleteMcefCache(gameDir);
-      // Persist the committed import BEFORE optional work. If the process exits
-      // during prefetch, recovery must not turn an installed pack into a failure.
-      this.snapshot.status = 'ready';
-      this.snapshot.message = '整合包、游戏与加载器已安装完成；MCEF 运行时预取尚未确认完成，首次启动请保持联网。';
-      await this.persist();
-      this.snapshot.status = 'running';
+      // Persist a committed ready checkpoint on disk WITHOUT flipping live
+      // this.snapshot.status to 'ready' while MCEF prefetch is still running;
+      // otherwise UI polling can stop prematurely and leave hidden busy locks.
+      if (this.snapshot.runId && this.request && this.mode) {
+        await this.store.save(
+          this.mode,
+          {
+            ...this.snapshot,
+            status: 'ready',
+            message: '整合包、游戏与加载器已安装完成；MCEF 运行时预取尚未确认完成，首次启动请保持联网。'
+          },
+          this.request
+        );
+      }
       const runtime = await prefetchMcef({ gameDir, files: files.map(file => file.path), signal, fetch: this.options.fetch, javaPath: completed.javaPath,
         onProgress: (message, bytes) => { this.snapshot.message = message; this.snapshot.downloadedBytes += bytes;
           if (this.snapshot.total === this.snapshot.completed) this.snapshot.total++; } });

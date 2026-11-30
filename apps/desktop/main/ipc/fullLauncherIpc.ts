@@ -45,6 +45,7 @@ type Service = Pick<
   | 'withResourceMutation'
   | 'adoptInstallation'
   | 'setGameDirectory'
+  | 'syncOfflineAuthFallbackIfNeeded'
 > & {
   installRemotePack(request: RemotePackRequest): Promise<ContentTaskSnapshot>;
   resolveContentLocation(request: { minecraftRoot: string; versionId: string }): Promise<{
@@ -135,7 +136,11 @@ export function registerFullLauncherIpc(ctx: FullLauncherIpcContext): void {
   handle(C.accounts.loginServer, launcherYggdrasilLoginRequestSchema, (request) => account(() => service.accounts.loginYggdrasil(request)));
   handle(C.accounts.chooseProfile, launcherYggdrasilProfileRequestSchema, (request) => account(() => service.accounts.selectYggdrasilProfile(request)));
   handle(C.accounts.refresh, launcherAccountIdRequestSchema, (request) => account(() => service.accounts.refresh(request)));
-  handle(C.accounts.forget, launcherAccountIdRequestSchema, (request) => account(() => service.accounts.forget(request)));
+  handle(C.accounts.forget, launcherAccountIdRequestSchema, (request) => account(async () => {
+    const catalog = await service.accounts.forget(request);
+    await service.syncOfflineAuthFallbackIfNeeded();
+    return catalog;
+  }));
 
   handle(C.games.catalog, z.undefined(), () => read(() => service.games.listMinecraftVersions()));
   handle(C.games.loaders, z.object({ minecraftVersion: identifier, loader: gameInstallationLoaderSchema }).strict(),

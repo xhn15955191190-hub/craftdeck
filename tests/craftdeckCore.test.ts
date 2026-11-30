@@ -3,8 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { readBackupArchiveEntries } from '../src/desktop/backupService.js';
+import { resolveStableLauncherPath } from '../src/desktop/launcherShortcutMigration.js';
 import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
 import { ContentTranslator, isPredominantlyChinese } from '../src/launcher/content/contentTranslator.js';
+import { sanitizeInstanceId } from '../apps/desktop/renderer/src/format.js';
 import { analyzeCrashLocally } from '../src/launcher/crashAnalyzer.js';
 import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
@@ -270,5 +272,49 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(second.provider).toBe('cached');
     expect(second.translated).toBe(first.translated);
     expect(myMemoryCalls).toBe(1);
+  });
+
+  it('handles translator full-width placeholders, failed English chunks with numeric headings, packaged shortcuts, and CJK pack IDs', async () => {
+    // 1. Full-width placeholders & brackets restored cleanly
+    const fullWidthFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('bing.com')) return new Response('down', { status: 503 });
+      if (url.includes('api.mymemory.translated.net')) {
+        return new Response(JSON.stringify({
+          responseStatus: 200,
+          responseData: { translatedText: '请查看【文档】（【【CDT_1】】）并编辑【【 CDT_0 】】' }
+        }), { status: 200 });
+      }
+      return new Response('down', { status: 503 });
+    });
+    const fwTranslator = new ContentTranslator({ fetch: fullWidthFetch as unknown as typeof fetch });
+    const fwRes = await fwTranslator.translateMarkdown('Check [docs](https://example.com/a) and edit `opts.txt`');
+    expect(fwRes.translated).toContain('`opts.txt`');
+    expect(fwRes.translated).toContain('[文档](https://example.com/a)');
+
+    // 2. Numeric heading + all providers failing must NOT claim translated or poison cache
+    const failingFetch = vi.fn(async () => new Response('down', { status: 503 }));
+    const failTranslator = new ContentTranslator({ fetch: failingFetch as unknown as typeof fetch });
+    const failRes = await failTranslator.translateMarkdown('## 1.20.1\n\nImproves FPS greatly.');
+    expect(failRes.provider).toBe('none');
+
+    // 3. Packaged shortcut resolution works for both win-unpacked/NSIS root and current/ layouts
+    expect(
+      resolveStableLauncherPath({
+        execPath: 'C:\\Apps\\CraftDeck\\CraftDeck.exe',
+        exists: (p) => p === 'C:\\Apps\\CraftDeck\\CraftDeck.exe'
+      })
+    ).toBe('C:\\Apps\\CraftDeck\\CraftDeck.exe');
+    expect(
+      resolveStableLauncherPath({
+        execPath: 'C:\\Apps\\CraftDeck\\current\\CraftDeck.exe',
+        exists: (p) => p === 'C:\\Apps\\CraftDeck\\CraftDeck.exe'
+      })
+    ).toBe('C:\\Apps\\CraftDeck\\CraftDeck.exe');
+
+    // 4. Pure Chinese and dot-only modpack names never collapse to "-" or "."
+    expect(sanitizeInstanceId('机械动力整合包', 'pack-123')).toBe('pack-123');
+    expect(sanitizeInstanceId('...', 'pack-456')).toBe('pack-456');
+    expect(sanitizeInstanceId('Create: Above & Beyond', 'fallback')).toBe('Create-Above-Beyond');
   });
 });

@@ -130,7 +130,13 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     restoreSave: (payload: unknown) => invoke('launcher:saves:restore', payload),
     shortcutSupport: () => invoke('launcher:instances:shortcut:support'),
     createShortcut: (payload: unknown) => invoke('launcher:instances:shortcut:create', payload),
-    startupSelection: () => invoke('launcher:instances:startupSelection')
+    startupSelection: () => invoke('launcher:instances:startupSelection'),
+    onShortcutSelection: (listener: (payload: { instanceId: string }) => void) =>
+      subscribe('launcher:instances:shortcutSelection', (payload) => {
+        if (payload && typeof payload === 'object' && typeof (payload as { instanceId?: unknown }).instanceId === 'string') {
+          listener({ instanceId: (payload as { instanceId: string }).instanceId });
+        }
+      })
   },
   profiles: {
     list: () => invoke('launcher:profiles:list'),

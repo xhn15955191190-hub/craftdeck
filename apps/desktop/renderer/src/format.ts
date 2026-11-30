@@ -65,3 +65,22 @@ export function shortPath(value: string, keep = 2): string {
   if (parts.length <= keep + 1) return value;
   return `…\\${parts.slice(-keep).join('\\')}`;
 }
+
+/**
+ * Convert an arbitrary display/pack name (including pure CJK names) into a
+ * valid, collision-safe ASCII instance folder ID that passes launcherInstanceIdSchema.
+ */
+export function sanitizeInstanceId(raw: string, fallback = 'modpack'): string {
+  const cleaned = raw
+    .replace(/[^A-Za-z0-9_.-]+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 48);
+  if (cleaned && cleaned !== '.' && cleaned !== '..') return cleaned;
+  const safeFallback = fallback
+    .replace(/[^A-Za-z0-9_.-]+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 48);
+  return safeFallback && safeFallback !== '.' && safeFallback !== '..'
+    ? safeFallback
+    : `modpack-${Date.now().toString(36).slice(-4)}`;
+}

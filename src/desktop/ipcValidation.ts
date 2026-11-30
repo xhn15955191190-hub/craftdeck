@@ -86,11 +86,11 @@ const instanceMetadataPatchSchema = z.object({
   tags: z.array(z.string().max(40)).max(20).optional(),
   favorite: z.boolean().optional(),
   customJavaPath: z.string().max(1000).optional(),
-  customMinMemoryMb: z.coerce.number().int().min(256).max(65536).optional(),
-  customMaxMemoryMb: z.coerce.number().int().min(512).max(65536).optional(),
+  customMinMemoryMb: z.union([z.null(), z.coerce.number().int().min(256).max(65536)]).optional(),
+  customMaxMemoryMb: z.union([z.null(), z.coerce.number().int().min(512).max(65536)]).optional(),
   customJvmArgs: z.string().max(2000).optional(),
-  customWindowWidth: z.coerce.number().int().min(320).max(7680).optional(),
-  customWindowHeight: z.coerce.number().int().min(240).max(4320).optional()
+  customWindowWidth: z.union([z.null(), z.coerce.number().int().min(320).max(7680)]).optional(),
+  customWindowHeight: z.union([z.null(), z.coerce.number().int().min(240).max(4320)]).optional()
 });
 
 const launcherInstanceMetadataRequestSchema = z.object({

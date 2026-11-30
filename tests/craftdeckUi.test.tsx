@@ -258,5 +258,37 @@ describe('CraftDeck UI views & design constraints', () => {
     );
     expect(failedCapsuleHtml).toContain('资源下载失败');
     expect(failedCapsuleHtml).toContain('重试');
+
+    // DownloadCapsule shows manual download guide button instead of retry loop when manualDownloads exist
+    const manualCapsuleHtml = renderToStaticMarkup(
+      <DownloadCapsule
+        api={api}
+        gameInstall={null}
+        contentInstall={{
+          status: 'failed',
+          runId: '00000000-0000-4000-8000-000000000002',
+          message: 'manual required',
+          completed: 0,
+          total: 1,
+          downloadedBytes: 0,
+          manualDownloads: [
+            {
+              fileName: 'mod.jar',
+              relativePath: 'mods/mod.jar',
+              versionId: 'v1',
+              projectId: 'p1',
+              versionName: 'Mod 1.0',
+              website: 'https://www.curseforge.com/projects/123',
+              hashes: {}
+            }
+          ]
+        }}
+        repairInstall={null}
+        onRetryContent={() => undefined}
+        onDismissFailed={() => undefined}
+      />
+    );
+    expect(manualCapsuleHtml).toContain('查看下载指引');
+    expect(manualCapsuleHtml).not.toContain('重试');
   });
 });

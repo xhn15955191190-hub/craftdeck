@@ -173,9 +173,34 @@ export class FullLauncherService {
     if (!existingGameDir) await this.writeGameDirectory(root, id, gameDir);
     const settings = await readLauncherSettings(this.options.launcherSettingsPath);
     const javaPath = record.javaPath ?? settings.javaPath;
-    await saveLauncherSettings({ ...settings, minecraftRoot: root, javaPath, selectedVersionId: id }, this.options.launcherSettingsPath);
+    // Never overwrite global settings.javaPath with one version's managed JRE:
+    // keeping global auto-selection ("") or user-picked Java intact prevents
+    // installing e.g. 1.12.2 (Java 8) from breaking 1.21.4 (Java 21).
+    await saveLauncherSettings({ ...settings, minecraftRoot: root, selectedVersionId: id }, this.options.launcherSettingsPath);
     await updateInstanceMetadata({ metadataPath: this.options.instancesPath, versionId: id, patch: { displayName: id } });
     return { minecraftRoot: root, versionId: id, gameDir, javaPath };
+  }
+
+  /** Read managed installation Java path for one version without failing on unmanaged instances. */
+  async readInstanceManagedJavaPath(minecraftRoot: string, versionId: string): Promise<string | undefined> {
+    try {
+      const root = await assertRegularDirectory(minecraftRoot);
+      const id = validateInstanceVersionId(versionId);
+      const record = await this.readInstallation(root, id);
+      return record?.javaPath?.trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Reset persisted authMode to offline when the active account was forgotten and none remains. */
+  async syncOfflineAuthFallbackIfNeeded(): Promise<void> {
+    const catalog = await this.accounts.getCatalog();
+    if (catalog.activeAccountId) return;
+    const settings = await readLauncherSettings(this.options.launcherSettingsPath);
+    if (settings.authMode !== 'offline') {
+      await saveLauncherSettings({ ...settings, authMode: 'offline' }, this.options.launcherSettingsPath);
+    }
   }
 
   async setGameDirectory(request: { minecraftRoot: string; versionId: string; gameDir: string }) {
@@ -238,7 +263,7 @@ export class FullLauncherService {
       const explicitPayloadJava = payload.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
       let resolvedJava = metadata?.customJavaPath || explicitPayloadJava || record?.javaPath || payload.javaPath || settings.javaPath;
       if (!resolvedJava.trim()) {
-        const discovered = await discoverJavaRuntimes().catch(() => []);
+        const discovered = await discoverJavaRuntimes({ minecraftRoot: root }).catch(() => []);
         resolvedJava = pickBestJavaRuntime(version.minecraftVersion, discovered, version.requiredJavaMajor)?.path ?? '';
       }
       if (!resolvedJava.trim()) {
@@ -266,7 +291,11 @@ export class FullLauncherService {
         const resolved = await this.accounts.resolveLaunchIdentity({ accountId: catalog.activeAccountId });
         identity = { ...resolved, ...(resolved.requiresAuthlibInjector ? { authlibInjectorPath: await this.authlib.getJar() } : {}) };
       } else {
-        if (settings.authMode !== 'offline') throw new ContentError('launcher_account_required', '请先选择有效的启动账号。');
+        // When no managed account is active (e.g. user deleted their Microsoft/Authlib account),
+        // fall back cleanly to offline launch if no non-offline account remains selected.
+        if (settings.authMode !== 'offline' && catalog.accounts.some((a) => a.provider !== 'offline')) {
+          throw new ContentError('launcher_account_required', '请先选择有效的启动账号。');
+        }
         identity = offlineLaunchIdentity(settings.playerName);
       }
       const serverAddress: LaunchServerAddress | undefined = payload.serverHost != null && payload.serverPort != null
@@ -277,7 +306,7 @@ export class FullLauncherService {
       if (result.started) {
         try {
           await saveLauncherSettings({ ...settings, minecraftRoot: root, selectedVersionId: id,
-            javaPath: settings.javaPath || resolvedJava,
+            javaPath: settings.javaPath,
             playerName: identity.playerName, authMode: identity.kind }, this.options.launcherSettingsPath);
           await updateInstanceMetadata({ metadataPath: this.options.instancesPath, versionId: id, patch: { lastPlayedAt: new Date().toISOString() } });
         } catch { return { ...result, persistenceWarning: 'launcher_launch_metadata_not_saved' }; }

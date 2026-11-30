@@ -308,4 +308,57 @@ describe('CraftDeck runtime advisor, health check, launch builder & repair plann
     expect(launcherSettingsSchema.parse({ afterLaunchAction: 'tray' }).afterLaunchAction).toBe('tray');
     expect(launcherSettingsSchema.parse({ afterLaunchAction: 'bogus' }).afterLaunchAction).toBe('keep');
   });
+
+  it('appends --width/--height for legacy minecraftArguments and flags unclosed JVM quotes as error', async () => {
+    const { root, versionId } = await createSyntheticMinecraft({ versionId: '1.12.2', mcVersion: '1.12.2' });
+    const fakeJava = path.join(root, 'javaw.exe');
+    await fs.writeFile(fakeJava, 'stub');
+    // Rewrite version JSON as legacy pre-1.13 minecraftArguments format
+    await fs.writeFile(
+      path.join(root, 'versions', versionId, `${versionId}.json`),
+      JSON.stringify({
+        id: versionId,
+        type: 'release',
+        mainClass: 'net.minecraft.client.main.Main',
+        minecraftArguments: '--username ${auth_player_name} --version ${version_name} --gameDir ${game_directory}',
+        assets: '1.12',
+        assetIndex: { id: '1.12' },
+        libraries: []
+      })
+    );
+    await fs.writeFile(path.join(root, 'assets', 'indexes', '1.12.json'), '{}');
+
+    const parsed = await parseInstalledVersion(root, versionId);
+    const settings = launcherSettingsSchema.parse({
+      minecraftRoot: root,
+      javaPath: fakeJava,
+      selectedVersionId: versionId,
+      gameWindowWidth: 1600,
+      gameWindowHeight: 900,
+      extraJvmArgs: '-Dfoo="unclosed'
+    });
+
+    const cmd = buildLaunchCommand({
+      minecraftRoot: root,
+      version: parsed,
+      settings: { ...settings, extraJvmArgs: '' },
+      nativesDirectory: path.join(root, 'natives')
+    });
+    const wIdx = cmd.args.indexOf('--width');
+    const hIdx = cmd.args.indexOf('--height');
+    expect(wIdx).toBeGreaterThan(-1);
+    expect(cmd.args[wIdx + 1]).toBe('1600');
+    expect(hIdx).toBeGreaterThan(-1);
+    expect(cmd.args[hIdx + 1]).toBe('900');
+
+    const health = await runPreLaunchHealthCheck({
+      settings,
+      dataDir: root,
+      logsDir: root,
+      selectedVersion: (await scanInstalledMinecraftVersions({ minecraftRoot: root }))[0],
+      javaVersion: { raw: '1.8.0_421', major: 8, version: '1.8.0_421' },
+      systemMemoryMb: 16384
+    });
+    expect(health.items.find((i) => i.id === 'jvm_args')?.severity).toBe('error');
+  });
 });

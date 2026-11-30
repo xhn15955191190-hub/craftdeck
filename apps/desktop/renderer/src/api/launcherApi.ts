@@ -50,6 +50,11 @@ export type ModListEntry = {
   modId?: string;
   name?: string;
   version?: string;
+  guessedName?: string;
+  guessedVersion?: string;
+  metadata?: {
+    mods?: Array<{ modId?: string; displayName?: string; version?: string }>;
+  };
   sizeBytes: number;
 };
 
@@ -57,16 +62,32 @@ export type PackEntry = {
   fileName: string;
   filePath: string;
   enabled: boolean;
-  isDirectory: boolean;
+  type?: 'zip' | 'folder';
+  isDirectory?: boolean;
   sizeBytes: number;
 };
 
 export type SaveEntry = {
   saveName: string;
+  folderName?: string;
   savePath: string;
   levelName?: string;
+  lastModified?: string;
   lastPlayed?: string;
   sizeBytes: number;
+};
+
+export type TrashedModEntry = {
+  trashFileName: string;
+  originalFileName: string;
+  trashedAt?: string;
+  sizeBytes?: number;
+};
+
+export type ModUpdateCheckResponse = {
+  identified: Array<{ fileName: string; projectTitle: string; installedVersion: string }>;
+  updates: Array<{ fileName: string; projectTitle: string; installedVersion: string; latestVersion: string; latestVersionId: string }>;
+  unknownFileNames: string[];
 };
 
 export type UnwrappedMultiplayerApi = {
@@ -176,8 +197,8 @@ export interface CraftDeckApi {
     toggleMod(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
     trashMod(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<unknown>;
     restoreMod?(payload: { minecraftRoot: string; versionId: string; trashFileName: string; fileName: string }): Promise<unknown>;
-    listTrashedMods?(payload: { minecraftRoot: string; versionId: string }): Promise<Array<{ trashFileName: string; originalFileName: string; sizeBytes: number }>>;
-    checkModUpdates?(payload: { minecraftRoot: string; versionId: string }): Promise<Array<{ fileName: string; name?: string; currentVersion?: string; latestVersion?: string; updateAvailable?: boolean }>>;
+    listTrashedMods?(payload: { minecraftRoot: string; versionId: string }): Promise<TrashedModEntry[]>;
+    checkModUpdates?(payload: { minecraftRoot: string; versionId: string }): Promise<ModUpdateCheckResponse>;
     listResourcePacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
     toggleResourcePack(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
     listShaderPacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
@@ -187,6 +208,7 @@ export interface CraftDeckApi {
     shortcutSupport(): Promise<{ supported: boolean }>;
     createShortcut(payload: { instanceId: string; displayName?: string }): Promise<{ ok: boolean; shortcutPath?: string; reason?: string }>;
     startupSelection?(): Promise<{ instanceId: string | null }>;
+    onShortcutSelection?(cb: (payload: { instanceId: string }) => void): () => void;
   };
   profiles: {
     list(): Promise<{ profiles: LaunchProfile[]; defaultProfileId?: string }>;

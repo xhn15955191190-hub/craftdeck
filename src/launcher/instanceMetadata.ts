@@ -28,7 +28,14 @@ export const instanceMetadataStoreSchema = z.object({
 });
 
 export type InstanceMetadata = z.infer<typeof instanceMetadataSchema>;
-export type InstanceMetadataPatch = Partial<Omit<InstanceMetadata, 'versionId' | 'createdAt' | 'updatedAt'>>;
+export type InstanceMetadataPatch = Partial<
+  Omit<InstanceMetadata, 'versionId' | 'createdAt' | 'updatedAt' | 'customMinMemoryMb' | 'customMaxMemoryMb' | 'customWindowWidth' | 'customWindowHeight'>
+> & {
+  customMinMemoryMb?: number | null;
+  customMaxMemoryMb?: number | null;
+  customWindowWidth?: number | null;
+  customWindowHeight?: number | null;
+};
 export type InstanceMetadataStore = z.infer<typeof instanceMetadataStoreSchema>;
 
 export async function readInstanceMetadataStore(
@@ -88,10 +95,14 @@ export async function updateInstanceMetadata(options: {
     createdAt: existing?.createdAt || now,
     updatedAt: now
   };
+  const sanitizedPatch: Record<string, unknown> = { ...options.patch };
+  for (const key of ['customMinMemoryMb', 'customMaxMemoryMb', 'customWindowWidth', 'customWindowHeight'] as const) {
+    if (sanitizedPatch[key] === null) sanitizedPatch[key] = undefined;
+  }
   const next = instanceMetadataSchema.parse({
     ...base,
     ...existing,
-    ...options.patch,
+    ...sanitizedPatch,
     versionId,
     updatedAt: now
   });

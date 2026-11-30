@@ -108,7 +108,7 @@ export async function runPreLaunchHealthCheck(options: {
     extraJvmArgs: options.settings.extraJvmArgs,
     systemMemoryMb: options.systemMemoryMb
   });
-  const jvmHasError = jvm.hasManagedClasspathArgs || options.settings.minMemoryMb > options.settings.maxMemoryMb;
+  const jvmHasError = jvm.hasManagedClasspathArgs || jvm.issues.length > 0 || options.settings.minMemoryMb > options.settings.maxMemoryMb;
   items.push(item({
     id: 'jvm_args',
     label: 'JVM 参数',

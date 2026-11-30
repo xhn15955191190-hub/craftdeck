@@ -59,12 +59,15 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
   };
 
   const resolveEffectiveJavaPath = async (
+    minecraftRoot: string,
     minecraftVersion: string,
     configuredJavaPath: string,
+    managedJavaPath?: string,
     requiredJavaMajor?: number
   ): Promise<string> => {
     if (configuredJavaPath.trim()) return configuredJavaPath;
-    const discovered = await discoverJavaRuntimes().catch(() => []);
+    if (managedJavaPath?.trim()) return managedJavaPath;
+    const discovered = await discoverJavaRuntimes({ minecraftRoot }).catch(() => []);
     return pickBestJavaRuntime(minecraftVersion, discovered, requiredJavaMajor)?.path ?? '';
   };
 
@@ -94,8 +97,8 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
 
   ipcMain.handle('launcher:runtime:java:scan', async (event) => {
     requireTrustedMainWindowFrame(event);
-    const settings = await readLauncherSettings(launcherSettingsPath);
-    return discoverJavaRuntimes({ configuredJavaPath: settings.javaPath });
+    const settings = await readHydratedSettings();
+    return discoverJavaRuntimes({ configuredJavaPath: settings.javaPath, minecraftRoot: settings.minecraftRoot });
   });
 
   ipcMain.handle('launcher:runtime:java:version', async (event, payload: unknown) => {
@@ -109,7 +112,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     const settings = await readHydratedSettings();
     const request = validateLauncherRuntimeCheckRequest({
       minecraftRoot: payload?.minecraftRoot || settings.minecraftRoot,
-      javaPath: payload?.javaPath ?? settings.javaPath,
+      javaPath: '',
       versionId: payload?.versionId || settings.selectedVersionId
     });
     const metadataStore = await readInstanceMetadataStore(launcherInstancesPath);
@@ -119,13 +122,22 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       metadata
     );
     const explicitCandidateJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
-    const candidateSettings = explicitCandidateJava
-      ? { ...baseRuntimeSettings, javaPath: explicitCandidateJava }
-      : baseRuntimeSettings;
+    const managedJavaPath = await fullLauncher.readInstanceManagedJavaPath(request.minecraftRoot, request.versionId);
+    // Match startGame precedence: customJavaPath > explicit payload > managed record.javaPath > global settings.javaPath > auto-discover
+    const preferredJava = metadata?.customJavaPath?.trim()
+      || explicitCandidateJava.trim()
+      || managedJavaPath
+      || baseRuntimeSettings.javaPath;
     const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
     const selectedVersion = await inspectVersionDirectory(request.minecraftRoot, request.versionId, gameDirectory);
-    const effectiveJavaPath = await resolveEffectiveJavaPath(selectedVersion.minecraftVersion, candidateSettings.javaPath, selectedVersion.requiredJavaMajor);
-    const runtimeSettings = { ...candidateSettings, javaPath: effectiveJavaPath };
+    const effectiveJavaPath = await resolveEffectiveJavaPath(
+      request.minecraftRoot,
+      selectedVersion.minecraftVersion,
+      preferredJava,
+      managedJavaPath,
+      selectedVersion.requiredJavaMajor
+    );
+    const runtimeSettings = { ...baseRuntimeSettings, javaPath: effectiveJavaPath };
     const javaVersion = await readJavaVersionIfAvailable(runtimeSettings.javaPath);
     const modCount = await countInstanceMods(request.minecraftRoot, request.versionId, selectedVersion.hasMods);
     return {
@@ -149,7 +161,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     const settings = await readHydratedSettings();
     const request = validateLauncherRuntimeCheckRequest({
       minecraftRoot: payload?.minecraftRoot || settings.minecraftRoot,
-      javaPath: payload?.javaPath ?? settings.javaPath,
+      javaPath: '',
       versionId: payload?.versionId || settings.selectedVersionId
     });
     const metadataStore = await readInstanceMetadataStore(launcherInstancesPath);
@@ -159,13 +171,21 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       metadata
     );
     const explicitCandidateJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
-    const candidateSettings = explicitCandidateJava
-      ? { ...baseRuntimeSettings, javaPath: explicitCandidateJava }
-      : baseRuntimeSettings;
+    const managedJavaPath = await fullLauncher.readInstanceManagedJavaPath(request.minecraftRoot, request.versionId);
+    const preferredJava = metadata?.customJavaPath?.trim()
+      || explicitCandidateJava.trim()
+      || managedJavaPath
+      || baseRuntimeSettings.javaPath;
     const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
     const selectedVersion = await inspectVersionDirectory(request.minecraftRoot, request.versionId, gameDirectory);
-    const effectiveJavaPath = await resolveEffectiveJavaPath(selectedVersion.minecraftVersion, candidateSettings.javaPath, selectedVersion.requiredJavaMajor);
-    const runtimeSettings = { ...candidateSettings, javaPath: effectiveJavaPath };
+    const effectiveJavaPath = await resolveEffectiveJavaPath(
+      request.minecraftRoot,
+      selectedVersion.minecraftVersion,
+      preferredJava,
+      managedJavaPath,
+      selectedVersion.requiredJavaMajor
+    );
+    const runtimeSettings = { ...baseRuntimeSettings, javaPath: effectiveJavaPath };
     const javaVersion = await readJavaVersionIfAvailable(runtimeSettings.javaPath);
     return runPreLaunchHealthCheck({
       settings: runtimeSettings,

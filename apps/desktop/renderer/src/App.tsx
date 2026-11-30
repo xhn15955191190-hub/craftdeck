@@ -128,6 +128,7 @@ export function App() {
             settings={settings}
             instances={state.instances}
             metadata={state.metadata}
+            contentInstallStatus={state.contentInstall?.status}
             onGameInstallStarted={(snap) => state.setGameInstall(snap)}
             onContentInstallStarted={(snap) => state.setContentInstall(snap)}
             onPackInstallStarted={(snap) => state.setPackInstall(snap)}

@@ -160,6 +160,10 @@ export function registerLauncherInstancesIpc(ctx: MainIpcContext): void {
     return resource(async () => {
       const request = validateLauncherInstanceRestoreRequest(payload);
       const result = await restoreInstanceBackup(request);
+      const restoredId = (result as { versionId?: string }).versionId ?? request.restoreVersionId;
+      if (restoredId) {
+        await fullLauncher.clearGameDirectory(request.minecraftRoot, restoredId).catch(() => undefined);
+      }
       await broadcastStatus();
       return result;
     });

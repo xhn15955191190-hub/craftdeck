@@ -47,6 +47,7 @@ export type JavaSpawn = (command: string, args: string[], options: SpawnOptions)
 
 export type DiscoverJavaOptions = {
   configuredJavaPath?: string;
+  minecraftRoot?: string;
   env?: NodeJS.ProcessEnv;
   commonRoots?: string[];
   readVersion?: (javaPath: string) => Promise<JavaVersionInfo>;
@@ -58,6 +59,10 @@ export async function discoverJavaRuntimes(options: DiscoverJavaOptions = {}): P
   const platform = options.platform ?? process.platform;
   const candidates: Array<{ source: JavaRuntimeSource; javaPath: string }> = [];
   if (options.configuredJavaPath) candidates.push({ source: 'configured', javaPath: options.configuredJavaPath });
+
+  if (options.minecraftRoot?.trim()) {
+    candidates.push(...await scanCommonJavaRoot(path.join(options.minecraftRoot, 'runtime'), platform, 4));
+  }
 
   if (env.JAVA_HOME) {
     for (const executable of javaExecutableNames(platform)) {
@@ -247,7 +252,8 @@ function defaultCommonJavaRoots(env: NodeJS.ProcessEnv, platform: NodeJS.Platfor
 
 async function scanCommonJavaRoot(
   root: string,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  maxDepth = 3
 ): Promise<Array<{ source: JavaRuntimeSource; javaPath: string }>> {
   const result: Array<{ source: JavaRuntimeSource; javaPath: string }> = [];
   if (!isDirectory(root)) return result;
@@ -255,7 +261,7 @@ async function scanCommonJavaRoot(
   return result;
 
   async function scan(currentDir: string, depth: number): Promise<void> {
-    if (depth > 3) return;
+    if (depth > maxDepth) return;
     for (const executable of javaExecutableNames(platform)) {
       const candidate = path.join(currentDir, 'bin', executable);
       if (isFile(candidate)) result.push({ source: 'common', javaPath: candidate });

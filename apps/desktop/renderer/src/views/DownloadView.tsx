@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
 import type { GameInstallationSnapshot, GameVersionCatalog } from '../../../../../src/desktop/gameInstallationSchemas.js';
 import type {
@@ -12,7 +12,7 @@ import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/l
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatCount, formatIsoDate, loaderLabel, shortPath } from '../format.js';
+import { formatCount, formatIsoDate, loaderLabel, sanitizeInstanceId, shortPath } from '../format.js';
 import { ContentDetailView } from './ContentDetailView.js';
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
@@ -47,6 +47,10 @@ let cachedCatalog: GameVersionCatalog | null = null;
 const cachedLoaders = new Map<string, string[]>();
 const cachedSearches = new Map<string, CachedSearchPage>();
 
+export function clearDownloadViewCaches(): void {
+  cachedSearches.clear();
+}
+
 function instanceLabel(item: LauncherVersionInfo, metadata?: Record<string, InstanceMetadata>): string {
   return metadata?.[item.versionId]?.displayName?.trim() || item.versionName || item.versionId;
 }
@@ -56,6 +60,7 @@ export function DownloadView({
   settings,
   instances,
   metadata,
+  contentInstallStatus,
   onGameInstallStarted,
   onContentInstallStarted,
   onPackInstallStarted,
@@ -65,6 +70,7 @@ export function DownloadView({
   settings: LauncherSettings;
   instances: LauncherVersionInfo[];
   metadata?: Record<string, InstanceMetadata>;
+  contentInstallStatus?: ContentTaskSnapshot['status'];
   onGameInstallStarted: (snap: GameInstallationSnapshot) => void;
   onContentInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
@@ -96,17 +102,22 @@ export function DownloadView({
   const [installedKeys, setInstalledKeys] = useState<Set<string>>(new Set());
   const [selectedProject, setSelectedProject] = useState<ContentProject | null>(null);
   const [brokenIcons, setBrokenIcons] = useState<Set<string>>(new Set());
+  const searchSeqRef = useRef(0);
 
   useEffect(() => {
     if (!targetId || !instances.some((i) => i.versionId === targetId)) {
-      setTargetId(settings.selectedVersionId || instances[0]?.versionId || '');
+      const nextId = settings.selectedVersionId || instances[0]?.versionId || '';
+      if (nextId !== targetId) {
+        setTargetId(nextId);
+        if (tab === 'content') setSearched(false);
+      }
     }
-  }, [instances, settings.selectedVersionId, targetId]);
+  }, [instances, settings.selectedVersionId, targetId, tab]);
 
   const target = instances.find((i) => i.versionId === targetId) ?? instances[0];
   const isVanillaModSearch = kind === 'mod' && target?.loaderType === 'vanilla';
 
-  // Refresh installed content badges for the active target instance
+  // Refresh installed content badges for the active target instance (and whenever a content install finishes/fails/cancels)
   useEffect(() => {
     if (tab !== 'content' || !target || !settings.minecraftRoot) {
       setInstalledKeys(new Set());
@@ -124,7 +135,7 @@ export function DownloadView({
       }
     })();
     return () => { live = false; };
-  }, [tab, target, settings.minecraftRoot, api]);
+  }, [tab, target, settings.minecraftRoot, api, contentInstallStatus]);
 
   const loadCatalog = useCallback((force = false) => {
     if (!force && cachedCatalog) {
@@ -245,10 +256,14 @@ export function DownloadView({
     const cleanQuery = query.trim();
     const { key, mcFilter, loaderFilter } = buildSearchParams(activeKind, activeProvider, activeTarget, cleanQuery);
 
+    const seq = ++searchSeqRef.current;
+
     if (!opts?.append && !opts?.force && cachedSearches.has(key)) {
       setPageState(cachedSearches.get(key)!);
       setSearchError(null);
       setSearched(true);
+      setSearching(false);
+      setLoadingMore(false);
       return;
     }
 
@@ -272,6 +287,7 @@ export function DownloadView({
             }
           : {})
       });
+      if (seq !== searchSeqRef.current) return;
       setPageState((prev) => {
         const mergedProjects = opts?.append
           ? [
@@ -290,11 +306,18 @@ export function DownloadView({
             ? [...new Set([...(prev.emittedKeys ?? []), ...(res.emittedKeys ?? [])])]
             : res.emittedKeys
         };
-        cachedSearches.set(key, next);
+        if (!res.sourceErrors?.length) {
+          if (cachedSearches.size >= 40) {
+            const oldest = cachedSearches.keys().next().value;
+            if (oldest) cachedSearches.delete(oldest);
+          }
+          cachedSearches.set(key, next);
+        }
         return next;
       });
       setSearched(true);
     } catch (error) {
+      if (seq !== searchSeqRef.current) return;
       const msg = formatErrorMessage(error, '搜索失败，请检查网络');
       if (!opts?.append) {
         setSearchError(msg);
@@ -303,8 +326,10 @@ export function DownloadView({
       }
       onNotify(msg);
     } finally {
-      setSearching(false);
-      setLoadingMore(false);
+      if (seq === searchSeqRef.current) {
+        setSearching(false);
+        setLoadingMore(false);
+      }
     }
   }, [api, kind, provider, query, target, pageState, buildSearchParams, onNotify]);
 
@@ -329,7 +354,7 @@ export function DownloadView({
           onNotify(`${project.chineseTitle || project.title} 暂无可下载的整合包版本`);
           return;
         }
-        const safeId = project.slug.replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 48) || project.id;
+        const safeId = sanitizeInstanceId(project.slug, `pack-${project.id}`);
         const task = await api.content.installPack({
           minecraftRoot: settings.minecraftRoot,
           instanceId: safeId,
@@ -377,7 +402,6 @@ export function DownloadView({
         loader: loaderKey,
         kind: project.kind as Exclude<ContentKind, 'modpack'>
       });
-      setInstalledKeys((prev) => new Set(prev).add(`${project.provider}:${project.id}`));
       onContentInstallStarted?.(task);
       onNotify(`正在把 ${project.chineseTitle || project.title} 装进 ${instanceLabel(target, metadata)}`);
     } catch (error) {

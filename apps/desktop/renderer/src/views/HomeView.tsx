@@ -165,19 +165,21 @@ export function HomeView({
   const jvmWorst = worst(jvmItems);
 
   const hasConfiguredJava = Boolean(settings.javaPath || meta?.customJavaPath);
-  const javaReadyFromHealth = javaExistsItem ? javaExistsItem.ok : hasConfiguredJava;
+  const javaReadyFromHealth = javaExistsItem ? javaExistsItem.ok : false;
   const javaValue =
-    javaExistsItem?.severity === 'error'
-      ? '不可用'
-      : javaVersionItem?.severity === 'error'
-        ? '版本过低'
-        : javaVersionItem?.severity === 'warning'
-          ? '版本不建议'
-          : javaReadyFromHealth
-            ? (hasConfiguredJava ? '已就绪' : '自动匹配')
-            : '未设置';
-  const javaTone: Tone = javaWorst ? toneOf(javaWorst) : javaReadyFromHealth ? 'accent' : 'warning';
-  const javaNeedsAction = javaWorst?.severity === 'error' || javaWorst?.severity === 'warning' || !javaReadyFromHealth;
+    !healthCheck
+      ? '检查中'
+      : javaExistsItem?.severity === 'error'
+        ? '不可用'
+        : javaVersionItem?.severity === 'error'
+          ? '版本过低'
+          : javaVersionItem?.severity === 'warning'
+            ? '版本不建议'
+            : javaReadyFromHealth
+              ? (hasConfiguredJava ? '已就绪' : '自动匹配')
+              : '未设置';
+  const javaTone: Tone = !healthCheck ? 'neutral' : javaWorst ? toneOf(javaWorst) : javaReadyFromHealth ? 'accent' : 'warning';
+  const javaNeedsAction = Boolean(healthCheck) && (javaWorst?.severity === 'error' || javaWorst?.severity === 'warning' || !javaReadyFromHealth);
 
   const cells: ReadinessCell[] = [
     {

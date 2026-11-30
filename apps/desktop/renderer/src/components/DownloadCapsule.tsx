@@ -76,6 +76,7 @@ export function DownloadCapsule({
 
   const sampleRef = useRef<{ key: string; bytes: number; at: number } | null>(null);
   const [speedBps, setSpeedBps] = useState(0);
+  const [manualModalOpen, setManualModalOpen] = useState(false);
 
   useEffect(() => {
     if (!taskKey) {
@@ -107,30 +108,75 @@ export function DownloadCapsule({
 
     let failLabel = '下载失败';
     let onRetry: (() => void) | undefined;
+    const manualList =
+      (failedPack?.manualDownloads?.length ? failedPack.manualDownloads : undefined)
+      ?? (failedContent?.manualDownloads?.length ? failedContent.manualDownloads : undefined)
+      ?? [];
+
     if (failedGame) {
       failLabel = `${failedGame.request.instanceId} 安装失败`;
       onRetry = onRetryGame ? () => onRetryGame(failedGame.runId) : undefined;
     } else if (failedPack) {
-      failLabel = '整合包导入失败';
-      onRetry = failedPack.runId && onRetryPack ? () => onRetryPack(failedPack.runId!) : undefined;
+      failLabel = manualList.length ? `需手动下载 ${manualList.length} 个文件` : '整合包导入失败';
+      onRetry = !manualList.length && failedPack.runId && onRetryPack ? () => onRetryPack(failedPack.runId!) : undefined;
     } else if (failedContent) {
-      failLabel = '资源下载失败';
-      onRetry = failedContent.runId && onRetryContent ? () => onRetryContent(failedContent.runId!) : undefined;
+      failLabel = manualList.length ? `需手动下载 ${manualList.length} 个文件` : '资源下载失败';
+      onRetry = !manualList.length && failedContent.runId && onRetryContent ? () => onRetryContent(failedContent.runId!) : undefined;
     } else if (failedRepair) {
       failLabel = '文件补全失败';
       onRetry = failedRepair.run?.runId && onRetryRepair ? () => onRetryRepair(failedRepair.run!.runId) : undefined;
     }
 
     return (
-      <div className="cd-task" style={{ gridTemplateColumns: 'auto auto auto' }} role="status" data-testid="download-capsule">
-        <span className="truncate" style={{ maxWidth: 220, color: 'var(--negative)' }}>{failLabel}</span>
-        {onRetry ? (
-          <button type="button" className="cd-btn cd-btn--ghost cd-btn--sm" onClick={onRetry}>重试</button>
-        ) : <span />}
-        {onDismissFailed ? (
-          <button type="button" className="cd-btn cd-btn--ghost cd-btn--sm" onClick={onDismissFailed}>关闭</button>
-        ) : <span />}
-      </div>
+      <>
+        <div className="cd-task" style={{ gridTemplateColumns: 'auto auto auto' }} role="status" data-testid="download-capsule">
+          <span className="truncate" style={{ maxWidth: 220, color: 'var(--negative)' }}>{failLabel}</span>
+          {manualList.length > 0 ? (
+            <button type="button" className="cd-btn cd-btn--ghost cd-btn--sm" onClick={() => setManualModalOpen(true)}>
+              查看下载指引
+            </button>
+          ) : onRetry ? (
+            <button type="button" className="cd-btn cd-btn--ghost cd-btn--sm" onClick={onRetry}>重试</button>
+          ) : <span />}
+          {onDismissFailed ? (
+            <button type="button" className="cd-btn cd-btn--ghost cd-btn--sm" onClick={() => { setManualModalOpen(false); onDismissFailed(); }}>关闭</button>
+          ) : <span />}
+        </div>
+        {manualModalOpen && manualList.length > 0 && (
+          <div className="cd-lightbox" role="dialog" aria-modal="true" aria-label="手动下载指引" onClick={() => setManualModalOpen(false)}>
+            <div className="cd-lightbox-inner" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+              <div className="cd-lightbox-bar">
+                <span>以下资源作者禁止第三方自动下载</span>
+                <button type="button" className="cd-btn cd-btn--sm" onClick={() => setManualModalOpen(false)}>关闭</button>
+              </div>
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                请点击右侧按钮在浏览器中下载对应文件，然后放入目标实例的对应子目录（如 <code className="cd-md-code">mods/</code>）。
+              </p>
+              <div className="cd-rows" style={{ maxHeight: '52vh', overflowY: 'auto' }}>
+                {manualList.map((item) => (
+                  <div key={`${item.projectId}-${item.versionId}-${item.fileName}`} className="cd-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="cd-cell-title truncate">{item.versionName || item.fileName}</div>
+                      <div className="cd-cell-sub truncate">
+                        {item.relativePath}{item.size ? ` · ${formatBytes(item.size)}` : ''}
+                      </div>
+                    </div>
+                    {item.website ? (
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--sm"
+                        onClick={() => void api.openExternalHttps(item.website)}
+                      >
+                        打开下载页
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </>
     );
   }
 

@@ -6,6 +6,7 @@ import type { LauncherSettings } from '../../../../../src/launcher/launcherSchem
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
 import { Badge, Button, Segment, ToggleSwitch } from '../components/UiPrimitives.js';
+import { clearDownloadViewCaches } from './DownloadView.js';
 
 function Section({
   title,
@@ -127,6 +128,7 @@ export function SettingsView({
     setSavingService(true);
     try {
       const updated = await api.configure({ curseForgeApiKey: value });
+      clearDownloadViewCaches();
       setCfConfigured(updated.curseForgeConfigured);
       setCfKey('');
       onNotify(value ? '已加密保存 CurseForge API Key' : '已移除 CurseForge API Key');

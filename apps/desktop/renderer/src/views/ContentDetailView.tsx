@@ -14,13 +14,20 @@ import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/l
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatBytes, formatCount, formatIsoDate, loaderLabel } from '../format.js';
+import { formatBytes, formatCount, formatIsoDate, loaderLabel, sanitizeInstanceId } from '../format.js';
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
 type DetailTab = 'overview' | 'versions';
 
 const cachedDetails = new Map<string, ContentProjectDetail>();
 const cachedTranslations = new Map<string, ContentTranslateResult>();
+function cachePut<V>(map: Map<string, V>, key: string, value: V, max = 60): void {
+  if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 const KIND_LABELS: Record<ContentKind, string> = {
   mod: '模组',
@@ -330,7 +337,7 @@ export function ContentDetailView({
       kind: project.kind
     }).then((res) => {
       if (!live) return;
-      cachedDetails.set(cacheKey, res);
+      cachePut(cachedDetails, cacheKey, res);
       setDetail(res);
     }).catch((error) => {
       if (!live) return;
@@ -353,7 +360,9 @@ export function ContentDetailView({
     }
     const needSummary = !(detail.chineseDescription ?? project.chineseDescription) && Boolean(detail.description?.trim());
     const needBody = Boolean(detail.body?.trim());
-    const rawCaptions = detail.gallery.flatMap((img) => [img.title ?? '', img.description ?? '']);
+    const rawCaptions = detail.gallery
+      .slice(0, 30)
+      .flatMap((img) => [(img.title ?? '').slice(0, 800), (img.description ?? '').slice(0, 800)]);
     const hasCaptions = rawCaptions.some((c) => c.trim().length > 0);
     if (!needSummary && !needBody && !hasCaptions) {
       setTranslating(false);
@@ -363,13 +372,13 @@ export function ContentDetailView({
     setTranslating(true);
     setTranslateFailed(false);
     void api.content.translate({
-      ...(needSummary ? { summary: detail.description } : {}),
-      ...(needBody ? { body: detail.body } : {}),
+      ...(needSummary ? { summary: detail.description.slice(0, 4000) } : {}),
+      ...(needBody ? { body: detail.body.slice(0, 32000) } : {}),
       ...(hasCaptions ? { captions: rawCaptions } : {})
     }).then((res) => {
       if (!live) return;
       if (res.translated) {
-        cachedTranslations.set(cacheKey, res);
+        cachePut(cachedTranslations, cacheKey, res);
         setTranslation(res);
       } else {
         setTranslateFailed(true);
@@ -452,9 +461,7 @@ export function ContentDetailView({
           onNotify(`${displayTitle} 暂无可下载的整合包版本`);
           return;
         }
-        const safeId = (packInstanceName.trim() || project.slug)
-          .replace(/[^A-Za-z0-9_.-]+/g, '-')
-          .slice(0, 48) || project.id;
+        const safeId = sanitizeInstanceId(packInstanceName.trim() || project.slug, `pack-${project.id}`);
         const task = await api.content.installPack({
           minecraftRoot: settings.minecraftRoot,
           instanceId: safeId,
@@ -508,7 +515,7 @@ export function ContentDetailView({
         loader: loaderKey,
         kind: project.kind as Exclude<ContentKind, 'modpack'>
       });
-      onInstalled(`${project.provider}:${project.id}`);
+      void onInstalled;
       onContentInstallStarted?.(task);
       onNotify(`正在把 ${displayTitle}（${pick.version}）装进 ${instanceLabel(target, metadata)}`);
     } catch (error) {
@@ -859,6 +866,12 @@ export function ContentDetailView({
                   const reqDeps = ver.dependencies.filter((d) => d.type === 'required').length;
                   const ch = channelMeta(ver.releaseChannel);
                   const isBusy = installingId === ver.id;
+                  const compatibleWithTarget = isModpack || !target
+                    ? true
+                    : (ver.minecraftVersions.length === 0 || ver.minecraftVersions.includes(target.minecraftVersion))
+                      && (project.kind !== 'mod'
+                        || ver.loaders.length === 0
+                        || (target.loaderType !== 'vanilla' && ver.loaders.includes(target.loaderType)));
                   return (
                     <tr key={ver.id}>
                       <td>
@@ -884,10 +897,11 @@ export function ContentDetailView({
                       <td style={{ textAlign: 'right' }}>
                         <Button
                           size="sm"
-                          disabled={installingId !== null || (!isModpack && (!target || isVanillaMod))}
+                          disabled={installingId !== null || (!isModpack && (!target || isVanillaMod || !compatibleWithTarget))}
+                          title={!isModpack && target && !compatibleWithTarget ? `不适配当前实例（${target.minecraftVersion} ${loaderLabel(target.loaderType)}）` : undefined}
                           onClick={() => void installVersion(ver)}
                         >
-                          {isBusy ? '提交中…' : '安装'}
+                          {isBusy ? '提交中…' : (!isModpack && target && !compatibleWithTarget ? '不适配' : '安装')}
                         </Button>
                       </td>
                     </tr>

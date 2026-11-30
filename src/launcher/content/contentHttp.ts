@@ -203,12 +203,13 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
         lastError = error;
         await fs.rm(temporary, { force: true }).catch(() => undefined);
         if (isMirror && error instanceof ContentError && error.code === 'content_rate_limited') {
-          // 429: note cooldown; wait only when Retry-After is short, else bypass straight to official CDN.
+          // 429 on mirror: record cooldown so subsequent files bypass the mirror,
+          // and fall through to official CDN immediately without blocking 30-60s.
           const limiter = getMcimFileRateLimiter();
           const retryAfter = (error as ContentError & { retryAfter?: string | null }).retryAfter;
           limiter.note429(retryAfter ?? undefined, 'auto');
+          if (index + 1 < candidates.length) continue;
           await waitMcimFileCooldown(signal);
-          // Prefer official after a rate-limit episode rather than spinning on the mirror.
           continue;
         }
         if (isMirror && isRecoverableContentDownloadError(error) && index + 1 < candidates.length) {

@@ -284,10 +284,18 @@ function buildGameArgs(version: ParsedMinecraftVersion, variables: Record<string
   if (version.arguments.game.length) {
     return replaceVariables(version.arguments.game, variables);
   }
+  const appendResolution = (args: string[]): string[] => {
+    const hasWidth = args.includes('--width');
+    const hasHeight = args.includes('--height');
+    const extra: string[] = [];
+    if (!hasWidth && variables.resolution_width) extra.push('--width', variables.resolution_width);
+    if (!hasHeight && variables.resolution_height) extra.push('--height', variables.resolution_height);
+    return extra.length ? [...args, ...extra] : args;
+  };
   if (version.minecraftArguments) {
-    return replaceVariables(splitCommandLine(version.minecraftArguments), variables);
+    return appendResolution(replaceVariables(splitCommandLine(version.minecraftArguments), variables));
   }
-  return [
+  return appendResolution([
     '--username', variables.auth_player_name,
     '--version', variables.version_name,
     '--gameDir', variables.game_directory,
@@ -296,7 +304,7 @@ function buildGameArgs(version: ParsedMinecraftVersion, variables: Record<string
     '--uuid', variables.auth_uuid,
     '--accessToken', variables.auth_access_token,
     '--userType', variables.user_type
-  ];
+  ]);
 }
 
 function replaceVariables(args: string[], variables: Record<string, string>): string[] {

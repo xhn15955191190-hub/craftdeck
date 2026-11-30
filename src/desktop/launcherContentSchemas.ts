@@ -30,9 +30,9 @@ export const contentProjectDetailSchema = z.object({
   kind: contentKindSchema.optional()
 }).strict();
 export const contentTranslateSchema = z.object({
-  summary: z.string().max(2000).optional(),
-  body: z.string().max(24000).optional(),
-  captions: z.array(z.string().max(400)).max(30).optional()
+  summary: z.string().max(4000).optional(),
+  body: z.string().max(32000).optional(),
+  captions: z.array(z.string().max(800)).max(60).optional()
 }).strict();
 export type ContentProvider = z.infer<typeof contentProviderSchema>;
 export type ContentSearchProvider = z.infer<typeof contentSearchProviderSchema>;

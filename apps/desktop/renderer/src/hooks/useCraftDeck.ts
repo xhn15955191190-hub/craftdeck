@@ -169,10 +169,22 @@ export function useCraftDeck() {
       setMultiplayer(snap);
       setServerAddress(snap.phase === 'joined' && snap.remoteAddress ? snap.remoteAddress : null);
     });
+    const offShortcut = api.instances.onShortcutSelection?.(({ instanceId }) => {
+      setSettings((prev) => (prev ? { ...prev, selectedVersionId: instanceId } : prev));
+      setSelectedDetailId(null);
+      setTab('home');
+      void api.settings.read().then(async (cur) => {
+        if (cur.selectedVersionId !== instanceId) {
+          await api.settings.save({ ...cur, selectedVersionId: instanceId });
+        }
+        await refresh();
+      }).catch(() => undefined);
+    });
     return () => {
       offLaunch();
       offRepair();
       offMp?.();
+      offShortcut?.();
     };
   }, [api, refresh, showToast]);
 
@@ -238,7 +250,13 @@ export function useCraftDeck() {
             showToast(c.message || '资源安装完成');
           } else if (c.status === 'failed') {
             handledTerminalRunsRef.current.add(key);
-            showToast(c.message || '资源下载失败，可在顶部重试');
+            await refresh();
+            showToast(c.manualDownloads?.length
+              ? `有 ${c.manualDownloads.length} 个资源需前往原站手动下载，请点击顶部提示查看`
+              : (c.message || '资源下载失败，可在顶部重试'));
+          } else if (c.status === 'canceled') {
+            handledTerminalRunsRef.current.add(key);
+            await refresh();
           }
         }
       }
@@ -252,7 +270,9 @@ export function useCraftDeck() {
             showToast(p.message || '整合包导入完成');
           } else if (p.status === 'failed') {
             handledTerminalRunsRef.current.add(key);
-            showToast(p.message || '整合包导入失败，可在顶部重试');
+            showToast(p.manualDownloads?.length
+              ? `整合包中有 ${p.manualDownloads.length} 个文件需手动下载，请点击顶部提示查看`
+              : (p.message || '整合包导入失败，可在顶部重试'));
           }
         }
       }
@@ -273,6 +293,8 @@ export function useCraftDeck() {
 
   const retryGameInstall = useCallback(async (runId: string) => {
     try {
+      handledTerminalRunsRef.current.delete(`game:${runId}:failed`);
+      handledTerminalRunsRef.current.delete(`game:${runId}:canceled`);
       const snap = await api.games.resume({ runId });
       setGameInstall(snap);
       showToast(`正在重试安装 ${snap.request.instanceId}`);

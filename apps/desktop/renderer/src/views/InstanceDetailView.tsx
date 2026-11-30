@@ -4,7 +4,7 @@ import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetad
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
-import type { CraftDeckApi, ModListEntry, PackEntry, SaveEntry } from '../api/launcherApi.js';
+import type { CraftDeckApi, ModListEntry, PackEntry, SaveEntry, TrashedModEntry } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatBytes, formatIsoDate, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
@@ -40,13 +40,13 @@ export function InstanceDetailView({
   const [tab, setTab] = useState<DetailTab>(initialTab);
   const [displayName, setDisplayName] = useState(metadata?.displayName ?? '');
   const [customJavaPath, setCustomJavaPath] = useState(metadata?.customJavaPath ?? '');
-  const [customMaxMem, setCustomMaxMem] = useState(String(metadata?.customMaxMemoryMb ?? settings.maxMemoryMb));
-  const [customWidth, setCustomWidth] = useState(String(metadata?.customWindowWidth ?? settings.gameWindowWidth));
-  const [customHeight, setCustomHeight] = useState(String(metadata?.customWindowHeight ?? settings.gameWindowHeight));
+  const [customMaxMem, setCustomMaxMem] = useState(metadata?.customMaxMemoryMb ? String(metadata.customMaxMemoryMb) : '');
+  const [customWidth, setCustomWidth] = useState(metadata?.customWindowWidth ? String(metadata.customWindowWidth) : '');
+  const [customHeight, setCustomHeight] = useState(metadata?.customWindowHeight ? String(metadata.customWindowHeight) : '');
   const [customJvmArgs, setCustomJvmArgs] = useState(metadata?.customJvmArgs ?? '');
 
   const [mods, setMods] = useState<ModListEntry[]>([]);
-  const [trashedMods, setTrashedMods] = useState<Array<{ trashFileName: string; originalFileName: string; sizeBytes: number }>>([]);
+  const [trashedMods, setTrashedMods] = useState<TrashedModEntry[]>([]);
   const [modUpdates, setModUpdates] = useState<Record<string, string>>({});
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [resourcePacks, setResourcePacks] = useState<PackEntry[]>([]);
@@ -71,15 +71,16 @@ export function InstanceDetailView({
   useEffect(() => {
     setDisplayName(metadata?.displayName ?? '');
     setCustomJavaPath(metadata?.customJavaPath ?? '');
-    setCustomMaxMem(String(metadata?.customMaxMemoryMb ?? settings.maxMemoryMb));
-    setCustomWidth(String(metadata?.customWindowWidth ?? settings.gameWindowWidth));
-    setCustomHeight(String(metadata?.customWindowHeight ?? settings.gameWindowHeight));
+    setCustomMaxMem(metadata?.customMaxMemoryMb ? String(metadata.customMaxMemoryMb) : '');
+    setCustomWidth(metadata?.customWindowWidth ? String(metadata.customWindowWidth) : '');
+    setCustomHeight(metadata?.customWindowHeight ? String(metadata.customWindowHeight) : '');
     setCustomJvmArgs(metadata?.customJvmArgs ?? '');
     setConfirmTrash(false);
     setCopyOpen(false);
     setCopyName('');
     setRepairIssues([]);
     setModUpdates({});
+    setAnalysis(null);
   }, [
     instance.versionId,
     metadata?.displayName,
@@ -87,32 +88,40 @@ export function InstanceDetailView({
     metadata?.customMaxMemoryMb,
     metadata?.customWindowWidth,
     metadata?.customWindowHeight,
-    metadata?.customJvmArgs,
-    settings.maxMemoryMb,
-    settings.gameWindowWidth,
-    settings.gameWindowHeight
+    metadata?.customJvmArgs
   ]);
 
   const reloadMods = async () => {
     const [m, t] = await Promise.all([
       api.instances.listMods(req).then((r) => r.mods).catch(() => [] as ModListEntry[]),
-      api.instances.listTrashedMods?.(req).catch(() => []) ?? Promise.resolve([])
+      api.instances.listTrashedMods?.(req).catch(() => [] as TrashedModEntry[]) ?? Promise.resolve([] as TrashedModEntry[])
     ]);
     setMods(m);
     setTrashedMods(t);
   };
 
   useEffect(() => {
+    let live = true;
     if (tab === 'content') {
-      void reloadMods();
-      void api.instances.listResourcePacks(req).then(setResourcePacks).catch(() => setResourcePacks([]));
-      void api.instances.listShaderPacks(req).then(setShaderPacks).catch(() => setShaderPacks([]));
+      void Promise.all([
+        api.instances.listMods(req).then((r) => r.mods).catch(() => [] as ModListEntry[]),
+        api.instances.listTrashedMods?.(req).catch(() => [] as TrashedModEntry[]) ?? Promise.resolve([] as TrashedModEntry[]),
+        api.instances.listResourcePacks(req).catch(() => [] as PackEntry[]),
+        api.instances.listShaderPacks(req).catch(() => [] as PackEntry[])
+      ]).then(([m, t, rp, sp]) => {
+        if (!live) return;
+        setMods(m);
+        setTrashedMods(t);
+        setResourcePacks(rp);
+        setShaderPacks(sp);
+      });
     } else if (tab === 'saves') {
-      void api.instances.listSaves(req).then(setSaves).catch(() => setSaves([]));
+      void api.instances.listSaves(req).then((list) => { if (live) setSaves(list); }).catch(() => { if (live) setSaves([]); });
     } else if (tab === 'diagnostics') {
-      void api.launcher.tailLatestLog(req).then(setLogs).catch(() => setLogs([]));
-      void api.launcher.listCrashReports(req).then(setCrashReports).catch(() => setCrashReports([]));
+      void api.launcher.tailLatestLog(req).then((lines) => { if (live) setLogs(lines); }).catch(() => { if (live) setLogs([]); });
+      void api.launcher.listCrashReports(req).then((list) => { if (live) setCrashReports(list); }).catch(() => { if (live) setCrashReports([]); });
     }
+    return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, instance.versionId]);
 
@@ -137,15 +146,19 @@ export function InstanceDetailView({
   }
 
   const saveOverview = () => run(async () => {
-    const parsedMem = Number(customMaxMem);
-    const parsedW = Number(customWidth);
-    const parsedH = Number(customHeight);
-    if (!Number.isInteger(parsedMem) || parsedMem < 512 || parsedMem > 65536) {
-      onNotify('最大内存需在 512 到 65536 MB 之间');
+    const memText = customMaxMem.trim();
+    const widthText = customWidth.trim();
+    const heightText = customHeight.trim();
+    const parsedMem = memText ? Number(memText) : null;
+    const parsedW = widthText ? Number(widthText) : null;
+    const parsedH = heightText ? Number(heightText) : null;
+    if (parsedMem !== null && (!Number.isInteger(parsedMem) || parsedMem < 512 || parsedMem > 65536)) {
+      onNotify('最大内存需在 512 到 65536 MB 之间，留空则沿用全局');
       return;
     }
-    if (!Number.isInteger(parsedW) || parsedW < 320 || parsedW > 7680 || !Number.isInteger(parsedH) || parsedH < 240 || parsedH > 4320) {
-      onNotify('窗口分辨率超出合理范围');
+    if ((parsedW !== null && (!Number.isInteger(parsedW) || parsedW < 320 || parsedW > 7680))
+      || (parsedH !== null && (!Number.isInteger(parsedH) || parsedH < 240 || parsedH > 4320))) {
+      onNotify('窗口分辨率超出合理范围，留空则沿用全局');
       return;
     }
     await api.instances.updateMetadata({
@@ -167,16 +180,24 @@ export function InstanceDetailView({
     if (!api.instances.checkModUpdates) return;
     setCheckingUpdates(true);
     try {
-      const updates = await api.instances.checkModUpdates(req);
+      const res = await api.instances.checkModUpdates(req);
+      const findings = Array.isArray(res) ? res : (res?.updates ?? []);
       const map: Record<string, string> = {};
-      for (const u of updates) {
-        if (u.updateAvailable && u.latestVersion) {
+      for (const u of findings) {
+        if (u && typeof u.fileName === 'string' && typeof u.latestVersion === 'string' && u.latestVersion) {
           map[u.fileName] = u.latestVersion;
         }
       }
       setModUpdates(map);
       const count = Object.keys(map).length;
-      onNotify(count > 0 ? `发现 ${count} 个模组有新版本` : '已安装模组均为最新版本');
+      const identifiedCount = Array.isArray(res) ? findings.length : (res?.identified?.length ?? 0);
+      onNotify(
+        count > 0
+          ? `发现 ${count} 个模组有新版本`
+          : identifiedCount > 0
+            ? `已核验 ${identifiedCount} 个模组，均为最新版本`
+            : '未在 Modrinth 匹配到可检查更新的模组'
+      );
     } catch (error) {
       onNotify(formatErrorMessage(error, '检查模组更新失败'));
     } finally {
@@ -202,28 +223,33 @@ export function InstanceDetailView({
     trash?: () => Promise<void>;
   }> =
     contentKind === 'mods'
-      ? mods.map((m) => ({
-          key: m.fileName,
-          name: m.name || m.fileName,
-          sub: m.fileName,
-          version: m.version,
-          updateTo: modUpdates[m.fileName],
-          size: m.sizeBytes,
-          enabled: m.enabled,
-          toggle: async () => {
-            await api.instances.toggleMod({ ...req, fileName: m.fileName, enabled: !m.enabled });
-            await reloadMods();
-          },
-          trash: async () => {
-            await api.instances.trashMod({ ...req, fileName: m.fileName });
-            await reloadMods();
-            onNotify(`已将 ${m.name || m.fileName} 移入模组回收站`);
-          }
-        }))
+      ? mods.map((m) => {
+          const primaryMeta = m.metadata?.mods?.[0];
+          const display = primaryMeta?.displayName?.trim() || m.name || m.guessedName || m.fileName;
+          const ver = primaryMeta?.version?.trim() || m.version || m.guessedVersion || undefined;
+          return {
+            key: m.fileName,
+            name: display,
+            sub: m.fileName,
+            version: ver,
+            updateTo: modUpdates[m.fileName],
+            size: m.sizeBytes,
+            enabled: m.enabled,
+            toggle: async () => {
+              await api.instances.toggleMod({ ...req, fileName: m.fileName, enabled: !m.enabled });
+              await reloadMods();
+            },
+            trash: async () => {
+              await api.instances.trashMod({ ...req, fileName: m.fileName });
+              await reloadMods();
+              onNotify(`已将 ${display} 移入模组回收站`);
+            }
+          };
+        })
       : (contentKind === 'rp' ? resourcePacks : shaderPacks).map((p) => ({
           key: p.fileName,
           name: p.fileName.replace(/\.zip$/i, ''),
-          sub: p.isDirectory ? '文件夹' : p.fileName,
+          sub: (p.type === 'folder' || p.isDirectory) ? '文件夹' : p.fileName,
           size: p.sizeBytes,
           enabled: p.enabled,
           toggle: async () => {
@@ -353,6 +379,7 @@ export function InstanceDetailView({
                     min={512}
                     max={65536}
                     step={256}
+                    placeholder={`${settings.maxMemoryMb}（沿用全局）`}
                     value={customMaxMem}
                     onChange={(e) => setCustomMaxMem(e.target.value)}
                   />
@@ -364,6 +391,7 @@ export function InstanceDetailView({
                       className="cd-input num"
                       aria-label="窗口宽度"
                       inputMode="numeric"
+                      placeholder={String(settings.gameWindowWidth)}
                       value={customWidth}
                       onChange={(e) => setCustomWidth(e.target.value)}
                     />
@@ -372,6 +400,7 @@ export function InstanceDetailView({
                       className="cd-input num"
                       aria-label="窗口高度"
                       inputMode="numeric"
+                      placeholder={String(settings.gameWindowHeight)}
                       value={customHeight}
                       onChange={(e) => setCustomHeight(e.target.value)}
                     />
@@ -462,6 +491,26 @@ export function InstanceDetailView({
                     await api.instances.exportMrpack({ ...req, outputPath });
                     onNotify(`已导出 ${shortPath(outputPath, 1)}`);
                   })}>导出</Button>
+                </div>
+                <div className="cd-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cd-cell-title">实例游戏目录</div>
+                    <div className="cd-cell-sub">为外部导入的模组实例指定独立目录或共享 .minecraft 目录</div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
+                      await api.games.setGameDirectory({ ...req, gameDir: instance.versionPath });
+                      await onRefresh();
+                      onNotify('已设为独立版本目录');
+                    })}>独立目录</Button>
+                    <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+                      const picked = await api.dialogs.selectDirectory();
+                      if (!picked) return;
+                      await api.games.setGameDirectory({ ...req, gameDir: picked });
+                      await onRefresh();
+                      onNotify(`已绑定游戏目录 ${shortPath(picked, 2)}`);
+                    })}>选择目录</Button>
+                  </div>
                 </div>
                 <div className="cd-row">
                   <div style={{ minWidth: 0 }}>
@@ -604,7 +653,9 @@ export function InstanceDetailView({
                   <div key={tm.trashFileName} className="cd-row">
                     <div style={{ minWidth: 0 }}>
                       <div className="cd-cell-title truncate">{tm.originalFileName}</div>
-                      <div className="cd-cell-sub num">{formatBytes(tm.sizeBytes)}</div>
+                      <div className="cd-cell-sub num">
+                        {tm.trashedAt ? `移入于 ${formatIsoDate(tm.trashedAt)}` : tm.sizeBytes ? formatBytes(tm.sizeBytes) : '已移入回收站'}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -655,9 +706,9 @@ export function InstanceDetailView({
                   <tr key={s.saveName}>
                     <td>
                       <div className="cd-cell-title truncate">{s.levelName || s.saveName}</div>
-                      <div className="cd-cell-sub truncate">saves/{s.saveName}</div>
+                      <div className="cd-cell-sub truncate">saves/{s.folderName || s.saveName}</div>
                     </td>
-                    <td className="num muted">{formatLastPlayed(s.lastPlayed)}</td>
+                    <td className="num muted">{formatLastPlayed(s.lastModified || s.lastPlayed)}</td>
                     <td className="num muted">{formatBytes(s.sizeBytes)}</td>
                     <td style={{ textAlign: 'right' }}>
                       <button type="button" className="cd-text-action" disabled={busy} onClick={() => void run(async () => {

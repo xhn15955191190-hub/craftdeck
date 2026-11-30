@@ -4,6 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, safeStorage, session, Tray } from 'electron';
 import {
+  INSTANCE_SHORTCUT_SELECTION_CHANNEL,
+  secondInstanceShortcutPayload
+} from '../../../src/desktop/instanceShortcut.js';
+import {
   createDesktopWebPreferences,
   isDesktopNavigationAllowed,
   resolveDesktopRendererLoadTarget,
@@ -293,7 +297,14 @@ async function buildRuntimeDiagnostics(input: {
 }) {
   const metadata = (await readInstanceMetadataStore(desktopPaths.launcherInstancesPath)).instances[input.request.versionId];
   const mergedSettings = mergeInstanceLaunchSettings(input.settings, metadata);
-  const javaRuntimes = await discoverJavaRuntimes({ configuredJavaPath: mergedSettings.javaPath }).catch(() => []);
+  const managedJava = await fullLauncher.readInstanceManagedJavaPath(input.request.minecraftRoot, input.request.versionId);
+  const effectiveSettings = !metadata?.customJavaPath?.trim() && managedJava
+    ? { ...mergedSettings, javaPath: managedJava }
+    : mergedSettings;
+  const javaRuntimes = await discoverJavaRuntimes({
+    configuredJavaPath: effectiveSettings.javaPath,
+    minecraftRoot: input.request.minecraftRoot
+  }).catch(() => []);
   let gameDirectory: string | undefined;
   try {
     gameDirectory = (await fullLauncher.resolveInstanceGameDirectory(input.request)).gameDir;
@@ -301,9 +312,9 @@ async function buildRuntimeDiagnostics(input: {
     gameDirectory = (await fullLauncher.knownGameDirectories(input.request.minecraftRoot))[input.request.versionId];
   }
   const selectedVersion = await inspectVersionDirectory(input.request.minecraftRoot, input.request.versionId, gameDirectory).catch(() => undefined);
-  const currentJavaVersion = await readJavaVersionIfAvailable(mergedSettings.javaPath);
+  const currentJavaVersion = await readJavaVersionIfAvailable(effectiveSettings.javaPath);
   const preLaunchCheck = await runPreLaunchHealthCheck({
-    settings: mergedSettings,
+    settings: effectiveSettings,
     dataDir: desktopPaths.dataDir,
     logsDir: desktopPaths.logsDir,
     selectedVersion,
@@ -474,7 +485,11 @@ async function createMainWindow(): Promise<BrowserWindow> {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
+    const payload = secondInstanceShortcutPayload(commandLine);
+    if (payload && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(INSTANCE_SHORTCUT_SELECTION_CHANNEL, payload);
+    }
     showMainWindow();
   });
 
@@ -518,6 +533,7 @@ app.on('before-quit', (event) => {
     guardTimer = setTimeout(resolve, 12_000);
   });
   quitCleanupPromise = Promise.allSettled([
+    Promise.race([downloadManager ? downloadManager.cancel() : Promise.resolve(), guard]),
     Promise.race([fullLauncher.dispose(), guard]),
     Promise.race([disposeMultiplayerSession(), guard])
   ]).then(() => undefined).finally(() => {
