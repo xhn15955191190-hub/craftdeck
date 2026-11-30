@@ -494,7 +494,7 @@ export class GameInstallationService {
     if (!await exists(path.join(source, `${snapshot.request.instanceId}.json`))) throw installationError('incomplete_installation', '安装输出缺少实例版本描述，不能标记为完成。');
     for (const directory of ['assets', 'libraries', 'runtime']) await mergeNewFiles(path.join(stage, directory), path.join(root, directory), signal);
     for (const id of await readdir(path.join(stage, 'versions'))) {
-      if (id === snapshot.request.instanceId) continue;
+      if (id === snapshot.request.instanceId || id.startsWith('.')) continue;
       await mergeNewFiles(path.join(stage, 'versions', id), path.join(root, 'versions', id), signal, { existingDirectoryMustBeComplete: true });
     }
     signal.throwIfAborted();

@@ -6,6 +6,8 @@ import { validateMinecraftRoot } from './launcherSettings.js';
 import { buildVersionClasspath } from './launchCommandBuilder.js';
 import { parseInstalledVersion } from './versionParser.js';
 
+const INSTALLATION_RECORD_NAME = '.companion-installation.json';
+
 export async function scanInstalledMinecraftVersions(options: { minecraftRoot: string; gameDirectories?: Readonly<Record<string, string>> }): Promise<LauncherVersionInfo[]> {
   const minecraftRoot = validateMinecraftRoot(options.minecraftRoot);
   const versionsDir = path.join(minecraftRoot, 'versions');
@@ -14,13 +16,43 @@ export async function scanInstalledMinecraftVersions(options: { minecraftRoot: s
     throw error;
   });
 
-  const versions: LauncherVersionInfo[] = [];
+  const inspected: Array<{ info: LauncherVersionInfo; managed: boolean; inheritsFrom?: string }> = [];
+  const managedParents = new Set<string>();
+
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    versions.push(await inspectVersionDirectory(minecraftRoot, entry.name, options.gameDirectories?.[entry.name]));
+    // Ignore hidden/internal directories such as `.install`, `.trash`, `.tmp`
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const info = await inspectVersionDirectory(minecraftRoot, entry.name, options.gameDirectories?.[entry.name]);
+    const managed = isFile(path.join(info.versionPath, INSTALLATION_RECORD_NAME));
+    const inheritsFrom = readInheritsFrom(info.jsonPath);
+    if (managed && inheritsFrom && inheritsFrom !== entry.name) {
+      managedParents.add(inheritsFrom);
+    }
+    inspected.push({ info, managed, inheritsFrom });
   }
 
+  // Hide internal vanilla base versions that only exist as `inheritsFrom` parents
+  // for CraftDeck-installed modded instances (e.g. `26.3` behind `26.3-fabric`).
+  const versions = inspected
+    .filter(({ info, managed }) => {
+      if (!managedParents.has(info.versionId)) return true;
+      if (managed) return true;
+      if (options.gameDirectories?.[info.versionId]) return true;
+      if (info.hasSaves || info.hasMods) return true;
+      return false;
+    })
+    .map(({ info }) => info);
+
   return versions.sort((a, b) => a.versionId.localeCompare(b.versionId));
+}
+
+function readInheritsFrom(jsonPath: string): string | undefined {
+  try {
+    const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as { inheritsFrom?: unknown };
+    return typeof raw.inheritsFrom === 'string' && raw.inheritsFrom.trim() ? raw.inheritsFrom.trim() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function inspectVersionDirectory(minecraftRoot: string, versionId: string, gameDirectory?: string): Promise<LauncherVersionInfo> {

@@ -240,4 +240,33 @@ describe('CraftDeck runtime advisor, health check, launch builder & repair plann
     expect(plan.missingAssetsIndex).toHaveLength(1);
     expect(plan.summary.autoRepairCount).toBe(2);
   });
+
+  it('ignores hidden .install dirs and hides unmanaged vanilla parents of managed modded instances', async () => {
+    const { root } = await createSyntheticMinecraft({ versionId: '26.3', mcVersion: '26.3' });
+    // Hidden staging folder created by installer tools must never appear as an instance
+    await fs.mkdir(path.join(root, 'versions', '.install'), { recursive: true });
+    // Managed modded instance inheriting from 26.3
+    const fabricDir = path.join(root, 'versions', '26.3-fabric');
+    await fs.mkdir(fabricDir, { recursive: true });
+    await fs.writeFile(
+      path.join(fabricDir, '26.3-fabric.json'),
+      JSON.stringify({
+        id: '26.3-fabric',
+        inheritsFrom: '26.3',
+        type: 'release',
+        mainClass: 'net.fabricmc.loader.impl.launch.knot.KnotClient',
+        libraries: []
+      }),
+      'utf8'
+    );
+    await fs.writeFile(path.join(fabricDir, '.companion-installation.json'), JSON.stringify({ status: 'ready' }), 'utf8');
+
+    const scanned = await scanInstalledMinecraftVersions({ minecraftRoot: root });
+    expect(scanned.map((v) => v.versionId)).toEqual(['26.3-fabric']);
+
+    // If 26.3 itself is explicitly installed as a managed standalone instance, both show up
+    await fs.writeFile(path.join(root, 'versions', '26.3', '.companion-installation.json'), JSON.stringify({ status: 'ready' }), 'utf8');
+    const scannedBoth = await scanInstalledMinecraftVersions({ minecraftRoot: root });
+    expect(scannedBoth.map((v) => v.versionId)).toEqual(['26.3', '26.3-fabric']);
+  });
 });

@@ -45,6 +45,7 @@ export function InstanceDetailView({
   const [logs, setLogs] = useState<string[]>([]);
   const [crashReports, setCrashReports] = useState<Array<{ fileName: string; filePath: string; modifiedAt: string }>>([]);
   const [analysis, setAnalysis] = useState<LocalCrashAnalysis | null>(null);
+  const [repairIssues, setRepairIssues] = useState<Array<{ label: string; reason: string }>>([]);
   const [contentKind, setContentKind] = useState<ContentKind>('mods');
   const [confirmTrash, setConfirmTrash] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -55,6 +56,7 @@ export function InstanceDetailView({
     setCustomJavaPath(metadata?.customJavaPath ?? '');
     setCustomMaxMem(String(metadata?.customMaxMemoryMb ?? settings.maxMemoryMb));
     setConfirmTrash(false);
+    setRepairIssues([]);
   }, [instance.versionId, metadata?.customJavaPath, metadata?.customMaxMemoryMb, settings.maxMemoryMb]);
 
   useEffect(() => {
@@ -470,20 +472,63 @@ export function InstanceDetailView({
             <section className="cd-panel" aria-labelledby="repair-title">
               <h2 className="cd-section-title" id="repair-title">文件完整性</h2>
               <p className="cd-subline" style={{ marginBottom: 12 }}>
-                {instance.missing.length ? `缺少 ${instance.missing.length} 个文件，补全后即可启动。` : '上次扫描未发现缺失文件。'}
+                {instance.missing.length ? `缺少 ${instance.missing.length} 个文件，请检查并补全后再启动。` : '上次扫描未发现缺失文件。'}
               </p>
+              {instance.missing.length > 0 && repairIssues.length === 0 && (
+                <ul style={{ margin: '0 0 12px', paddingLeft: 18, color: 'var(--muted)', fontSize: 12 }}>
+                  {instance.missing.slice(0, 6).map((entry) => (
+                    <li key={entry} className="code">{entry}</li>
+                  ))}
+                  {instance.missing.length > 6 && <li>还有 {instance.missing.length - 6} 项…</li>}
+                </ul>
+              )}
+              {repairIssues.length > 0 && (
+                <ul style={{ margin: '0 0 12px', paddingLeft: 18, color: 'var(--negative)', fontSize: 12 }}>
+                  {repairIssues.slice(0, 6).map((item, idx) => (
+                    <li key={`${item.label}-${idx}`}>{item.label}：{item.reason}</li>
+                  ))}
+                  {repairIssues.length > 6 && <li>还有 {repairIssues.length - 6} 项需手动处理…</li>}
+                </ul>
+              )}
               <Button size="sm" variant={instance.missing.length ? 'primary' : 'secondary'} disabled={busy} onClick={() => void run(async () => {
                 const plan = await api.repair.plan(req);
-                if (plan.summary.autoRepairCount === 0) {
+                const manualItems = [
+                  ...plan.unsupportedItems,
+                  ...plan.missingVersionJar,
+                  ...plan.missingLibraries,
+                  ...plan.missingAssetsIndex,
+                  ...plan.missingAssetsObjects,
+                  ...plan.missingNatives
+                ]
+                  .filter((item) => !item.canAutoRepair)
+                  .map((item) => ({ label: item.label, reason: item.reason || '缺少可用下载地址，无法自动补全' }));
+                setRepairIssues(manualItems);
+
+                if (plan.summary.autoRepairCount > 0) {
+                  const res = await api.repair.start({ ...req, confirm: true });
+                  if (!res.ok) {
+                    onNotify(res.error?.message || '无法开始补全');
+                    return;
+                  }
+                  onNotify(
+                    manualItems.length > 0
+                      ? `开始补全 ${plan.summary.autoRepairCount} 个文件，另有 ${manualItems.length} 项无法自动下载`
+                      : `开始补全 ${plan.summary.autoRepairCount} 个文件`
+                  );
+                  return;
+                }
+
+                if (manualItems.length > 0 || plan.summary.manualCount > 0) {
+                  onNotify(`发现 ${manualItems.length || plan.summary.manualCount} 项无法自动补全，请查看详情或重新安装`);
+                  return;
+                }
+
+                await onRefresh();
+                if (instance.missing.length > 0) {
+                  onNotify('未发现可自动补全的缺失文件，已刷新实例状态');
+                } else {
                   onNotify('文件完整，不需要补全');
-                  return;
                 }
-                const res = await api.repair.start({ ...req, confirm: true });
-                if (!res.ok) {
-                  onNotify(res.error?.message || '无法开始补全');
-                  return;
-                }
-                onNotify(`开始补全 ${plan.summary.autoRepairCount} 个文件`);
               })}>检查并补全</Button>
             </section>
           </div>
