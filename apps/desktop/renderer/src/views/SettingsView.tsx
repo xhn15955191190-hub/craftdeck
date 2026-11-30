@@ -204,7 +204,7 @@ export function SettingsView({
 
         {show('runtime') && (
         <>
-        <Section title="游戏目录" description="CraftDeck 从这个 .minecraft 目录读取和安装实例。">
+        <Section title="游戏目录与版本隔离" description="CraftDeck 从这个 .minecraft 目录读取和安装实例，并按所选策略隔离各实例的 mods、存档与配置。">
           <div style={{ display: 'flex', gap: 8 }}>
             <input
               className="cd-input code"
@@ -215,6 +215,22 @@ export function SettingsView({
               title={settings.minecraftRoot}
             />
             <Button onClick={() => void pickRoot()}>浏览</Button>
+          </div>
+          <div className="cd-field">
+            <span>默认版本隔离策略</span>
+            <Segment
+              label="版本隔离策略"
+              value={settings.versionIsolationMode ?? 'all'}
+              onChange={(versionIsolationMode) => void save({ versionIsolationMode }, '版本隔离策略已更新')}
+              items={[
+                { id: 'all', label: '全部隔离' },
+                { id: 'modded', label: '仅模组隔离' },
+                { id: 'off', label: '关闭隔离' }
+              ]}
+            />
+            <span className="cd-field-help">
+              全部隔离（推荐）：每个实例独立使用 versions/实例名 目录，互不冲突；仅模组隔离：原版共享根目录，模组实例独立；关闭隔离：默认共享 .minecraft 根目录。实例详情页可为单个实例单独覆写。
+            </span>
           </div>
         </Section>
 

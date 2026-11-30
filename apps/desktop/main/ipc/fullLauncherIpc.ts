@@ -52,6 +52,7 @@ type Service = Pick<
     gameDir: string;
     minecraftVersion: string;
     loader: 'vanilla' | 'forge' | 'fabric' | 'quilt' | 'neoforge';
+    isolationMode: 'isolated' | 'shared' | 'custom';
   }>;
 };
 

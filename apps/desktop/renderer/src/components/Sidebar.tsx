@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cube, DownloadSimple, GearSix, GlobeSimple, Play, Plus, Stop } from '@phosphor-icons/react';
+import { Cube, DownloadSimple, GearSix, GlobeSimple, Play, Plus, Star, Stop } from '@phosphor-icons/react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { LauncherVersionInfo, MinecraftLauncherSnapshot } from '../../../../../src/launcher/launcherSchemas.js';
@@ -20,6 +20,7 @@ export function Sidebar({
   metadata = {},
   selectedVersionId,
   launchStatus,
+  launching = false,
   onQuickSelectInstance,
   onQuickLaunch
 }: {
@@ -34,6 +35,7 @@ export function Sidebar({
   metadata?: Record<string, InstanceMetadata>;
   selectedVersionId?: string;
   launchStatus?: MinecraftLauncherSnapshot;
+  launching?: boolean;
   onQuickSelectInstance?: (versionId: string) => void;
   onQuickLaunch?: () => void;
 }) {
@@ -53,6 +55,8 @@ export function Sidebar({
 
   const recentInstances = [...instances]
     .sort((a, b) => {
+      const favDiff = Number(Boolean(metadata[b.versionId]?.favorite)) - Number(Boolean(metadata[a.versionId]?.favorite));
+      if (favDiff !== 0) return favDiff;
       if (a.versionId === selectedVersionId) return -1;
       if (b.versionId === selectedVersionId) return 1;
       return (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? '');
@@ -104,6 +108,7 @@ export function Sidebar({
             <div className="cd-side-instances">
               {recentInstances.map((inst) => {
                 const isSelected = inst.versionId === selectedVersionId;
+                const isFav = Boolean(metadata[inst.versionId]?.favorite);
                 const name = metadata[inst.versionId]?.displayName?.trim() || inst.versionName || inst.versionId;
                 return (
                   <button
@@ -115,7 +120,10 @@ export function Sidebar({
                   >
                     <span className={`cd-dot ${isSelected ? 'cd-dot--accent' : inst.missing.length > 0 ? 'cd-dot--negative' : ''}`} />
                     <span style={{ minWidth: 0, flex: 1 }}>
-                      <span className="cd-side-inst-name truncate">{name}</span>
+                      <span className="cd-side-inst-name truncate" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <span className="truncate">{name}</span>
+                        {isFav && <Star size={11} weight="fill" style={{ flex: 'none', color: 'var(--accent)' }} aria-label="已星标" />}
+                      </span>
                       <span className="cd-side-inst-meta truncate num">
                         {loaderLabel(inst.loaderType)} · {inst.minecraftVersion}
                       </span>
@@ -133,11 +141,12 @@ export function Sidebar({
           <button
             type="button"
             className={`cd-side-launch ${isRunning ? 'is-running' : ''}`}
+            disabled={launching}
             onClick={onQuickLaunch}
             title={isRunning ? '结束运行中的游戏' : `启动 ${selectedName}`}
           >
             {isRunning ? <Stop size={14} weight="fill" /> : <Play size={14} weight="fill" />}
-            <span className="truncate">{isRunning ? '结束游戏' : `启动 ${selectedName}`}</span>
+            <span className="truncate">{isRunning ? '结束游戏' : launching ? '正在启动…' : `启动 ${selectedName}`}</span>
           </button>
         )}
         <button

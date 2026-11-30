@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AccountDrawer } from './components/AccountDrawer.js';
+import { CommandPalette } from './components/CommandPalette.js';
 import { DownloadCapsule } from './components/DownloadCapsule.js';
 import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
 import { formatErrorMessage } from './errors.js';
 import { useCraftDeck } from './hooks/useCraftDeck.js';
-import { DownloadView } from './views/DownloadView.js';
+import { DownloadView, type SearchKind } from './views/DownloadView.js';
 import { HomeView } from './views/HomeView.js';
 import type { DetailTab } from './views/InstanceDetailView.js';
 import { InstancesView } from './views/InstancesView.js';
@@ -15,7 +16,21 @@ import { SettingsView } from './views/SettingsView.js';
 export function App() {
   const state = useCraftDeck();
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [launching, setLaunching] = useState(false);
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab>('overview');
+  const [downloadJump, setDownloadJump] = useState<{ tab: 'game' | 'content'; kind?: SearchKind; seq: number } | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   if (!state.ready || !state.settings) {
     return (
@@ -39,16 +54,18 @@ export function App() {
   }
 
   async function launchOrStopInstance(versionId?: string) {
-    if (state.launchStatus.status === 'running') {
-      await state.api.launcher.stop();
-      state.showToast('已请求结束游戏进程');
-      await state.refresh();
-      return;
-    }
-    const targetId = versionId || settings.selectedVersionId || state.instances[0]?.versionId;
-    if (!targetId) return;
-    const label = state.metadata[targetId]?.displayName?.trim() || targetId;
+    if (launching) return;
+    setLaunching(true);
     try {
+      if (state.launchStatus.status === 'running') {
+        await state.api.launcher.stop();
+        state.showToast('已请求结束游戏进程');
+        await state.refresh();
+        return;
+      }
+      const targetId = versionId || settings.selectedVersionId || state.instances[0]?.versionId;
+      if (!targetId) return;
+      const label = state.metadata[targetId]?.displayName?.trim() || targetId;
       const res = await state.api.launcher.start({
         minecraftRoot: settings.minecraftRoot,
         javaPath: settings.javaPath,
@@ -58,6 +75,8 @@ export function App() {
       await state.refresh();
     } catch (error) {
       state.showToast(formatErrorMessage(error, '启动失败'));
+    } finally {
+      setLaunching(false);
     }
   }
 
@@ -67,6 +86,7 @@ export function App() {
         api={state.api}
         minecraftRoot={settings.minecraftRoot}
         onPickRoot={() => void pickRoot()}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
         task={
           <DownloadCapsule
             api={state.api}
@@ -98,6 +118,7 @@ export function App() {
         metadata={state.metadata}
         selectedVersionId={settings.selectedVersionId}
         launchStatus={state.launchStatus}
+        launching={launching}
         onQuickSelectInstance={(versionId) => {
           void state.updateSettings({ selectedVersionId: versionId });
           if (state.tab === 'instances' && state.selectedDetailId) {
@@ -152,6 +173,8 @@ export function App() {
             }}
             onLaunchInstance={(versionId) => void launchOrStopInstance(versionId)}
             launchStatus={state.launchStatus}
+            launching={launching}
+            onContentInstallStarted={(snap) => state.setContentInstall(snap)}
             onPackInstallStarted={(snap) => state.setPackInstall(snap)}
             onNavigate={state.setTab}
             onRefresh={state.refresh}
@@ -161,11 +184,14 @@ export function App() {
 
         {state.tab === 'download' && (
           <DownloadView
+            key={downloadJump ? `jump-${downloadJump.seq}` : 'download'}
             api={state.api}
             settings={settings}
             instances={state.instances}
             metadata={state.metadata}
             contentInstallStatus={state.contentInstall?.status}
+            initialTab={downloadJump?.tab}
+            initialKind={downloadJump?.kind}
             onGameInstallStarted={(snap) => state.setGameInstall(snap)}
             onContentInstallStarted={(snap) => state.setContentInstall(snap)}
             onPackInstallStarted={(snap) => state.setPackInstall(snap)}
@@ -206,6 +232,43 @@ export function App() {
         accounts={state.accounts}
         onChanged={state.refresh}
         onNotify={state.showToast}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        instances={state.instances}
+        metadata={state.metadata}
+        selectedVersionId={settings.selectedVersionId}
+        launchStatus={state.launchStatus}
+        onSelectInstance={(versionId) => {
+          void state.updateSettings({ selectedVersionId: versionId });
+          state.showToast(`已切换当前实例：${state.metadata[versionId]?.displayName?.trim() || versionId}`);
+        }}
+        onOpenInstanceDetail={(versionId) => {
+          setDetailInitialTab('overview');
+          state.setSelectedDetailId(versionId);
+          state.setTab('instances');
+        }}
+        onLaunchOrStop={() => void launchOrStopInstance()}
+        onOpenGameDir={() => {
+          const targetId = settings.selectedVersionId || state.instances[0]?.versionId;
+          if (!targetId) return;
+          void state.api.launcher
+            .openInstanceGameDirectory({ minecraftRoot: settings.minecraftRoot, versionId: targetId })
+            .then((err) => { if (err) state.showToast(err); })
+            .catch((error) => state.showToast(formatErrorMessage(error, '无法打开游戏目录')));
+        }}
+        onNavigate={(tab) => {
+          state.setSelectedDetailId(null);
+          state.setTab(tab);
+        }}
+        onJumpDownload={(tab, kind) => {
+          setDownloadJump((prev) => ({ tab, kind, seq: (prev?.seq ?? 0) + 1 }));
+          state.setSelectedDetailId(null);
+          state.setTab('download');
+        }}
+        onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
       />
 
       {state.toast && (

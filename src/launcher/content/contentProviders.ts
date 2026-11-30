@@ -245,6 +245,8 @@ export class ContentProviderClient {
       request.query.trim().toLowerCase(),
       request.minecraftVersion ?? '',
       request.loader ?? '',
+      request.sortBy ?? 'downloads',
+      request.category ?? '',
       request.offset,
       request.modrinthOffset ?? 0,
       request.curseforgeOffset ?? 0
@@ -424,7 +426,9 @@ export class ContentProviderClient {
     const facets = [[`project_type:${request.kind}`]];
     if (request.minecraftVersion) facets.push([`versions:${request.minecraftVersion}`]);
     if (request.loader && request.kind === 'mod') facets.push([`categories:${request.loader}`]);
-    const query = new URLSearchParams({ query: request.query, facets: JSON.stringify(facets), limit: '20', offset: String(request.offset) });
+    if (request.category?.trim()) facets.push([`categories:${request.category.trim().toLowerCase()}`]);
+    const index = request.sortBy === 'updated' ? 'updated' : request.sortBy === 'newest' ? 'newest' : 'downloads';
+    const query = new URLSearchParams({ query: request.query, facets: JSON.stringify(facets), index, limit: '20', offset: String(request.offset) });
     const data = await this.json('modrinth', `/v2/search?${query}`, signal, (raw) => z.object({ offset: z.number(), total_hits: z.number(), limit: z.number(), hits: z.array(z.object({
       project_id: z.string(), slug: z.string(), title: z.string(), description: z.string(), project_type: z.string(), downloads: z.number(),
       author: z.string().optional(),
@@ -445,8 +449,9 @@ export class ContentProviderClient {
     request: ReturnType<typeof contentSearchSchema.parse>,
     signal?: AbortSignal
   ): Promise<ContentSearchResult> {
+    const sortField = request.sortBy === 'updated' ? '3' : request.sortBy === 'newest' ? '11' : '2';
     const query = new URLSearchParams({ gameId: '432', classId: String({ mod: 6, modpack: 4471, resourcepack: 12, shader: 6552, datapack: 6945 }[request.kind]),
-      searchFilter: request.query, pageSize: '20', index: String(request.offset), sortField: '2', sortOrder: 'desc' });
+      searchFilter: request.query, pageSize: '20', index: String(request.offset), sortField, sortOrder: 'desc' });
     if (request.minecraftVersion) query.set('gameVersion', request.minecraftVersion);
     if (request.loader && request.kind === 'mod') query.set('modLoaderType', String({ forge: 1, fabric: 4, quilt: 5, vanilla: 0, neoforge: 6 }[request.loader]));
     const data = await this.json('curseforge', `/v1/mods/search?${query}`, signal, (raw) => z.object({ data: z.array(z.object({ id: z.number(), slug: z.string(), name: z.string(), summary: z.string(), downloadCount: z.number(),

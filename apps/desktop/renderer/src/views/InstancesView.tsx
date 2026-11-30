@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CaretRight, FolderOpen, MagnifyingGlass, Play, SlidersHorizontal, Stop } from '@phosphor-icons/react';
+import { CaretRight, FolderOpen, MagnifyingGlass, Play, SlidersHorizontal, Star, Stop } from '@phosphor-icons/react';
 import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
@@ -11,7 +11,7 @@ import type {
 import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
 import { Badge, Button, EmptyState, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatLastPlayed, loaderLabel, sanitizeInstanceId } from '../format.js';
+import { formatLastPlayed, formatPlaytime, loaderLabel, sanitizeInstanceId } from '../format.js';
 import { InstanceDetailView, type DetailTab } from './InstanceDetailView.js';
 
 type Filter = 'all' | 'modded' | 'vanilla';
@@ -29,6 +29,8 @@ export function InstancesView({
   onActivateInstance,
   onLaunchInstance,
   launchStatus,
+  launching = false,
+  onContentInstallStarted,
   onPackInstallStarted,
   onNavigate,
   onRefresh,
@@ -45,6 +47,8 @@ export function InstancesView({
   onActivateInstance: (versionId: string) => Promise<void>;
   onLaunchInstance?: (versionId: string) => void;
   launchStatus?: MinecraftLauncherSnapshot;
+  launching?: boolean;
+  onContentInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onNavigate: (tab: NavTabId) => void;
   onRefresh: () => Promise<void>;
@@ -53,6 +57,7 @@ export function InstancesView({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [layout, setLayout] = useState<LayoutMode>('cards');
+  const [dropActive, setDropActive] = useState(false);
 
   const counts = useMemo(() => ({
     all: instances.length,
@@ -67,9 +72,12 @@ export function InstancesView({
       .filter((i) => {
         if (!q) return true;
         const customName = metadata[i.versionId]?.displayName ?? '';
-        return `${customName} ${i.versionId} ${i.versionName} ${i.minecraftVersion} ${i.loaderType}`.toLowerCase().includes(q);
+        const notes = metadata[i.versionId]?.notes ?? '';
+        return `${customName} ${notes} ${i.versionId} ${i.versionName} ${i.minecraftVersion} ${i.loaderType}`.toLowerCase().includes(q);
       })
       .sort((a, b) => {
+        const favDiff = Number(Boolean(metadata[b.versionId]?.favorite)) - Number(Boolean(metadata[a.versionId]?.favorite));
+        if (favDiff !== 0) return favDiff;
         if (a.versionId === settings.selectedVersionId) return -1;
         if (b.versionId === settings.selectedVersionId) return 1;
         return (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? '');
@@ -88,6 +96,7 @@ export function InstancesView({
         isCurrent={activeDetail.versionId === settings.selectedVersionId}
         initialTab={detailInitialTab}
         onActivate={() => onActivateInstance(activeDetail.versionId)}
+        onContentInstallStarted={onContentInstallStarted}
         onBack={() => onSelectDetailId(null)}
         onRefresh={onRefresh}
         onNotify={onNotify}
@@ -95,13 +104,11 @@ export function InstancesView({
     );
   }
 
-  async function importPack() {
+  async function importPackFromPath(archivePath: string) {
     if (!settings.minecraftRoot) {
       onNotify('请先在设置中选择游戏目录');
       return;
     }
-    const archivePath = await api.dialogs.selectFile([{ name: '整合包 (.mrpack / .zip)', extensions: ['mrpack', 'zip'] }]);
-    if (!archivePath) return;
     try {
       const inspected = await api.content.inspectPack({ archivePath });
       const task = await api.content.importPack({
@@ -117,6 +124,44 @@ export function InstancesView({
     }
   }
 
+  async function importPack() {
+    if (!settings.minecraftRoot) {
+      onNotify('请先在设置中选择游戏目录');
+      return;
+    }
+    const archivePath = await api.dialogs.selectFile([{ name: '整合包 (.mrpack / .zip)', extensions: ['mrpack', 'zip'] }]);
+    if (!archivePath) return;
+    await importPackFromPath(archivePath);
+  }
+
+  async function handlePackDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDropActive(false);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    const candidate = files.find((f) => /\.(mrpack|zip)$/i.test(f.name));
+    if (!candidate) {
+      if (files.length > 0) onNotify('仅支持拖入 .mrpack 或 .zip 整合包文件');
+      return;
+    }
+    const filePath = api.getPathForFile?.(candidate) || (candidate as File & { path?: string }).path || '';
+    if (!filePath) {
+      onNotify('无法获取本地文件路径，请点击右上角“导入整合包”选择文件');
+      return;
+    }
+    await importPackFromPath(filePath);
+  }
+
+  async function toggleFavorite(versionId: string) {
+    const next = !metadata[versionId]?.favorite;
+    try {
+      await api.instances.updateMetadata({ versionId, patch: { favorite: next } });
+      await onRefresh();
+      onNotify(next ? '已设为星标置顶' : '已取消星标');
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '更新星标失败'));
+    }
+  }
+
   async function openDir(versionId: string) {
     try {
       const err = await api.launcher.openInstanceGameDirectory({ minecraftRoot: settings.minecraftRoot, versionId });
@@ -129,11 +174,23 @@ export function InstancesView({
   const runningId = launchStatus?.status === 'running' ? launchStatus.versionId : undefined;
 
   return (
-    <div className="cd-view" data-testid="view-instances">
+    <div
+      className={`cd-view ${dropActive ? 'is-drop-active' : ''}`}
+      data-testid="view-instances"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dropActive) setDropActive(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setDropActive(false);
+      }}
+      onDrop={(e) => void handlePackDrop(e)}
+    >
       <div className="cd-title-row">
         <div>
           <h1 className="cd-title">实例</h1>
-          <p className="cd-subline">每个实例相互独立，可直接在卡片上启动、打开目录或进入管理。</p>
+          <p className="cd-subline">每个实例相互独立，可直接在卡片上启动、置顶或拖入 .mrpack / .zip 整合包导入。</p>
         </div>
         <div className="cd-actions">
           <Button onClick={() => void importPack()}>导入整合包</Button>
@@ -191,8 +248,11 @@ export function InstancesView({
               {rows.map((item) => {
                 const current = item.versionId === settings.selectedVersionId;
                 const isRunningThis = runningId === item.versionId;
-                const displayName = metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId;
-                const lastPlayed = formatLastPlayed(metadata[item.versionId]?.lastPlayedAt);
+                const meta = metadata[item.versionId];
+                const isFav = Boolean(meta?.favorite);
+                const displayName = meta?.displayName?.trim() || item.versionName || item.versionId;
+                const lastPlayed = formatLastPlayed(meta?.lastPlayedAt);
+                const playtime = formatPlaytime(meta?.totalPlaytimeSeconds);
                 return (
                   <article
                     key={item.versionId}
@@ -215,13 +275,32 @@ export function InstancesView({
                             {current && <Badge tone="accent">当前</Badge>}
                           </div>
                           <div className="cd-cell-sub num" style={{ marginTop: 2 }}>
-                            {loaderLabel(item.loaderType)} · Minecraft {item.minecraftVersion} · 上次游玩 {lastPlayed}
+                            {loaderLabel(item.loaderType)} · Minecraft {item.minecraftVersion} · {playtime ? `已玩 ${playtime}` : `上次 ${lastPlayed}`}
                           </div>
+                          {meta?.notes?.trim() && (
+                            <div className="cd-cell-sub truncate" style={{ marginTop: 2 }} title={meta.notes}>
+                              {meta.notes}
+                            </div>
+                          )}
                         </div>
                       </div>
-                      {item.missing.length > 0 && (
-                        <Badge tone="negative">缺 {item.missing.length} 个</Badge>
-                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+                        {item.missing.length > 0 && (
+                          <Badge tone="negative">缺 {item.missing.length} 个</Badge>
+                        )}
+                        <button
+                          type="button"
+                          className={`cd-star-btn ${isFav ? 'is-active' : ''}`}
+                          title={isFav ? '取消星标置顶' : '设为星标置顶'}
+                          aria-label={isFav ? `取消星标 ${displayName}` : `星标置顶 ${displayName}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void toggleFavorite(item.versionId);
+                          }}
+                        >
+                          <Star size={15} weight={isFav ? 'fill' : 'regular'} />
+                        </button>
+                      </div>
                     </div>
 
                     <div className="cd-inst-card-foot">
@@ -230,11 +309,11 @@ export function InstancesView({
                           <Button
                             size="sm"
                             variant={current && !isRunningThis ? 'accent' : 'secondary'}
-                            disabled={!isRunningThis && item.missing.length > 0}
+                            disabled={launching || (!isRunningThis && item.missing.length > 0)}
                             onClick={() => onLaunchInstance(item.versionId)}
                           >
                             {isRunningThis ? <Stop size={13} weight="fill" /> : <Play size={13} weight="fill" />}
-                            <span>{isRunningThis ? '结束' : '启动'}</span>
+                            <span>{isRunningThis ? '结束' : launching ? '启动中…' : '启动'}</span>
                           </Button>
                         )}
                         <Button size="sm" variant="ghost" onClick={() => onSelectDetailId(item.versionId)}>
@@ -282,6 +361,9 @@ export function InstancesView({
               <tbody>
                 {rows.map((item) => {
                   const current = item.versionId === settings.selectedVersionId;
+                  const meta = metadata[item.versionId];
+                  const isFav = Boolean(meta?.favorite);
+                  const playtime = formatPlaytime(meta?.totalPlaytimeSeconds);
                   return (
                     <tr
                       key={item.versionId}
@@ -292,10 +374,13 @@ export function InstancesView({
                     >
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <span className="cd-cell-title truncate">{metadata[item.versionId]?.displayName?.trim() || item.versionName || item.versionId}</span>
+                          {isFav && <Star size={13} weight="fill" style={{ flex: 'none', color: 'var(--accent)' }} aria-label="已星标" />}
+                          <span className="cd-cell-title truncate">{meta?.displayName?.trim() || item.versionName || item.versionId}</span>
                           {current && <Badge tone="accent">当前</Badge>}
                         </div>
-                        <div className="cd-cell-sub num">Minecraft {item.minecraftVersion}</div>
+                        <div className="cd-cell-sub num truncate">
+                          Minecraft {item.minecraftVersion}{playtime ? ` · 已玩 ${playtime}` : ''}{meta?.notes?.trim() ? ` · ${meta.notes}` : ''}
+                        </div>
                       </td>
                       <td>{loaderLabel(item.loaderType)}</td>
                       <td>

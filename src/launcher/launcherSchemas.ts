@@ -16,6 +16,9 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   if (obj.afterLaunchAction !== 'keep' && obj.afterLaunchAction !== 'minimize' && obj.afterLaunchAction !== 'tray') {
     obj.afterLaunchAction = 'keep';
   }
+  if (obj.versionIsolationMode !== 'all' && obj.versionIsolationMode !== 'modded' && obj.versionIsolationMode !== 'off') {
+    obj.versionIsolationMode = 'all';
+  }
   return obj;
 }, z.object({
   downloadSourceMode: z.enum(downloadSourceModes).default('auto'),
@@ -25,6 +28,7 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   enableMultiplayer: z.boolean().default(false),
   theme: z.enum(['system', 'light', 'dark']).default('light'),
   afterLaunchAction: z.enum(['keep', 'minimize', 'tray']).default('keep'),
+  versionIsolationMode: z.enum(['all', 'modded', 'off']).default('all'),
   minecraftRoot: z.string().default(''),
   javaPath: z.string().default(''),
   playerName: z.string().min(1).default('Player'),
@@ -39,13 +43,14 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
 
 export type LauncherSettings = Omit<
   z.infer<typeof launcherSettingsSchema>,
-  'downloadSourceMode' | 'allowTemurinGithubProxies' | 'enableMultiplayer' | 'theme' | 'afterLaunchAction'
+  'downloadSourceMode' | 'allowTemurinGithubProxies' | 'enableMultiplayer' | 'theme' | 'afterLaunchAction' | 'versionIsolationMode'
 > & {
   downloadSourceMode?: 'auto' | 'bmclapi' | 'official';
   allowTemurinGithubProxies?: boolean;
   enableMultiplayer?: boolean;
   theme?: 'system' | 'light' | 'dark';
   afterLaunchAction?: 'keep' | 'minimize' | 'tray';
+  versionIsolationMode?: 'all' | 'modded' | 'off';
 };
 
 export const supportedLoaderTypes = ['vanilla', 'forge', 'fabric', 'quilt', 'neoforge', 'unknown'] as const;

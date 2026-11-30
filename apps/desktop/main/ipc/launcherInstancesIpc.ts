@@ -57,7 +57,7 @@ import {
   validateInstanceShortcutRequest
 } from '../../../../src/desktop/instanceShortcut.js';
 import fsSync from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { copyFile, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { MainIpcContext } from '../main.js';
 
@@ -461,5 +461,58 @@ export function registerLauncherInstancesIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:instances:startupSelection', async (event) => {
     requireTrustedMainWindowFrame(event);
     return { instanceId: startupInstanceSelection.take() ?? null };
+  });
+
+  ipcMain.handle('launcher:instances:importLocalFiles', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return resource(async () => {
+      const raw = typeof payload === 'object' && payload ? (payload as Record<string, unknown>) : {};
+      const base = validateLauncherModListRequest({
+        minecraftRoot: raw.minecraftRoot,
+        versionId: raw.versionId
+      });
+      const kind = raw.kind === 'mods' || raw.kind === 'resourcepacks' || raw.kind === 'shaderpacks'
+        ? raw.kind
+        : null;
+      if (!kind) throw new Error('不支持的本地导入目标类型');
+      const filePaths = Array.isArray(raw.filePaths)
+        ? raw.filePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).slice(0, 64)
+        : [];
+      if (filePaths.length === 0) return { imported: [], skipped: [] };
+      const location = await fullLauncher.resolveInstanceGameDirectory(base);
+      const targetDir = path.join(location.gameDir, kind);
+      await mkdir(targetDir, { recursive: true });
+      const allowedExt = kind === 'mods' ? ['.jar'] : ['.zip'];
+      const imported: string[] = [];
+      const skipped: Array<{ fileName: string; reason: string }> = [];
+      for (const sourcePath of filePaths) {
+        const cleanPath = path.resolve(sourcePath);
+        const fileName = path.basename(cleanPath);
+        const ext = path.extname(fileName).toLowerCase();
+        if (!fileName || fileName.includes('\0') || !allowedExt.includes(ext)) {
+          skipped.push({ fileName: fileName || sourcePath, reason: `仅支持 ${allowedExt.join('/')} 文件` });
+          continue;
+        }
+        try {
+          const info = await stat(cleanPath);
+          if (!info.isFile()) {
+            skipped.push({ fileName, reason: '不是普通文件' });
+            continue;
+          }
+        } catch {
+          skipped.push({ fileName, reason: '文件不存在或无法读取' });
+          continue;
+        }
+        const destPath = path.join(targetDir, fileName);
+        if (fsSync.existsSync(destPath)) {
+          skipped.push({ fileName, reason: '目标目录已存在同名文件' });
+          continue;
+        }
+        await copyFile(cleanPath, destPath);
+        imported.push(fileName);
+      }
+      if (imported.length > 0) await broadcastStatus();
+      return { imported, skipped };
+    });
   });
 }

@@ -124,28 +124,59 @@ export class FullLauncherService {
     for (const entry of Object.values(all)) if (fold(entry.minecraftRoot) === wanted) result[entry.versionId] = entry.gameDir;
     return result;
   }
+  private async resolveEffectiveGameDir(options: {
+    root: string;
+    id: string;
+    loaderType: string;
+    record?: GameInstallationRecord;
+    isolationMode: 'all' | 'modded' | 'off';
+  }): Promise<{ gameDir: string; isolationMode: 'isolated' | 'shared' | 'custom' }> {
+    const isolatedDir = path.join(options.root, 'versions', options.id);
+    const explicit = (await this.locations())[this.locationKey(options.root, options.id)]?.gameDir;
+    const classify = (dir: string): 'isolated' | 'shared' | 'custom' => {
+      const norm = (v: string) => (process.platform === 'win32' ? path.resolve(v).toLowerCase() : path.resolve(v));
+      if (norm(dir) === norm(isolatedDir)) return 'isolated';
+      if (norm(dir) === norm(options.root)) return 'shared';
+      return 'custom';
+    };
+    if (explicit) {
+      return { gameDir: explicit, isolationMode: classify(explicit) };
+    }
+    if (options.isolationMode === 'off') {
+      return { gameDir: options.root, isolationMode: 'shared' };
+    }
+    if (options.isolationMode === 'all') {
+      const dir = options.record?.gameDir ?? isolatedDir;
+      return { gameDir: dir, isolationMode: classify(dir) };
+    }
+    // 'modded': isolate modded instances, keep vanilla on shared .minecraft root
+    if (options.loaderType === 'vanilla') {
+      return { gameDir: options.root, isolationMode: 'shared' };
+    }
+    const dir = options.record?.gameDir ?? isolatedDir;
+    return { gameDir: dir, isolationMode: classify(dir) };
+  }
+
   async resolveInstanceGameDirectory(request: { minecraftRoot: string; versionId: string }) {
     await this.initialize();
     const root = await assertRegularDirectory(request.minecraftRoot); const id = validateInstanceVersionId(request.versionId);
     const version = await parseInstalledVersion(root, id); const record = await this.readInstallation(root, id);
     if (record) await this.assertManagedReady(record);
-    let gameDir: string | undefined = (await this.locations())[this.locationKey(root, id)]?.gameDir ?? record?.gameDir;
-    if (!gameDir) {
-      if (version.loaderType === 'vanilla') {
-        gameDir = root;
-      } else {
-        const isolatedDir = path.join(root, 'versions', id);
-        const hasIsolatedMods = await fs.stat(path.join(isolatedDir, 'mods')).then((s) => s.isDirectory(), () => false);
-        if (hasIsolatedMods) gameDir = isolatedDir;
-      }
-    }
-    if (!gameDir) throw new ContentError('launcher_game_directory_required', '无法确认实际游戏目录，请先在实例设置中选择。');
+    const settings = await readLauncherSettings(this.options.launcherSettingsPath).catch(() => undefined);
+    const isolationPref = settings?.versionIsolationMode ?? 'all';
+    const resolved = await this.resolveEffectiveGameDir({
+      root,
+      id,
+      loaderType: version.loaderType,
+      record,
+      isolationMode: isolationPref
+    });
     const fabricLoaders = version.libraries.filter(library => library.name.startsWith('net.fabricmc:fabric-loader:'));
     const forgeLoaders = [...new Set(version.libraries.flatMap(library => {
-      const match = /^net\.minecraftforge:(?:forge|fmlloader|fmlcore):1\.20\.1-([^:]+)(?::.*)?$/.exec(library.name);
+      const match = /^net\.minecraftforge:(?:forge|fmlloader|fmlcore):[^-]+-([^:]+)(?::.*)?$/.exec(library.name);
       return match ? [match[1]!] : [];
     }))];
-    return { gameDir: await assertRegularDirectory(gameDir), minecraftVersion: version.minecraftVersion,
+    return { gameDir: await assertRegularDirectory(resolved.gameDir), isolationMode: resolved.isolationMode, minecraftVersion: version.minecraftVersion,
       loader: version.loaderType, ...(version.loaderType === 'fabric' ? { loaderVersion: fabricLoaders.length === 1 ? fabricLoaders[0]!.name.split(':')[2] : undefined }
         : version.loaderType === 'forge' ? { loaderVersion: forgeLoaders.length === 1 ? forgeLoaders[0] : undefined } : {}) };
   }
@@ -272,19 +303,14 @@ export class FullLauncherService {
       const base = { ...settings, minecraftRoot: root, selectedVersionId: id,
         javaPath: resolvedJava };
       const launchSettings = mergeInstanceLaunchSettings(base, metadata); validateJavaPath(launchSettings.javaPath);
-      let gameDir: string | undefined = (await this.locations())[this.locationKey(root, id)]?.gameDir ?? record?.gameDir;
-      if (!gameDir) {
-        if (version.loaderType === 'vanilla') {
-          gameDir = root;
-        } else {
-          // Check version-isolated folder before requiring explicit selection.
-          const isolatedDir = path.join(root, 'versions', id);
-          const hasIsolatedMods = await fs.stat(path.join(isolatedDir, 'mods')).then((s) => s.isDirectory(), () => false);
-          if (hasIsolatedMods) gameDir = isolatedDir;
-        }
-      }
-      if (!gameDir) throw new ContentError('launcher_game_directory_required', '无法确认实际游戏目录，请在实例启动设置中明确选择。');
-      gameDir = await assertRegularDirectory(gameDir); await assertContentReady(gameDir);
+      const resolvedDir = await this.resolveEffectiveGameDir({
+        root,
+        id,
+        loaderType: version.loaderType,
+        record,
+        isolationMode: settings.versionIsolationMode ?? 'all'
+      });
+      const gameDir = await assertRegularDirectory(resolvedDir.gameDir); await assertContentReady(gameDir);
       const catalog = await this.accounts.getCatalog();
       let identity: LaunchIdentity;
       if (catalog.activeAccountId) {

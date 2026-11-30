@@ -23,7 +23,7 @@ import type {
 import type { CraftDeckApi, ModListEntry, NavTabId, SaveEntry } from '../api/launcherApi.js';
 import { Badge, Button, Dot, EmptyState, Segment, ToggleSwitch, type Tone } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatBytes, formatClock, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
+import { formatBytes, formatClock, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath } from '../format.js';
 import type { DetailTab } from './InstanceDetailView.js';
 
 type ReadinessCell = {
@@ -345,8 +345,15 @@ export function HomeView({
                 <Badge>{selected.minecraftVersion}</Badge>
               </div>
               <p className="cd-subline num">
-                上次游玩 {formatLastPlayed(meta?.lastPlayedAt)} · {finding}
+                上次游玩 {formatLastPlayed(meta?.lastPlayedAt)}
+                {formatPlaytime(meta?.totalPlaytimeSeconds) ? ` · 已玩 ${formatPlaytime(meta?.totalPlaytimeSeconds)}` : ''}
+                {' · '}{finding}
               </p>
+              {meta?.notes?.trim() && (
+                <p className="cd-cell-sub truncate" style={{ margin: '2px 0 0' }} title={meta.notes}>
+                  备注：{meta.notes}
+                </p>
+              )}
             </div>
           </div>
 

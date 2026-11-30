@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { createMockCraftDeckApi } from '../apps/desktop/renderer/src/api/mockLauncherApi.js';
 import { AccountDrawer } from '../apps/desktop/renderer/src/components/AccountDrawer.js';
+import { CommandPalette } from '../apps/desktop/renderer/src/components/CommandPalette.js';
 import { DownloadCapsule } from '../apps/desktop/renderer/src/components/DownloadCapsule.js';
 import { Sidebar } from '../apps/desktop/renderer/src/components/Sidebar.js';
 import { ContentDetailView } from '../apps/desktop/renderer/src/views/ContentDetailView.js';
@@ -222,7 +223,32 @@ describe('CraftDeck UI views & design constraints', () => {
     );
     expect(settingsHtml).toContain('启动游戏后');
     expect(settingsHtml).toContain('隐藏到托盘');
+    expect(settingsHtml).toContain('默认版本隔离策略');
+    expect(settingsHtml).toContain('全部隔离');
+    expect(settingsHtml).toContain('仅模组隔离');
+    expect(settingsHtml).toContain('关闭隔离');
     expect(settingsHtml).toContain('data-testid="settings-integrations-section"');
+
+    const paletteHtml = renderToStaticMarkup(
+      <CommandPalette
+        open
+        onClose={() => undefined}
+        instances={instances}
+        metadata={{}}
+        selectedVersionId={instances[0]!.versionId}
+        launchStatus={{ status: 'stopped' }}
+        onSelectInstance={() => undefined}
+        onOpenInstanceDetail={() => undefined}
+        onLaunchOrStop={() => undefined}
+        onOpenGameDir={() => undefined}
+        onNavigate={() => undefined}
+        onJumpDownload={() => undefined}
+        onOpenAccountDrawer={() => undefined}
+      />
+    );
+    expect(paletteHtml).toContain('data-testid="command-palette"');
+    expect(paletteHtml).toContain('搜索并下载模组');
+    expect(paletteHtml).toContain('打开设置');
     expect(settingsHtml).toContain('data-testid="settings-lab-section"');
     expect(settingsHtml).toContain('data-testid="settings-open-source-notices"');
     expect(settingsHtml).toContain('Terracotta');

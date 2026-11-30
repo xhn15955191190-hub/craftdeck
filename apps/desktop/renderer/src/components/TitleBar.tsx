@@ -1,5 +1,5 @@
 import React, { useEffect, useState, type ReactNode } from 'react';
-import { CopySimple, FolderSimple, Minus, Square, X } from '@phosphor-icons/react';
+import { CopySimple, FolderSimple, MagnifyingGlass, Minus, Square, X } from '@phosphor-icons/react';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { shortPath } from '../format.js';
 import { BrandMark } from './BrandMark.js';
@@ -9,11 +9,13 @@ export function TitleBar({
   api,
   minecraftRoot,
   onPickRoot,
+  onOpenCommandPalette,
   task
 }: {
   api: CraftDeckApi;
   minecraftRoot?: string;
   onPickRoot?: () => void;
+  onOpenCommandPalette?: () => void;
   task?: ReactNode;
 }) {
   const [maximized, setMaximized] = useState(false);
@@ -45,6 +47,19 @@ export function TitleBar({
       </div>
       <div className="cd-topbar-right">
         {task}
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            className="cd-cmd-trigger"
+            title="打开快捷命令面板 (Ctrl+K)"
+            aria-label="打开快捷命令面板"
+            onClick={onOpenCommandPalette}
+          >
+            <MagnifyingGlass size={13} />
+            <span>快捷跳转</span>
+            <kbd className="cd-kbd">Ctrl+K</kbd>
+          </button>
+        )}
         <div className="cd-window-controls">
           <button type="button" className="cd-win-btn" aria-label="最小化" onClick={() => void api.windowControls.minimize()}>
             <Minus size={14} />

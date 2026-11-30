@@ -16,7 +16,27 @@ import { formatCount, formatIsoDate, loaderLabel, sanitizeInstanceId, shortPath 
 import { ContentDetailView } from './ContentDetailView.js';
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
-type SearchKind = 'mod' | 'modpack' | 'shader' | 'resourcepack';
+export type SearchKind = 'mod' | 'modpack' | 'shader' | 'resourcepack';
+type SearchSort = 'downloads' | 'updated' | 'newest';
+
+const MOD_CATEGORIES: Array<{ id: string; label: string }> = [
+  { id: '', label: '全部' },
+  { id: 'optimization', label: '优化' },
+  { id: 'technology', label: '科技' },
+  { id: 'magic', label: '魔法' },
+  { id: 'adventure', label: '冒险' },
+  { id: 'decoration', label: '装饰' },
+  { id: 'utility', label: '实用' },
+  { id: 'library', label: '前置库' }
+];
+
+const VISUAL_CATEGORIES: Array<{ id: string; label: string }> = [
+  { id: '', label: '全部' },
+  { id: 'realistic', label: '写实' },
+  { id: 'vanilla-like', label: '原版风格' },
+  { id: 'fantasy', label: '奇幻' },
+  { id: 'optimization', label: '性能优化' }
+];
 
 type CachedSearchPage = {
   projects: ContentProject[];
@@ -61,6 +81,8 @@ export function DownloadView({
   instances,
   metadata,
   contentInstallStatus,
+  initialTab,
+  initialKind,
   onGameInstallStarted,
   onContentInstallStarted,
   onPackInstallStarted,
@@ -71,12 +93,14 @@ export function DownloadView({
   instances: LauncherVersionInfo[];
   metadata?: Record<string, InstanceMetadata>;
   contentInstallStatus?: ContentTaskSnapshot['status'];
+  initialTab?: 'game' | 'content';
+  initialKind?: SearchKind;
   onGameInstallStarted: (snap: GameInstallationSnapshot) => void;
   onContentInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onNotify: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState<'game' | 'content'>('game');
+  const [tab, setTab] = useState<'game' | 'content'>(initialTab ?? 'game');
   const [catalog, setCatalog] = useState<GameVersionCatalog | null>(cachedCatalog);
   const [loadingCatalog, setLoadingCatalog] = useState(!cachedCatalog);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -94,7 +118,9 @@ export function DownloadView({
   const [targetId, setTargetId] = useState(settings.selectedVersionId || instances[0]?.versionId || '');
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState<ContentSearchProvider>('modrinth');
-  const [kind, setKind] = useState<SearchKind>('mod');
+  const [kind, setKind] = useState<SearchKind>(initialKind ?? 'mod');
+  const [sortBy, setSortBy] = useState<SearchSort>('downloads');
+  const [category, setCategory] = useState('');
   const [pageState, setPageState] = useState<CachedSearchPage>({ projects: [], total: 0 });
   const [searched, setSearched] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -104,8 +130,32 @@ export function DownloadView({
   const [selectedProject, setSelectedProject] = useState<ContentProject | null>(null);
   const [brokenIcons, setBrokenIcons] = useState<Set<string>>(new Set());
   const searchSeqRef = useRef(0);
+  const prevSelectedVersionRef = useRef(settings.selectedVersionId);
 
   useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (initialKind) {
+      setKind(initialKind);
+      setCategory('');
+      setSelectedProject(null);
+      setSearched(false);
+    }
+  }, [initialKind]);
+
+  // Keep Download target instance synchronized when the user switches selectedVersionId (e.g. via Sidebar or Ctrl+K)
+  useEffect(() => {
+    const selectedChanged = settings.selectedVersionId !== prevSelectedVersionRef.current;
+    prevSelectedVersionRef.current = settings.selectedVersionId;
+    if (selectedChanged && settings.selectedVersionId && instances.some((i) => i.versionId === settings.selectedVersionId)) {
+      if (targetId !== settings.selectedVersionId) {
+        setTargetId(settings.selectedVersionId);
+        if (tab === 'content') setSearched(false);
+      }
+      return;
+    }
     if (!targetId || !instances.some((i) => i.versionId === targetId)) {
       const nextId = settings.selectedVersionId || instances[0]?.versionId || '';
       if (nextId !== targetId) {
@@ -232,7 +282,9 @@ export function DownloadView({
     activeKind: SearchKind,
     activeProvider: ContentSearchProvider,
     activeTarget: LauncherVersionInfo | undefined,
-    cleanQuery: string
+    cleanQuery: string,
+    activeSort: SearchSort,
+    activeCategory: string
   ) => {
     // Never pass loader='vanilla' to mod searches (Modrinth has no `vanilla` mod category -> 0 hits)
     const loaderFilter =
@@ -243,7 +295,15 @@ export function DownloadView({
         ? activeTarget.loaderType
         : undefined;
     const mcFilter = activeTarget && activeKind !== 'modpack' ? activeTarget.minecraftVersion : undefined;
-    const key = [activeProvider, activeKind, cleanQuery.toLowerCase(), mcFilter ?? '', loaderFilter ?? ''].join('|');
+    const key = [
+      activeProvider,
+      activeKind,
+      cleanQuery.toLowerCase(),
+      mcFilter ?? '',
+      loaderFilter ?? '',
+      activeSort,
+      activeCategory
+    ].join('|');
     return { key, mcFilter, loaderFilter };
   }, []);
 
@@ -251,14 +311,25 @@ export function DownloadView({
     kind?: SearchKind;
     provider?: ContentSearchProvider;
     targetOverride?: LauncherVersionInfo;
+    sortOverride?: SearchSort;
+    categoryOverride?: string;
     force?: boolean;
     append?: boolean;
   }) => {
     const activeKind = opts?.kind ?? kind;
     const activeProvider = opts?.provider ?? provider;
     const activeTarget = opts?.targetOverride ?? target;
+    const activeSort = opts?.sortOverride ?? sortBy;
+    const activeCategory = opts?.categoryOverride !== undefined ? opts.categoryOverride : category;
     const cleanQuery = query.trim();
-    const { key, mcFilter, loaderFilter } = buildSearchParams(activeKind, activeProvider, activeTarget, cleanQuery);
+    const { key, mcFilter, loaderFilter } = buildSearchParams(
+      activeKind,
+      activeProvider,
+      activeTarget,
+      cleanQuery,
+      activeSort,
+      activeCategory
+    );
 
     const seq = ++searchSeqRef.current;
 
@@ -280,6 +351,8 @@ export function DownloadView({
         provider: activeProvider,
         kind: activeKind,
         query: cleanQuery,
+        sortBy: activeSort,
+        ...(activeCategory ? { category: activeCategory } : {}),
         ...(mcFilter ? { minecraftVersion: mcFilter } : {}),
         ...(loaderFilter ? { loader: loaderFilter } : {}),
         offset: opts?.append ? pageState.projects.length : 0,
@@ -335,7 +408,7 @@ export function DownloadView({
         setLoadingMore(false);
       }
     }
-  }, [api, kind, provider, query, target, pageState, buildSearchParams, onNotify]);
+  }, [api, kind, provider, query, target, sortBy, category, pageState, buildSearchParams, onNotify]);
 
   useEffect(() => {
     if (tab === 'content' && !searched && !searching) void runSearch();
@@ -627,30 +700,69 @@ export function DownloadView({
               <Segment
                 label="资源类型"
                 value={kind}
-                onChange={(next) => { setKind(next); void runSearch({ kind: next }); }}
+                onChange={(next) => {
+                  setKind(next);
+                  setCategory('');
+                  void runSearch({ kind: next, categoryOverride: '' });
+                }}
                 items={(Object.keys(KIND_LABELS) as SearchKind[]).map((id) => ({ id, label: KIND_LABELS[id] }))}
               />
-              {kind !== 'modpack' && instances.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <select
                   className="cd-select"
-                  style={{ width: 210, height: 34 }}
-                  aria-label="安装目标实例"
-                  value={target?.versionId ?? ''}
+                  style={{ width: 120, height: 34 }}
+                  aria-label="排序方式"
+                  value={sortBy}
                   onChange={(e) => {
-                    const nextId = e.target.value;
-                    setTargetId(nextId);
-                    const nextInst = instances.find((i) => i.versionId === nextId);
-                    if (nextInst) void runSearch({ targetOverride: nextInst });
+                    const next = e.target.value as SearchSort;
+                    setSortBy(next);
+                    void runSearch({ sortOverride: next });
                   }}
                 >
-                  {instances.map((item) => (
-                    <option key={item.versionId} value={item.versionId}>
-                      安装到：{instanceLabel(item, metadata)}
-                    </option>
-                  ))}
+                  <option value="downloads">最热下载</option>
+                  <option value="updated">最近更新</option>
+                  <option value="newest">最新发布</option>
                 </select>
-              )}
+                {kind !== 'modpack' && instances.length > 0 && (
+                  <select
+                    className="cd-select"
+                    style={{ width: 204, height: 34 }}
+                    aria-label="安装目标实例"
+                    value={target?.versionId ?? ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setTargetId(nextId);
+                      const nextInst = instances.find((i) => i.versionId === nextId);
+                      if (nextInst) void runSearch({ targetOverride: nextInst });
+                    }}
+                  >
+                    {instances.map((item) => (
+                      <option key={item.versionId} value={item.versionId}>
+                        安装到：{instanceLabel(item, metadata)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
             </div>
+            {provider !== 'curseforge' && (
+              <div className="cd-chip-row" role="group" aria-label="分类筛选">
+                {(kind === 'mod' || kind === 'modpack' ? MOD_CATEGORIES : VISUAL_CATEGORIES).map((c) => (
+                  <button
+                    key={c.id || 'all'}
+                    type="button"
+                    className={`cd-chip ${category === c.id ? 'is-active' : ''}`}
+                    aria-pressed={category === c.id}
+                    onClick={() => {
+                      setCategory(c.id);
+                      void runSearch({ categoryOverride: c.id });
+                    }}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </form>
 
           {isVanillaModSearch && (

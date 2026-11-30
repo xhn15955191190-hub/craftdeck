@@ -29,7 +29,7 @@ import {
 } from '../../../src/launcher/downloadSchemas.js';
 import { FullLauncherService } from '../../../src/launcher/fullLauncherService.js';
 import { mergeInstanceLaunchSettings } from '../../../src/launcher/instanceManager.js';
-import { readInstanceMetadataStore } from '../../../src/launcher/instanceMetadata.js';
+import { readInstanceMetadataStore, updateInstanceMetadata } from '../../../src/launcher/instanceMetadata.js';
 import { discoverJavaRuntimes, readJavaVersion } from '../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings } from '../../../src/launcher/launcherSchemas.js';
 import { readLauncherSettings } from '../../../src/launcher/launcherSettings.js';
@@ -172,12 +172,36 @@ const safeStorageAdapter: AsyncSafeStorageAdapter = {
 };
 
 const minecraftLauncher = new MinecraftLauncher();
+let activePlaySession: { versionId: string; startedAtMs: number } | null = null;
 minecraftLauncher.on('output', (line: unknown) => {
   if (typeof line === 'string' && line) {
     void feedMultiplayerLogLineIfActive(line);
   }
 });
 minecraftLauncher.on('status', (snapshot) => {
+  if (snapshot.status === 'running' && snapshot.versionId) {
+    const startedAtMs = snapshot.startedAt ? Date.parse(snapshot.startedAt) : Date.now();
+    activePlaySession = {
+      versionId: snapshot.versionId,
+      startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : Date.now()
+    };
+  } else if (activePlaySession && snapshot.status !== 'running') {
+    const finished = activePlaySession;
+    activePlaySession = null;
+    const elapsedSec = Math.max(0, Math.round((Date.now() - finished.startedAtMs) / 1000));
+    if (elapsedSec > 0 && elapsedSec < 86_400 * 7) {
+      void readInstanceMetadataStore(desktopPaths.launcherInstancesPath)
+        .then((store) => {
+          const prev = store.instances[finished.versionId]?.totalPlaytimeSeconds ?? 0;
+          return updateInstanceMetadata({
+            metadataPath: desktopPaths.launcherInstancesPath,
+            versionId: finished.versionId,
+            patch: { totalPlaytimeSeconds: prev + elapsedSec }
+          });
+        })
+        .catch(() => undefined);
+    }
+  }
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send('launcher:state', snapshot);
     if (snapshot.status === 'error' && (!mainWindow.isVisible() || mainWindow.isMinimized())) {

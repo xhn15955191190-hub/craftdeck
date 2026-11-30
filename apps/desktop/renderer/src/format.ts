@@ -59,6 +59,15 @@ export function formatClock(iso: string | undefined): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+export function formatPlaytime(seconds: number | undefined): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 60) return '< 1 分钟';
+  const totalMinutes = Math.round(seconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes} 分钟`;
+  const hours = seconds / 3600;
+  return hours >= 100 ? `${Math.round(hours)} 小时` : `${hours.toFixed(1)} 小时`;
+}
+
 export function shortPath(value: string, keep = 2): string {
   if (!value) return '';
   const parts = value.split(/[\\/]+/).filter(Boolean);

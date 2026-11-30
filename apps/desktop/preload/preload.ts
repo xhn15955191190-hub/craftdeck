@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { FULL_LAUNCHER_CHANNELS as C } from '../../../src/desktop/fullLauncherChannels.js';
 import { MULTIPLAYER_IPC } from '../../../src/multiplayer/multiplayerSchemas.js';
 
@@ -27,6 +27,13 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     selectSaveMrpack: (suggestedName?: string) => invoke('dialog:selectSaveMrpack', suggestedName)
   },
   openExternalHttps: (url: string) => invoke('desktop:external-link:open', { url }),
+  getPathForFile: (file: File) => {
+    try {
+      return typeof webUtils?.getPathForFile === 'function' ? webUtils.getPathForFile(file) : '';
+    } catch {
+      return '';
+    }
+  },
   defaults: () => invoke(C.defaults),
   configure: (payload: unknown) => invoke(C.configure, payload),
   settings: {
@@ -108,6 +115,7 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     backup: (payload: unknown) => invoke('launcher:instances:backup', payload),
     restore: (payload: unknown) => invoke('launcher:instances:restore', payload),
     exportMrpack: (payload: unknown) => invoke('launcher:instances:exportMrpack', payload),
+    importLocalFiles: (payload: unknown) => invoke('launcher:instances:importLocalFiles', payload),
     listMods: (payload: unknown) => invoke('launcher:mods:list', payload),
     toggleMod: (payload: unknown) => invoke('launcher:mods:toggle', payload),
     trashMod: (payload: unknown) => invoke('launcher:mods:trash', payload),

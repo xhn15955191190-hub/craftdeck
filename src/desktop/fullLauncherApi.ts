@@ -87,6 +87,7 @@ export type FullLauncherApi = {
       gameDir: string;
       minecraftVersion: string;
       loader: 'vanilla' | 'forge' | 'fabric' | 'quilt' | 'neoforge';
+      isolationMode: 'isolated' | 'shared' | 'custom';
     }>;
     search(request: ContentSearchRequest): Promise<ContentSearchResult>;
     project(request: ContentProjectDetailRequest): Promise<ContentProjectDetail>;

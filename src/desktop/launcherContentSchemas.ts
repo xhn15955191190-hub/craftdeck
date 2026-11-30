@@ -13,6 +13,8 @@ export const contentKindSchema = z.enum(['mod', 'modpack', 'resourcepack', 'shad
 export const contentSearchSchema = z.object({
   provider: contentSearchProviderSchema, kind: contentKindSchema, query: z.string().max(200).default(''),
   minecraftVersion: z.string().max(80).optional(), loader: z.enum(['forge', 'fabric', 'quilt', 'vanilla', 'neoforge']).optional(),
+  sortBy: z.enum(['downloads', 'updated', 'newest']).optional(),
+  category: z.string().max(60).optional(),
   offset: z.number().int().min(0).max(10000).default(0),
   /** Merged-search per-source cursors (provider=all). Ignored for single-source search. */
   modrinthOffset: z.number().int().min(0).max(10000).optional(),

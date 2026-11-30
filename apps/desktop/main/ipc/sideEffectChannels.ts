@@ -36,6 +36,7 @@ export const MAIN_WINDOW_SIDE_EFFECT_CHANNELS = [
   'launcher:instances:backup',
   'launcher:instances:restore',
   'launcher:instances:exportMrpack',
+  'launcher:instances:importLocalFiles',
   'launcher:instances:shortcut:create',
   'launcher:mods:toggle',
   'launcher:mods:trash',

@@ -1,16 +1,42 @@
-import React, { useEffect, useState } from 'react';
-import { FolderOpen } from '@phosphor-icons/react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FolderOpen, MagnifyingGlass, Star, UploadSimple, Warning } from '@phosphor-icons/react';
+import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
-import type { CraftDeckApi, ModListEntry, PackEntry, SaveEntry, TrashedModEntry } from '../api/launcherApi.js';
+import type {
+  ConfigFileEntry,
+  ConfigPreviewEntry,
+  CraftDeckApi,
+  DuplicateModGroupEntry,
+  LogSearchMatchEntry,
+  ModListEntry,
+  ModUpdateCheckResponse,
+  PackEntry,
+  SaveEntry,
+  TrashedModEntry
+} from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatBytes, formatIsoDate, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
+import { formatBytes, formatIsoDate, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath } from '../format.js';
 
 export type DetailTab = 'overview' | 'content' | 'saves' | 'diagnostics';
-type ContentKind = 'mods' | 'rp' | 'sp';
+type ContentKind = 'mods' | 'rp' | 'sp' | 'config';
+type ModFilter = 'all' | 'enabled' | 'disabled' | 'updatable';
+type ModUpdateEntry = ModUpdateCheckResponse['updates'][number];
+type IsolationInfo = {
+  gameDir: string;
+  minecraftVersion: string;
+  loader: string;
+  isolationMode?: 'isolated' | 'shared' | 'custom';
+};
+
+function isolationBadge(mode: IsolationInfo['isolationMode']): { label: string; tone: 'accent' | 'neutral' | 'warning' } {
+  if (mode === 'shared') return { label: '共享目录', tone: 'warning' };
+  if (mode === 'custom') return { label: '自定义目录', tone: 'neutral' };
+  return { label: '已隔离', tone: 'accent' };
+}
 
 export function InstanceDetailView({
   api,
@@ -21,6 +47,7 @@ export function InstanceDetailView({
   isCurrent = false,
   initialTab = 'overview',
   onActivate,
+  onContentInstallStarted,
   onBack,
   onRefresh,
   onNotify
@@ -33,26 +60,48 @@ export function InstanceDetailView({
   isCurrent?: boolean;
   initialTab?: DetailTab;
   onActivate?: () => Promise<void>;
+  onContentInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onBack: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
   const [tab, setTab] = useState<DetailTab>(initialTab);
   const [displayName, setDisplayName] = useState(metadata?.displayName ?? '');
+  const [notes, setNotes] = useState(metadata?.notes ?? '');
   const [customJavaPath, setCustomJavaPath] = useState(metadata?.customJavaPath ?? '');
   const [customMaxMem, setCustomMaxMem] = useState(metadata?.customMaxMemoryMb ? String(metadata.customMaxMemoryMb) : '');
   const [customWidth, setCustomWidth] = useState(metadata?.customWindowWidth ? String(metadata.customWindowWidth) : '');
   const [customHeight, setCustomHeight] = useState(metadata?.customWindowHeight ? String(metadata.customWindowHeight) : '');
   const [customJvmArgs, setCustomJvmArgs] = useState(metadata?.customJvmArgs ?? '');
+  const [locationInfo, setLocationInfo] = useState<IsolationInfo | null>(null);
 
   const [mods, setMods] = useState<ModListEntry[]>([]);
+  const [duplicateMods, setDuplicateMods] = useState<DuplicateModGroupEntry[]>([]);
   const [trashedMods, setTrashedMods] = useState<TrashedModEntry[]>([]);
-  const [modUpdates, setModUpdates] = useState<Record<string, string>>({});
+  const [modUpdates, setModUpdates] = useState<Record<string, ModUpdateEntry>>({});
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updatingMods, setUpdatingMods] = useState(false);
+  const [modQuery, setModQuery] = useState('');
+  const [modFilter, setModFilter] = useState<ModFilter>('all');
+
   const [resourcePacks, setResourcePacks] = useState<PackEntry[]>([]);
   const [shaderPacks, setShaderPacks] = useState<PackEntry[]>([]);
+  const [configs, setConfigs] = useState<ConfigFileEntry[]>([]);
+  const [configQuery, setConfigQuery] = useState('');
+  const [selectedConfigPath, setSelectedConfigPath] = useState<string | null>(null);
+  const [configPreview, setConfigPreview] = useState<ConfigPreviewEntry | null>(null);
+  const [loadingConfig, setLoadingConfig] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
+
   const [saves, setSaves] = useState<SaveEntry[]>([]);
+  const [copySaveTarget, setCopySaveTarget] = useState<string | null>(null);
+  const [copySaveName, setCopySaveName] = useState('');
+  const [confirmTrashSave, setConfirmTrashSave] = useState<string | null>(null);
+
   const [logs, setLogs] = useState<string[]>([]);
+  const [logQuery, setLogQuery] = useState('');
+  const [logMatches, setLogMatches] = useState<LogSearchMatchEntry[] | null>(null);
+  const [searchingLogs, setSearchingLogs] = useState(false);
   const [crashReports, setCrashReports] = useState<Array<{ fileName: string; filePath: string; modifiedAt: string }>>([]);
   const [analysis, setAnalysis] = useState<LocalCrashAnalysis | null>(null);
   const [repairIssues, setRepairIssues] = useState<Array<{ label: string; reason: string }>>([]);
@@ -64,12 +113,22 @@ export function InstanceDetailView({
 
   const req = { minecraftRoot: settings.minecraftRoot, versionId: instance.versionId };
 
+  const reloadLocation = async () => {
+    try {
+      const loc = await api.content.location(req);
+      setLocationInfo(loc);
+    } catch {
+      setLocationInfo(null);
+    }
+  };
+
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab, instance.versionId]);
 
   useEffect(() => {
     setDisplayName(metadata?.displayName ?? '');
+    setNotes(metadata?.notes ?? '');
     setCustomJavaPath(metadata?.customJavaPath ?? '');
     setCustomMaxMem(metadata?.customMaxMemoryMb ? String(metadata.customMaxMemoryMb) : '');
     setCustomWidth(metadata?.customWindowWidth ? String(metadata.customWindowWidth) : '');
@@ -80,10 +139,19 @@ export function InstanceDetailView({
     setCopyName('');
     setRepairIssues([]);
     setModUpdates({});
+    setModQuery('');
+    setModFilter('all');
+    setSelectedConfigPath(null);
+    setConfigPreview(null);
+    setCopySaveTarget(null);
+    setConfirmTrashSave(null);
+    setLogQuery('');
+    setLogMatches(null);
     setAnalysis(null);
   }, [
     instance.versionId,
     metadata?.displayName,
+    metadata?.notes,
     metadata?.customJavaPath,
     metadata?.customMaxMemoryMb,
     metadata?.customWindowWidth,
@@ -91,29 +159,47 @@ export function InstanceDetailView({
     metadata?.customJvmArgs
   ]);
 
+  useEffect(() => {
+    let live = true;
+    void api.content.location(req)
+      .then((loc) => { if (live) setLocationInfo(loc); })
+      .catch(() => { if (live) setLocationInfo(null); });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instance.versionId, settings.minecraftRoot, settings.versionIsolationMode]);
+
   const reloadMods = async () => {
-    const [m, t] = await Promise.all([
-      api.instances.listMods(req).then((r) => r.mods).catch(() => [] as ModListEntry[]),
+    const [modRes, t] = await Promise.all([
+      api.instances.listMods(req).catch(() => ({ mods: [] as ModListEntry[], duplicates: [] as DuplicateModGroupEntry[] })),
       api.instances.listTrashedMods?.(req).catch(() => [] as TrashedModEntry[]) ?? Promise.resolve([] as TrashedModEntry[])
     ]);
-    setMods(m);
+    setMods(modRes.mods);
+    setDuplicateMods(modRes.duplicates ?? []);
     setTrashedMods(t);
+  };
+
+  const reloadSaves = async () => {
+    const list = await api.instances.listSaves(req).catch(() => [] as SaveEntry[]);
+    setSaves(list);
   };
 
   useEffect(() => {
     let live = true;
     if (tab === 'content') {
       void Promise.all([
-        api.instances.listMods(req).then((r) => r.mods).catch(() => [] as ModListEntry[]),
+        api.instances.listMods(req).catch(() => ({ mods: [] as ModListEntry[], duplicates: [] as DuplicateModGroupEntry[] })),
         api.instances.listTrashedMods?.(req).catch(() => [] as TrashedModEntry[]) ?? Promise.resolve([] as TrashedModEntry[]),
         api.instances.listResourcePacks(req).catch(() => [] as PackEntry[]),
-        api.instances.listShaderPacks(req).catch(() => [] as PackEntry[])
-      ]).then(([m, t, rp, sp]) => {
+        api.instances.listShaderPacks(req).catch(() => [] as PackEntry[]),
+        api.instances.listConfigs?.(req).catch(() => [] as ConfigFileEntry[]) ?? Promise.resolve([] as ConfigFileEntry[])
+      ]).then(([modRes, t, rp, sp, cfgs]) => {
         if (!live) return;
-        setMods(m);
+        setMods(modRes.mods);
+        setDuplicateMods(modRes.duplicates ?? []);
         setTrashedMods(t);
         setResourcePacks(rp);
         setShaderPacks(sp);
+        setConfigs(cfgs);
       });
     } else if (tab === 'saves') {
       void api.instances.listSaves(req).then((list) => { if (live) setSaves(list); }).catch(() => { if (live) setSaves([]); });
@@ -145,6 +231,16 @@ export function InstanceDetailView({
     }
   }
 
+  const toggleFavorite = () => run(async () => {
+    const next = !metadata?.favorite;
+    await api.instances.updateMetadata({
+      versionId: instance.versionId,
+      patch: { favorite: next }
+    });
+    await onRefresh();
+    onNotify(next ? '已加入星标并置顶' : '已取消星标');
+  });
+
   const saveOverview = () => run(async () => {
     const memText = customMaxMem.trim();
     const widthText = customWidth.trim();
@@ -165,6 +261,7 @@ export function InstanceDetailView({
       versionId: instance.versionId,
       patch: {
         displayName: displayName.trim(),
+        notes: notes.trim(),
         customJavaPath: customJavaPath.trim(),
         customMaxMemoryMb: parsedMem,
         customWindowWidth: parsedW,
@@ -182,10 +279,10 @@ export function InstanceDetailView({
     try {
       const res = await api.instances.checkModUpdates(req);
       const findings = Array.isArray(res) ? res : (res?.updates ?? []);
-      const map: Record<string, string> = {};
+      const map: Record<string, ModUpdateEntry> = {};
       for (const u of findings) {
         if (u && typeof u.fileName === 'string' && typeof u.latestVersion === 'string' && u.latestVersion) {
-          map[u.fileName] = u.latestVersion;
+          map[u.fileName] = u;
         }
       }
       setModUpdates(map);
@@ -205,25 +302,178 @@ export function InstanceDetailView({
     }
   }
 
+  async function waitForContentIdle(): Promise<ContentTaskSnapshot> {
+    for (let i = 0; i < 240; i += 1) {
+      const snap = await api.content.snapshot();
+      if (snap.status !== 'running') return snap;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    return api.content.snapshot();
+  }
+
+  async function applyModUpdates(targets: ModUpdateEntry[]) {
+    if (!targets.length) return;
+    setUpdatingMods(true);
+    try {
+      const loc = locationInfo ?? await api.content.location(req);
+      const loader = (loc.loader === 'fabric' || loc.loader === 'forge' || loc.loader === 'neoforge' || loc.loader === 'quilt')
+        ? loc.loader
+        : 'fabric';
+      let updatedCount = 0;
+      let failedCount = 0;
+      for (const item of targets) {
+        if (!item.projectId || !item.latestVersionId) {
+          failedCount += 1;
+          continue;
+        }
+        try {
+          const snap = await api.content.install({
+            gameDir: loc.gameDir,
+            provider: 'modrinth',
+            projectId: item.projectId,
+            versionId: item.latestVersionId,
+            minecraftVersion: loc.minecraftVersion,
+            loader,
+            kind: 'mod',
+            adoptFileName: item.fileName,
+            ...(item.installedVersionId ? { adoptVersionId: item.installedVersionId } : {})
+          });
+          onContentInstallStarted?.(snap);
+          const finalSnap = snap.status === 'running' ? await waitForContentIdle() : snap;
+          if (finalSnap.status === 'ready') {
+            updatedCount += 1;
+            setModUpdates((prev) => {
+              const next = { ...prev };
+              delete next[item.fileName];
+              return next;
+            });
+          } else {
+            failedCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        }
+      }
+      await reloadMods();
+      if (updatedCount > 0 && failedCount === 0) {
+        onNotify(`已原子更新 ${updatedCount} 个模组`);
+      } else if (updatedCount > 0) {
+        onNotify(`已更新 ${updatedCount} 个模组，${failedCount} 个失败`);
+      } else {
+        onNotify('模组更新未能完成，请检查网络或顶部进度提示');
+      }
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '模组更新失败'));
+    } finally {
+      setUpdatingMods(false);
+    }
+  }
+
+  async function openConfigPreview(relativePath: string) {
+    if (!api.instances.previewConfig) return;
+    setSelectedConfigPath(relativePath);
+    setLoadingConfig(true);
+    try {
+      const preview = await api.instances.previewConfig({ ...req, relativePath });
+      setConfigPreview(preview);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '读取配置文件失败'));
+      setConfigPreview(null);
+    } finally {
+      setLoadingConfig(false);
+    }
+  }
+
+  async function handleContentDrop(event: React.DragEvent) {
+    event.preventDefault();
+    setDropActive(false);
+    if (contentKind === 'config' || !api.instances.importLocalFiles) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (!files.length) return;
+    const filePaths = files
+      .map((f) => api.getPathForFile?.(f) || (f as File & { path?: string }).path || '')
+      .filter(Boolean);
+    if (!filePaths.length) {
+      onNotify('未能读取拖入文件的本地路径，请使用“打开文件夹”手动放入');
+      return;
+    }
+    const targetKind = contentKind === 'mods' ? 'mods' : contentKind === 'rp' ? 'resourcepacks' : 'shaderpacks';
+    await run(async () => {
+      const res = await api.instances.importLocalFiles!({ ...req, kind: targetKind, filePaths });
+      if (targetKind === 'mods') await reloadMods();
+      else if (targetKind === 'resourcepacks') setResourcePacks(await api.instances.listResourcePacks(req));
+      else setShaderPacks(await api.instances.listShaderPacks(req));
+
+      if (res.imported.length > 0 && res.skipped.length === 0) {
+        onNotify(`已导入 ${res.imported.length} 个文件到 ${targetKind}`);
+      } else if (res.imported.length > 0) {
+        onNotify(`已导入 ${res.imported.length} 个文件，跳过 ${res.skipped.length} 个（${res.skipped[0]?.reason ?? ''}）`);
+      } else {
+        onNotify(`未导入文件：${res.skipped[0]?.reason ?? '格式不匹配或已存在'}`);
+      }
+    });
+  }
+
+  async function searchLogsNow(e?: React.FormEvent) {
+    e?.preventDefault();
+    const q = logQuery.trim();
+    if (!q) {
+      setLogMatches(null);
+      return;
+    }
+    if (!api.launcher.searchLogs) return;
+    setSearchingLogs(true);
+    try {
+      const hits = await api.launcher.searchLogs({ ...req, query: q, limit: 120 });
+      setLogMatches(hits);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '搜索日志失败'));
+    } finally {
+      setSearchingLogs(false);
+    }
+  }
+
   const shownTitle = metadata?.displayName?.trim() || instance.versionName || instance.versionId;
+  const playtimeText = formatPlaytime(metadata?.totalPlaytimeSeconds);
   const enabledMods = mods.filter((m) => m.enabled).length;
+  const updatableCount = Object.keys(modUpdates).length;
   const memory = metadata?.customMaxMemoryMb ?? settings.maxMemoryMb;
   const javaShown = metadata?.customJavaPath || settings.javaPath;
   const knownJava = javaRuntimes.some((j) => j.path === customJavaPath);
+  const isoBadge = isolationBadge(locationInfo?.isolationMode);
+
+  const filteredMods = useMemo(() => {
+    const q = modQuery.trim().toLowerCase();
+    return mods.filter((m) => {
+      if (modFilter === 'enabled' && !m.enabled) return false;
+      if (modFilter === 'disabled' && m.enabled) return false;
+      if (modFilter === 'updatable' && !modUpdates[m.fileName]) return false;
+      if (!q) return true;
+      const primaryMeta = m.metadata?.mods?.[0];
+      const text = `${primaryMeta?.displayName ?? ''} ${primaryMeta?.modId ?? ''} ${m.name ?? ''} ${m.guessedName ?? ''} ${m.fileName}`.toLowerCase();
+      return text.includes(q);
+    });
+  }, [mods, modQuery, modFilter, modUpdates]);
+
+  const filteredConfigs = useMemo(() => {
+    const q = configQuery.trim().toLowerCase();
+    if (!q) return configs;
+    return configs.filter((c) => c.relativePath.toLowerCase().includes(q));
+  }, [configs, configQuery]);
 
   const contentRows: Array<{
     key: string;
     name: string;
     sub: string;
     version?: string;
-    updateTo?: string;
+    update?: ModUpdateEntry;
     size: number;
     enabled: boolean;
     toggle: () => Promise<void>;
     trash?: () => Promise<void>;
   }> =
     contentKind === 'mods'
-      ? mods.map((m) => {
+      ? filteredMods.map((m) => {
           const primaryMeta = m.metadata?.mods?.[0];
           const display = primaryMeta?.displayName?.trim() || m.name || m.guessedName || m.fileName;
           const ver = primaryMeta?.version?.trim() || m.version || m.guessedVersion || undefined;
@@ -232,7 +482,7 @@ export function InstanceDetailView({
             name: display,
             sub: m.fileName,
             version: ver,
-            updateTo: modUpdates[m.fileName],
+            update: modUpdates[m.fileName],
             size: m.sizeBytes,
             enabled: m.enabled,
             toggle: async () => {
@@ -246,25 +496,27 @@ export function InstanceDetailView({
             }
           };
         })
-      : (contentKind === 'rp' ? resourcePacks : shaderPacks).map((p) => ({
-          key: p.fileName,
-          name: p.fileName.replace(/\.zip$/i, ''),
-          sub: (p.type === 'folder' || p.isDirectory) ? '文件夹' : p.fileName,
-          size: p.sizeBytes,
-          enabled: p.enabled,
-          toggle: async () => {
-            if (contentKind === 'rp') {
-              await api.instances.toggleResourcePack({ ...req, fileName: p.fileName, enabled: !p.enabled });
-              setResourcePacks(await api.instances.listResourcePacks(req));
-            } else {
-              await api.instances.toggleShaderPack({ ...req, fileName: p.fileName, enabled: !p.enabled });
-              setShaderPacks(await api.instances.listShaderPacks(req));
+      : contentKind === 'rp' || contentKind === 'sp'
+        ? (contentKind === 'rp' ? resourcePacks : shaderPacks).map((p) => ({
+            key: p.fileName,
+            name: p.fileName.replace(/\.zip$/i, ''),
+            sub: (p.type === 'folder' || p.isDirectory) ? '文件夹' : p.fileName,
+            size: p.sizeBytes,
+            enabled: p.enabled,
+            toggle: async () => {
+              if (contentKind === 'rp') {
+                await api.instances.toggleResourcePack({ ...req, fileName: p.fileName, enabled: !p.enabled });
+                setResourcePacks(await api.instances.listResourcePacks(req));
+              } else {
+                await api.instances.toggleShaderPack({ ...req, fileName: p.fileName, enabled: !p.enabled });
+                setShaderPacks(await api.instances.listShaderPacks(req));
+              }
             }
-          }
-        }));
+          }))
+        : [];
 
-  const contentFolder = contentKind === 'mods' ? 'mods' : contentKind === 'rp' ? 'resourcepacks' : 'shaderpacks';
-  const contentNoun = contentKind === 'mods' ? '模组' : contentKind === 'rp' ? '材质包' : '光影';
+  const contentFolder = contentKind === 'mods' ? 'mods' : contentKind === 'rp' ? 'resourcepacks' : contentKind === 'sp' ? 'shaderpacks' : 'config';
+  const contentNoun = contentKind === 'mods' ? '模组' : contentKind === 'rp' ? '材质包' : contentKind === 'sp' ? '光影' : '配置文件';
 
   return (
     <div className="cd-view" data-testid="view-instance-detail">
@@ -274,13 +526,27 @@ export function InstanceDetailView({
             <button type="button" onClick={onBack}>实例</button>
             <span>/</span>
           </nav>
-          <h1 className="cd-title truncate">{shownTitle}</h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <h1 className="cd-title truncate">{shownTitle}</h1>
+            <Badge tone={isoBadge.tone}>{isoBadge.label}</Badge>
+          </div>
           <p className="cd-subline num">
             {loaderLabel(instance.loaderType)} · Minecraft {instance.minecraftVersion}
             {instance.requiredJavaMajor ? ` · Java ${instance.requiredJavaMajor}+` : ''} · 上次游玩 {formatLastPlayed(metadata?.lastPlayedAt)}
+            {playtimeText ? ` · 累计 ${playtimeText}` : ''}
           </p>
         </div>
         <div className="cd-actions">
+          <Button
+            variant="ghost"
+            disabled={busy}
+            title={metadata?.favorite ? '取消星标置顶' : '设为星标置顶'}
+            aria-label={metadata?.favorite ? '取消星标置顶' : '设为星标置顶'}
+            onClick={() => void toggleFavorite()}
+          >
+            <Star size={15} weight={metadata?.favorite ? 'fill' : 'regular'} style={metadata?.favorite ? { color: 'var(--accent)' } : undefined} />
+            <span>{metadata?.favorite ? '已星标' : '星标'}</span>
+          </Button>
           <Button onClick={() => void openDir(() => api.launcher.openInstanceGameDirectory(req), '无法打开游戏目录')}>
             <FolderOpen size={15} />
             <span>打开目录</span>
@@ -318,7 +584,7 @@ export function InstanceDetailView({
             <div>
               <div className="cd-strip-label">加载器</div>
               <div className="cd-strip-value">{loaderLabel(instance.loaderType)}</div>
-              <div className="cd-strip-note">{instance.hasMods ? '含 mods 文件夹' : '无模组'}</div>
+              <div className="cd-strip-note">{playtimeText ? `已游玩 ${playtimeText}` : instance.hasMods ? '含 mods 文件夹' : '无模组'}</div>
             </div>
             <div>
               <div className="cd-strip-label">内存上限</div>
@@ -350,6 +616,15 @@ export function InstanceDetailView({
                   placeholder={instance.versionId}
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
+                />
+              </label>
+              <label className="cd-field">
+                <span>实例备注（可选）</span>
+                <input
+                  className="cd-input"
+                  placeholder="记录服务器地址、整合包用途或注意事项"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
                 />
               </label>
               <label className="cd-field">
@@ -492,21 +767,34 @@ export function InstanceDetailView({
                     onNotify(`已导出 ${shortPath(outputPath, 1)}`);
                   })}>导出</Button>
                 </div>
-                <div className="cd-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="cd-cell-title">实例游戏目录</div>
-                    <div className="cd-cell-sub">为外部导入的模组实例指定独立目录或共享 .minecraft 目录</div>
+                <div className="cd-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                    <div className="cd-cell-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span>版本隔离与游戏目录</span>
+                      <Badge tone={isoBadge.tone}>{isoBadge.label}</Badge>
+                    </div>
+                    <div className="cd-cell-sub code truncate" title={locationInfo?.gameDir ?? instance.versionPath}>
+                      {shortPath(locationInfo?.gameDir ?? instance.versionPath, 3)}
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                  <div style={{ display: 'flex', gap: 6, flex: 'none', flexWrap: 'wrap' }}>
                     <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
                       await api.games.setGameDirectory({ ...req, gameDir: instance.versionPath });
+                      await reloadLocation();
                       await onRefresh();
-                      onNotify('已设为独立版本目录');
+                      onNotify('已设为独立版本目录（版本隔离）');
                     })}>独立目录</Button>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
+                      await api.games.setGameDirectory({ ...req, gameDir: settings.minecraftRoot });
+                      await reloadLocation();
+                      await onRefresh();
+                      onNotify('已切换为共享 .minecraft 根目录');
+                    })}>共享目录</Button>
                     <Button size="sm" disabled={busy} onClick={() => void run(async () => {
                       const picked = await api.dialogs.selectDirectory();
                       if (!picked) return;
                       await api.games.setGameDirectory({ ...req, gameDir: picked });
+                      await reloadLocation();
                       await onRefresh();
                       onNotify(`已绑定游戏目录 ${shortPath(picked, 2)}`);
                     })}>选择目录</Button>
@@ -553,8 +841,21 @@ export function InstanceDetailView({
       )}
 
       {tab === 'content' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="cd-panel-head" style={{ margin: 0 }}>
+        <section
+          className={dropActive ? 'is-drop-active' : undefined}
+          style={{ display: 'flex', flexDirection: 'column', gap: 16, borderRadius: 10 }}
+          onDragOver={(e) => {
+            if (contentKind === 'config') return;
+            e.preventDefault();
+            if (!dropActive) setDropActive(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+            setDropActive(false);
+          }}
+          onDrop={(e) => void handleContentDrop(e)}
+        >
+          <div className="cd-panel-head" style={{ margin: 0, flexWrap: 'wrap', gap: 10 }}>
             <Segment
               label="内容类型"
               value={contentKind}
@@ -562,15 +863,26 @@ export function InstanceDetailView({
               items={[
                 { id: 'mods', label: `模组 ${mods.length}` },
                 { id: 'rp', label: `材质包 ${resourcePacks.length}` },
-                { id: 'sp', label: `光影 ${shaderPacks.length}` }
+                { id: 'sp', label: `光影 ${shaderPacks.length}` },
+                { id: 'config', label: `配置 ${configs.length}` }
               ]}
             />
             <div className="cd-actions">
               {contentKind === 'mods' && (
                 <>
                   <span className="muted num">已启用 {enabledMods} / {mods.length}</span>
+                  {updatableCount > 0 && (
+                    <Button
+                      size="sm"
+                      variant="accent"
+                      disabled={busy || updatingMods}
+                      onClick={() => void applyModUpdates(Object.values(modUpdates))}
+                    >
+                      {updatingMods ? '更新中…' : `全部更新 (${updatableCount})`}
+                    </Button>
+                  )}
                   {api.instances.checkModUpdates && mods.length > 0 && (
-                    <Button size="sm" disabled={busy || checkingUpdates} onClick={() => void checkUpdates()}>
+                    <Button size="sm" disabled={busy || checkingUpdates || updatingMods} onClick={() => void checkUpdates()}>
                       {checkingUpdates ? '检查中…' : '检查更新'}
                     </Button>
                   )}
@@ -581,65 +893,196 @@ export function InstanceDetailView({
               </Button>
             </div>
           </div>
-          {contentRows.length === 0 ? (
-            <p className="cd-empty" style={{ margin: 0 }}>
-              这个实例还没有{contentNoun}。把文件放进 {contentFolder} 文件夹，或在下载页搜索安装。
-            </p>
-          ) : (
-            <table className="cd-table">
-              <colgroup>
-                <col style={{ width: '46%' }} />
-                <col style={{ width: '20%' }} />
-                <col style={{ width: '14%' }} />
-                <col style={{ width: '10%' }} />
-                <col style={{ width: '10%' }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>名称</th>
-                  <th>版本</th>
-                  <th className="num">大小</th>
-                  <th className="num">启用</th>
-                  <th aria-label="操作" />
-                </tr>
-              </thead>
-              <tbody>
-                {contentRows.map((row) => (
-                  <tr key={row.key}>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <span className="cd-cell-title truncate" style={row.enabled ? undefined : { color: 'var(--muted)' }}>{row.name}</span>
-                        {row.updateTo && <Badge tone="accent">可更新 {row.updateTo}</Badge>}
-                      </div>
-                      <div className="cd-cell-sub truncate">{row.sub}</div>
-                    </td>
-                    <td className="num muted">{row.version ?? '—'}</td>
-                    <td className="num muted">{formatBytes(row.size)}</td>
-                    <td className="num">
-                      <ToggleSwitch
-                        label={`${row.enabled ? '停用' : '启用'} ${row.name}`}
-                        checked={row.enabled}
-                        disabled={busy}
-                        onChange={() => void run(row.toggle)}
-                      />
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      {row.trash && (
-                        <button
-                          type="button"
-                          className="cd-text-action"
-                          style={{ color: 'var(--muted)' }}
-                          disabled={busy}
-                          onClick={() => void run(row.trash!)}
-                        >
-                          移除
-                        </button>
-                      )}
-                    </td>
-                  </tr>
+
+          {contentKind === 'mods' && duplicateMods.length > 0 && (
+            <div className="cd-notice cd-notice--warning" role="alert">
+              <Warning size={16} style={{ flex: 'none' }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600 }}>检测到 {duplicateMods.length} 组重复模组，启动游戏时可能会崩溃</div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                  {duplicateMods.map((d) => `${d.normalizedName}（${d.files.join(' / ')}）`).join('；')}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {contentKind === 'mods' && mods.length > 0 && (
+            <div className="cd-filter-row">
+              <label className="cd-search" style={{ width: 260 }}>
+                <MagnifyingGlass size={14} />
+                <input
+                  className="cd-input"
+                  aria-label="筛选已安装模组"
+                  placeholder="搜索模组名称或文件名"
+                  value={modQuery}
+                  onChange={(e) => setModQuery(e.target.value)}
+                />
+              </label>
+              <div className="cd-chip-row" role="group" aria-label="按状态筛选模组">
+                {(
+                  [
+                    ['all', `全部 ${mods.length}`],
+                    ['enabled', `已启用 ${enabledMods}`],
+                    ['disabled', `已停用 ${mods.length - enabledMods}`],
+                    ...(updatableCount > 0 ? [['updatable', `可更新 ${updatableCount}`] as const] : [])
+                  ] as ReadonlyArray<readonly [ModFilter, string]>
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`cd-chip ${modFilter === id ? 'is-active' : ''}`}
+                    aria-pressed={modFilter === id}
+                    onClick={() => setModFilter(id)}
+                  >
+                    {label}
+                  </button>
                 ))}
-              </tbody>
-            </table>
+              </div>
+            </div>
+          )}
+
+          {contentKind === 'config' ? (
+            configs.length === 0 ? (
+              <p className="cd-empty" style={{ margin: 0 }}>
+                当前实例尚未生成配置文件。启动一次游戏后，config 目录下的 .toml / .json / .cfg 文件会出现在这里。
+              </p>
+            ) : (
+              <div className="cd-config-layout">
+                <div className="cd-panel" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <label className="cd-search" style={{ width: '100%' }}>
+                    <MagnifyingGlass size={14} />
+                    <input
+                      className="cd-input"
+                      aria-label="搜索配置文件"
+                      placeholder="筛选配置文件路径"
+                      value={configQuery}
+                      onChange={(e) => setConfigQuery(e.target.value)}
+                    />
+                  </label>
+                  <div className="cd-config-list">
+                    {filteredConfigs.map((cfg) => (
+                      <button
+                        key={cfg.relativePath}
+                        type="button"
+                        className={`cd-config-item ${selectedConfigPath === cfg.relativePath ? 'is-active' : ''}`}
+                        onClick={() => void openConfigPreview(cfg.relativePath)}
+                      >
+                        <span className="truncate code" title={cfg.relativePath}>{cfg.relativePath}</span>
+                        <span className="faint num" style={{ fontSize: 11 }}>{formatBytes(cfg.sizeBytes)}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="cd-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+                  {configPreview ? (
+                    <>
+                      <div className="cd-panel-head" style={{ margin: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <span className="cd-cell-title code truncate" title={configPreview.relativePath}>{configPreview.relativePath}</span>
+                          {configPreview.hasSensitiveFields && <Badge tone="warning">敏感字段已脱敏</Badge>}
+                        </div>
+                        {api.instances.backupConfig && (
+                          <Button
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void run(async () => {
+                              const res = await api.instances.backupConfig!({ ...req, relativePath: configPreview.relativePath });
+                              onNotify(`已备份配置到 ${shortPath(res.backupPath, 2)}`);
+                            })}
+                          >
+                            备份此配置
+                          </Button>
+                        )}
+                      </div>
+                      <pre className="cd-log" style={{ maxHeight: 420 }}>{configPreview.content}</pre>
+                    </>
+                  ) : (
+                    <p className="cd-empty" style={{ margin: 0 }}>
+                      {loadingConfig ? '正在读取配置文件…' : '从左侧选择一个配置文件进行安全预览与备份。'}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )
+          ) : contentRows.length === 0 ? (
+            <div className="cd-empty" style={{ margin: 0 }}>
+              {contentKind === 'mods' && mods.length > 0
+                ? '没有符合当前筛选条件的模组。'
+                : `这个实例还没有${contentNoun}。可直接把 ${contentKind === 'mods' ? '.jar' : '.zip'} 文件拖入此处，或在下载页搜索安装。`}
+            </div>
+          ) : (
+            <>
+              <table className="cd-table">
+                <colgroup>
+                  <col style={{ width: '44%' }} />
+                  <col style={{ width: '18%' }} />
+                  <col style={{ width: '12%' }} />
+                  <col style={{ width: '10%' }} />
+                  <col style={{ width: '16%' }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>版本</th>
+                    <th className="num">大小</th>
+                    <th className="num">启用</th>
+                    <th aria-label="操作" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {contentRows.map((row) => (
+                    <tr key={row.key}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <span className="cd-cell-title truncate" style={row.enabled ? undefined : { color: 'var(--muted)' }}>{row.name}</span>
+                          {row.update && <Badge tone="accent">可更新 {row.update.latestVersion}</Badge>}
+                        </div>
+                        <div className="cd-cell-sub truncate">{row.sub}</div>
+                      </td>
+                      <td className="num muted">{row.version ?? '—'}</td>
+                      <td className="num muted">{formatBytes(row.size)}</td>
+                      <td className="num">
+                        <ToggleSwitch
+                          label={`${row.enabled ? '停用' : '启用'} ${row.name}`}
+                          checked={row.enabled}
+                          disabled={busy || updatingMods}
+                          onChange={() => void run(row.toggle)}
+                        />
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                          {row.update && (
+                            <button
+                              type="button"
+                              className="cd-text-action"
+                              disabled={busy || updatingMods}
+                              onClick={() => void applyModUpdates([row.update!])}
+                            >
+                              更新
+                            </button>
+                          )}
+                          {row.trash && (
+                            <button
+                              type="button"
+                              className="cd-text-action"
+                              style={{ color: 'var(--muted)' }}
+                              disabled={busy || updatingMods}
+                              onClick={() => void run(row.trash!)}
+                            >
+                              移除
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="cd-drop-hint">
+                <UploadSimple size={13} />
+                <span>支持直接拖入本地 {contentKind === 'mods' ? '.jar 模组' : '.zip 压缩包'} 到此处自动安装</span>
+              </div>
+            </>
           )}
 
           {contentKind === 'mods' && trashedMods.length > 0 && (
@@ -682,16 +1125,35 @@ export function InstanceDetailView({
       )}
 
       {tab === 'saves' && (
-        <section>
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="cd-panel-head" style={{ margin: 0 }}>
+            <span className="muted num">共 {saves.length} 个世界存档</span>
+            <div className="cd-actions">
+              {api.instances.restoreSave && (
+                <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+                  const backupPath = await api.dialogs.selectFile([{ name: '存档备份 (.zip)', extensions: ['zip'] }]);
+                  if (!backupPath) return;
+                  const restored = await api.instances.restoreSave!({ ...req, backupPath, overwrite: false });
+                  await reloadSaves();
+                  onNotify(`已从备份还原存档 ${restored.saveName}`);
+                })}>
+                  从备份还原
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: 'saves' }), '无法打开存档文件夹')}>
+                打开存档文件夹
+              </Button>
+            </div>
+          </div>
           {saves.length === 0 ? (
-            <p className="cd-empty" style={{ margin: 0 }}>这个实例还没有存档。进入游戏创建世界后会出现在这里。</p>
+            <p className="cd-empty" style={{ margin: 0 }}>这个实例还没有存档。进入游戏创建世界后会出现在这里，也可从上方还原备份。</p>
           ) : (
             <table className="cd-table">
               <colgroup>
-                <col style={{ width: '50%' }} />
-                <col style={{ width: '22%' }} />
-                <col style={{ width: '14%' }} />
-                <col style={{ width: '14%' }} />
+                <col style={{ width: '42%' }} />
+                <col style={{ width: '20%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '26%' }} />
               </colgroup>
               <thead>
                 <tr>
@@ -707,14 +1169,72 @@ export function InstanceDetailView({
                     <td>
                       <div className="cd-cell-title truncate">{s.levelName || s.saveName}</div>
                       <div className="cd-cell-sub truncate">saves/{s.folderName || s.saveName}</div>
+                      {copySaveTarget === s.saveName && (
+                        <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                          <input
+                            className="cd-input"
+                            style={{ height: 30 }}
+                            placeholder={`${s.saveName}-copy`}
+                            value={copySaveName}
+                            onChange={(e) => setCopySaveName(e.target.value)}
+                            disabled={busy}
+                          />
+                          <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(async () => {
+                            const newSaveName = copySaveName.trim() || `${s.saveName}-copy`;
+                            await api.instances.copySave?.({ ...req, saveName: s.saveName, newSaveName });
+                            setCopySaveTarget(null);
+                            setCopySaveName('');
+                            await reloadSaves();
+                            onNotify(`已克隆存档为 ${newSaveName}`);
+                          })}>确认</Button>
+                          <Button size="sm" variant="ghost" onClick={() => setCopySaveTarget(null)}>取消</Button>
+                        </div>
+                      )}
                     </td>
                     <td className="num muted">{formatLastPlayed(s.lastModified || s.lastPlayed)}</td>
                     <td className="num muted">{formatBytes(s.sizeBytes)}</td>
                     <td style={{ textAlign: 'right' }}>
-                      <button type="button" className="cd-text-action" disabled={busy} onClick={() => void run(async () => {
-                        const out = await api.instances.backupSave({ ...req, saveName: s.saveName });
-                        onNotify(`已备份 ${s.saveName} 到 ${shortPath(out.backupPath, 2)}`);
-                      })}>备份</button>
+                      {confirmTrashSave === s.saveName ? (
+                        <div style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            className="cd-text-action"
+                            style={{ color: 'var(--negative)' }}
+                            disabled={busy}
+                            onClick={() => void run(async () => {
+                              await api.instances.trashSave?.({ ...req, saveName: s.saveName, confirm: true });
+                              setConfirmTrashSave(null);
+                              await reloadSaves();
+                              onNotify(`已将存档 ${s.saveName} 移入回收站`);
+                            })}
+                          >
+                            确认移入回收站
+                          </button>
+                          <button type="button" className="cd-text-action" style={{ color: 'var(--muted)' }} onClick={() => setConfirmTrashSave(null)}>
+                            取消
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'inline-flex', gap: 12, alignItems: 'center' }}>
+                          <button type="button" className="cd-text-action" disabled={busy} onClick={() => void run(async () => {
+                            const out = await api.instances.backupSave({ ...req, saveName: s.saveName });
+                            onNotify(`已备份 ${s.saveName} 到 ${shortPath(out.backupPath, 2)}`);
+                          })}>备份</button>
+                          {api.instances.copySave && (
+                            <button type="button" className="cd-text-action" style={{ color: 'var(--muted)' }} disabled={busy} onClick={() => {
+                              setCopySaveTarget(s.saveName);
+                              setCopySaveName(`${s.saveName}-copy`);
+                              setConfirmTrashSave(null);
+                            }}>克隆</button>
+                          )}
+                          {api.instances.trashSave && (
+                            <button type="button" className="cd-text-action" style={{ color: 'var(--muted)' }} disabled={busy} onClick={() => {
+                              setConfirmTrashSave(s.saveName);
+                              setCopySaveTarget(null);
+                            }}>移除</button>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -733,12 +1253,38 @@ export function InstanceDetailView({
                 打开日志文件夹
               </button>
             </div>
-            <pre className="cd-log">{logs.length ? logs.slice(-80).join('\n') : '还没有日志。启动一次游戏后会在这里显示最后 80 行。'}</pre>
+            {api.launcher.searchLogs && (
+              <form className="cd-filter-row" style={{ marginBottom: 10 }} onSubmit={(e) => void searchLogsNow(e)}>
+                <label className="cd-search" style={{ flex: 1, width: 'auto' }}>
+                  <MagnifyingGlass size={14} />
+                  <input
+                    className="cd-input"
+                    aria-label="搜索日志关键词"
+                    placeholder="在日志与崩溃报告中搜索关键词（如 Exception、Mixin）"
+                    value={logQuery}
+                    onChange={(e) => setLogQuery(e.target.value)}
+                  />
+                </label>
+                <Button size="sm" type="submit" disabled={searchingLogs}>{searchingLogs ? '搜索中…' : '搜索'}</Button>
+                {logMatches !== null && (
+                  <Button size="sm" variant="ghost" onClick={() => { setLogQuery(''); setLogMatches(null); }}>清除</Button>
+                )}
+              </form>
+            )}
+            {logMatches !== null ? (
+              <pre className="cd-log">
+                {logMatches.length > 0
+                  ? logMatches.map((m) => `[${m.source}:${m.lineNumber}] ${m.line}`).join('\n')
+                  : `未在日志或崩溃报告中匹配到“${logQuery.trim()}”。`}
+              </pre>
+            ) : (
+              <pre className="cd-log">{logs.length ? logs.slice(-80).join('\n') : '还没有日志。启动一次游戏后会在这里显示最后 80 行。'}</pre>
+            )}
           </section>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <section className="cd-panel" aria-labelledby="crash-title">
-              <h2 className="cd-section-title" id="crash-title">崩溃诊断</h2>
-              <p className="cd-subline" style={{ marginBottom: 12 }}>在本机分析日志与崩溃报告，不上传任何内容。</p>
+              <h2 className="cd-section-title" id="crash-title">崩溃诊断与导出</h2>
+              <p className="cd-subline" style={{ marginBottom: 12 }}>在本机分析日志与崩溃报告，也可导出自动脱敏的诊断 ZIP 方便排查问题。</p>
               {analysis ? (
                 <div style={{ marginBottom: 12 }}>
                   <div className="cd-cell-title">{analysis.summary}</div>
@@ -747,14 +1293,20 @@ export function InstanceDetailView({
                   </ul>
                 </div>
               ) : null}
-              <div className="cd-actions">
+              <div className="cd-actions" style={{ flexWrap: 'wrap' }}>
                 <Button size="sm" disabled={busy} onClick={() => void run(async () => {
                   setAnalysis(await api.launcher.analyzeCrash({ ...req, kind: 'latest-log' }));
                 })}>{analysis ? '重新分析日志' : '分析最新日志'}</Button>
                 {crashReports.length > 0 && (
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
                     setAnalysis(await api.launcher.analyzeCrash({ ...req, kind: 'crash-report', fileName: crashReports[0]!.fileName }));
-                  })}>分析最新崩溃报告（{formatIsoDate(crashReports[0]!.modifiedAt)}）</Button>
+                  })}>分析崩溃报告（{formatIsoDate(crashReports[0]!.modifiedAt)}）</Button>
+                )}
+                {api.launcher.exportDiagnostics && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
+                    const out = await api.launcher.exportDiagnostics!(req);
+                    onNotify(`已导出脱敏诊断包 ${out.fileName}（共 ${out.includedFiles.length} 项）`);
+                  })}>导出诊断包</Button>
                 )}
               </div>
             </section>

@@ -6,8 +6,10 @@ import { readBackupArchiveEntries } from '../src/desktop/backupService.js';
 import { resolveStableLauncherPath } from '../src/desktop/launcherShortcutMigration.js';
 import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
 import { ContentTranslator, isPredominantlyChinese } from '../src/launcher/content/contentTranslator.js';
-import { sanitizeInstanceId } from '../apps/desktop/renderer/src/format.js';
+import { contentSearchSchema } from '../src/desktop/launcherContentSchemas.js';
+import { formatPlaytime, sanitizeInstanceId } from '../apps/desktop/renderer/src/format.js';
 import { analyzeCrashLocally } from '../src/launcher/crashAnalyzer.js';
+import { instanceMetadataSchema } from '../src/launcher/instanceMetadata.js';
 import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
 import { createDefaultMultiplayerKernel } from '../src/multiplayer/kernel/createDefaultKernel.js';
@@ -316,5 +318,30 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(sanitizeInstanceId('机械动力整合包', 'pack-123')).toBe('pack-123');
     expect(sanitizeInstanceId('...', 'pack-456')).toBe('pack-456');
     expect(sanitizeInstanceId('Create: Above & Beyond', 'fallback')).toBe('Create-Above-Beyond');
+  });
+
+  it('supports versionIsolationMode coercion, playtime formatting, and content sortBy/category schemas', () => {
+    expect(launcherSettingsSchema.parse({}).versionIsolationMode).toBe('all');
+    expect(launcherSettingsSchema.parse({ versionIsolationMode: 'modded' }).versionIsolationMode).toBe('modded');
+    expect(launcherSettingsSchema.parse({ versionIsolationMode: 'off' }).versionIsolationMode).toBe('off');
+    expect(launcherSettingsSchema.parse({ versionIsolationMode: 'invalid' }).versionIsolationMode).toBe('all');
+
+    const parsedMeta = instanceMetadataSchema.parse({ versionId: '1.20.1', totalPlaytimeSeconds: 5400 });
+    expect(parsedMeta.totalPlaytimeSeconds).toBe(5400);
+    expect(formatPlaytime(0)).toBe('');
+    expect(formatPlaytime(30)).toBe('< 1 分钟');
+    expect(formatPlaytime(1800)).toBe('30 分钟');
+    expect(formatPlaytime(5400)).toBe('1.5 小时');
+    expect(formatPlaytime(400_000)).toBe('111 小时');
+
+    const search = contentSearchSchema.parse({
+      provider: 'modrinth',
+      kind: 'mod',
+      query: 'sodium',
+      sortBy: 'updated',
+      category: 'optimization'
+    });
+    expect(search.sortBy).toBe('updated');
+    expect(search.category).toBe('optimization');
   });
 });

@@ -34,7 +34,8 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     gameWindowWidth: 1280,
     gameWindowHeight: 720,
     selectedVersionId: 'Fabric 1.20.1',
-    authMode: 'offline'
+    authMode: 'offline',
+    versionIsolationMode: 'all'
   };
 
   const ROOT = 'C:\\Games\\CraftDeck\\.minecraft';
@@ -91,6 +92,7 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     iconPath: '',
     tags: [],
     lastPlayedAt,
+    totalPlaytimeSeconds: 0,
     favorite: false,
     customJavaPath: '',
     customJvmArgs: '',
@@ -100,10 +102,10 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     ...extra
   });
   let metadata: Record<string, InstanceMetadata> = {
-    'Fabric 1.20.1': meta('Fabric 1.20.1', daysAgo(0, 20)),
-    '1.21.4': meta('1.21.4', daysAgo(3)),
-    '暮色森林整合包': meta('暮色森林整合包', daysAgo(1), { customMaxMemoryMb: 6144, favorite: true }),
-    'NeoForge 1.21.1': meta('NeoForge 1.21.1', daysAgo(12)),
+    'Fabric 1.20.1': meta('Fabric 1.20.1', daysAgo(0, 20), { totalPlaytimeSeconds: 45_000, notes: '日常生存与光影测试' }),
+    '1.21.4': meta('1.21.4', daysAgo(3), { totalPlaytimeSeconds: 12_600 }),
+    '暮色森林整合包': meta('暮色森林整合包', daysAgo(1), { customMaxMemoryMb: 6144, favorite: true, totalPlaytimeSeconds: 118_800, notes: '和朋友联机开荒用' }),
+    'NeoForge 1.21.1': meta('NeoForge 1.21.1', daysAgo(12), { totalPlaytimeSeconds: 5_400 }),
     'Forge 1.12.2': meta('Forge 1.12.2', '')
   };
 
@@ -288,7 +290,14 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     content: {
       location: async (req) => {
         const inst = instances.find((i) => i.versionId === req.versionId);
-        return { gameDir: `${req.minecraftRoot}\\versions\\${req.versionId}`, minecraftVersion: inst?.minecraftVersion ?? '1.20.1', loader: inst?.loaderType ?? 'fabric' };
+        const mode = settings.versionIsolationMode ?? 'all';
+        const isolated = mode === 'all' || (mode === 'modded' && inst?.loaderType !== 'vanilla');
+        return {
+          gameDir: isolated ? `${req.minecraftRoot}\\versions\\${req.versionId}` : req.minecraftRoot,
+          minecraftVersion: inst?.minecraftVersion ?? '1.20.1',
+          loader: inst?.loaderType ?? 'fabric',
+          isolationMode: isolated ? 'isolated' : 'shared'
+        };
       },
       search: async (req) => {
         const provider = req.provider === 'all' ? 'modrinth' : req.provider;
@@ -423,6 +432,10 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       openInstanceGameDirectory: async () => '',
       openInstanceContentDir: async () => '',
       tailLatestLog: async () => ['[12:00:00] [main/INFO]: Environment initialized.'],
+      searchLogs: async ({ query }) =>
+        query.trim()
+          ? [{ source: 'latest.log', lineNumber: 42, line: `[12:00:05] [main/INFO]: Matched "${query.trim()}" in preview log.` }]
+          : [],
       listCrashReports: async () => [],
       analyzeCrash: async () => ({
         summary: '未发现明显崩溃异常。',
@@ -430,6 +443,11 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         suggestions: ['如游戏仍闪退，可点击一键修复校验依赖完整性'],
         evidenceLines: [],
         truncated: false
+      }),
+      exportDiagnostics: async ({ versionId }) => ({
+        packagePath: `C:\\Games\\CraftDeck\\diagnostics\\diag-${versionId}.zip`,
+        fileName: `diag-${versionId}.zip`,
+        includedFiles: ['summary.json', 'latest.log', 'mods.json']
       })
     },
     instances: {
@@ -451,6 +469,10 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       backup: async () => ({ backupPath: 'C:\\Games\\CraftDeck\\backups\\sample.zip' }),
       restore: async () => ({ restored: true }),
       exportMrpack: async ({ outputPath }) => ({ outputPath }),
+      importLocalFiles: async ({ filePaths }) => ({
+        imported: filePaths.map((p) => p.split(/[\\/]/).pop() || p),
+        skipped: []
+      }),
       listMods: async () => ({
         mods: [
           { fileName: 'fabric-api-0.92.3+1.20.1.jar', filePath: 'fabric-api.jar', enabled: true, modId: 'fabric-api', name: 'Fabric API', version: '0.92.3', sizeBytes: 2_180_000 },
@@ -467,12 +489,30 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       toggleResourcePack: async () => ({}),
       listShaderPacks: async () => [],
       toggleShaderPack: async () => ({}),
+      listConfigs: async () => [
+        { relativePath: 'config/sodium-options.json', filePath: 'C:\\config\\sodium-options.json', extension: '.json', sizeBytes: 1840, modifiedAt: daysAgo(1), hasSensitiveFields: false },
+        { relativePath: 'config/iris.properties', filePath: 'C:\\config\\iris.properties', extension: '.properties', sizeBytes: 512, modifiedAt: daysAgo(2), hasSensitiveFields: false }
+      ],
+      previewConfig: async ({ relativePath }) => ({
+        relativePath,
+        filePath: `C:\\${relativePath}`,
+        extension: '.json',
+        sizeBytes: 1840,
+        modifiedAt: daysAgo(1),
+        hasSensitiveFields: false,
+        content: '{\n  "quality": {\n    "weather_quality": "DEFAULT",\n    "leaves_quality": "FANCY"\n  },\n  "performance": {\n    "chunk_builder_threads": 0\n  }\n}\n',
+        truncated: false
+      }),
+      backupConfig: async ({ relativePath }) => ({ relativePath, backupPath: `C:\\backups\\${relativePath.replace(/\//g, '_')}` }),
       listSaves: async () => [
         { saveName: '生存一周目', savePath: 'C:\\saves\\生存一周目', levelName: '生存一周目', lastPlayed: daysAgo(0, 20), sizeBytes: 182_400_000 },
         { saveName: '红石实验', savePath: 'C:\\saves\\红石实验', levelName: '红石实验', lastPlayed: daysAgo(6), sizeBytes: 24_100_000 },
         { saveName: 'New World', savePath: 'C:\\saves\\New World', levelName: 'New World', lastPlayed: daysAgo(30), sizeBytes: 14_500_000 }
       ],
+      copySave: async ({ newSaveName }) => ({ saveName: newSaveName, savePath: `C:\\saves\\${newSaveName}` }),
+      trashSave: async ({ saveName }) => ({ saveName, trashPath: `C:\\trash\\${saveName}` }),
       backupSave: async () => ({ backupPath: 'C:\\backups\\world.zip' }),
+      restoreSave: async ({ restoreSaveName }) => ({ saveName: restoreSaveName || 'Restored World', savePath: 'C:\\saves\\Restored World' }),
       shortcutSupport: async () => ({ supported: true }),
       createShortcut: async () => ({ ok: true, shortcutPath: 'C:\\Users\\Demo\\Desktop\\CraftDeck.lnk' }),
       startupSelection: async () => ({ instanceId: null })
