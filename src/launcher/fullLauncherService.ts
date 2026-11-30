@@ -20,6 +20,8 @@ import { PackCoordinator } from './content/packCoordinator.js';
 import { assertRegularDirectory, ContentError } from './content/contentHttp.js';
 import { AuthlibInjectorProvider } from './authlibInjector.js';
 import { readLauncherSettings, saveLauncherSettings, validateJavaPath } from './launcherSettings.js';
+import { discoverJavaRuntimes } from './javaRuntimeManager.js';
+import { pickBestJavaRuntime } from './runtimeAdvisor.js';
 import { validateInstanceVersionId, readInstanceMetadataStore, updateInstanceMetadata } from './instanceMetadata.js';
 import { mergeInstanceLaunchSettings } from './instanceManager.js';
 import { parseInstalledVersion } from './versionParser.js';
@@ -231,7 +233,14 @@ export class FullLauncherService {
       if (record) await this.assertManagedReady(record);
       const metadata = (await readInstanceMetadataStore(this.options.instancesPath)).instances[id];
       const explicitPayloadJava = payload.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
-      const resolvedJava = metadata?.customJavaPath || explicitPayloadJava || record?.javaPath || payload.javaPath || settings.javaPath;
+      let resolvedJava = metadata?.customJavaPath || explicitPayloadJava || record?.javaPath || payload.javaPath || settings.javaPath;
+      if (!resolvedJava.trim()) {
+        const discovered = await discoverJavaRuntimes().catch(() => []);
+        resolvedJava = pickBestJavaRuntime(version.minecraftVersion, discovered)?.path ?? '';
+      }
+      if (!resolvedJava.trim()) {
+        throw new ContentError('launcher_java_required', '未检测到可用的 Java 运行时，请先安装或在设置中选择 Java。');
+      }
       const base = { ...settings, minecraftRoot: root, selectedVersionId: id,
         javaPath: resolvedJava };
       const launchSettings = mergeInstanceLaunchSettings(base, metadata); validateJavaPath(launchSettings.javaPath);

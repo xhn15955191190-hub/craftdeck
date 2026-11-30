@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Play, Stop } from '@phosphor-icons/react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
+import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type {
   LauncherSettings,
   LauncherVersionInfo,
@@ -13,7 +14,8 @@ import type {
 } from '../../../../../src/launcher/preLaunchHealthCheck.js';
 import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
 import { Button, Dot, EmptyState, type Tone } from '../components/UiPrimitives.js';
-import { formatClock, formatLastPlayed, formatMb, loaderLabel } from '../format.js';
+import { formatErrorMessage } from '../errors.js';
+import { formatClock, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
 
 type ReadinessCell = {
   key: string;
@@ -40,10 +42,13 @@ export function HomeView({
   launchStatus,
   healthCheck,
   accounts,
+  javaRuntimes = [],
   metadata = {},
   onSelectInstance,
   onNavigate,
   onOpenInstanceDetail,
+  onPickRoot,
+  onOpenAccountDrawer,
   onNotify,
   onRefresh
 }: {
@@ -53,10 +58,13 @@ export function HomeView({
   launchStatus: MinecraftLauncherSnapshot;
   healthCheck: PreLaunchHealthCheckResult | null;
   accounts?: LauncherAccountCatalog | null;
+  javaRuntimes?: JavaRuntimeInfo[];
   metadata?: Record<string, InstanceMetadata>;
   onSelectInstance: (versionId: string) => Promise<void>;
   onNavigate: (tab: NavTabId) => void;
   onOpenInstanceDetail: (versionId: string) => void;
+  onPickRoot?: () => void;
+  onOpenAccountDrawer?: () => void;
   onNotify: (msg: string) => void;
   onRefresh: () => Promise<void>;
 }) {
@@ -64,23 +72,76 @@ export function HomeView({
 
   const selected = instances.find((item) => item.versionId === settings.selectedVersionId) ?? instances[0];
   const isRunning = launchStatus.status === 'running';
+  const activeAccount = accounts?.activeAccountId
+    ? accounts.accounts.find((a) => a.id === accounts.activeAccountId)
+    : undefined;
 
   if (!selected) {
+    const detectedJavaCount = javaRuntimes.filter((j) => j.exists).length;
     return (
       <div className="cd-view" data-testid="view-home">
         <div className="cd-title-row">
           <div>
-            <h1 className="cd-title">开始</h1>
-            <p className="cd-subline">游戏目录里还没有可以启动的实例。</p>
+            <h1 className="cd-title">开始使用 CraftDeck</h1>
+            <p className="cd-subline">当前游戏目录里还没有可启动的实例。装好一个版本，或指向已有目录即可开玩。</p>
           </div>
         </div>
+
+        <section aria-labelledby="onboarding-ready-title" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <h2 className="cd-section-title" id="onboarding-ready-title">环境状态</h2>
+          <div className="cd-strip" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }} data-testid="home-onboarding">
+            <div>
+              <div className="cd-strip-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Dot tone={settings.minecraftRoot ? 'accent' : 'warning'} />
+                游戏目录
+              </div>
+              <div className="cd-strip-value truncate" style={{ fontSize: 'var(--fs-section)' }} title={settings.minecraftRoot}>
+                {shortPath(settings.minecraftRoot, 2) || '未设置'}
+              </div>
+              <div className="cd-strip-note">新安装的实例会放在这里</div>
+              {onPickRoot && (
+                <button type="button" className="cd-text-action" style={{ marginTop: 8 }} onClick={onPickRoot}>
+                  更换目录
+                </button>
+              )}
+            </div>
+            <div>
+              <div className="cd-strip-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Dot tone={detectedJavaCount > 0 ? 'accent' : 'warning'} />
+                Java 环境
+              </div>
+              <div className="cd-strip-value truncate" style={{ fontSize: 'var(--fs-section)' }}>
+                {detectedJavaCount > 0 ? `检测到 ${detectedJavaCount} 个` : '自动按需下载'}
+              </div>
+              <div className="cd-strip-note">
+                {detectedJavaCount > 0 ? '安装与启动时会自动匹配合适版本' : '安装游戏版本时会自动下载对应 Java'}
+              </div>
+            </div>
+            <div>
+              <div className="cd-strip-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Dot tone="accent" />
+                游戏账号
+              </div>
+              <div className="cd-strip-value truncate" style={{ fontSize: 'var(--fs-section)' }}>
+                {activeAccount?.profile.name ?? settings.playerName}
+              </div>
+              <div className="cd-strip-note">支持离线、微软正版与外置登录</div>
+              {onOpenAccountDrawer && (
+                <button type="button" className="cd-text-action" style={{ marginTop: 8 }} onClick={onOpenAccountDrawer}>
+                  切换或登录账号
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
         <EmptyState
           title="安装第一个游戏版本"
-          description="选择 Minecraft 版本和加载器，CraftDeck 会自动下载游戏、依赖库和合适的 Java。"
+          description="选择 Minecraft 版本和加载器（原版 / Fabric / Forge / NeoForge），CraftDeck 会自动下载游戏本体、依赖库与适配的 Java。"
           action={
             <div className="cd-actions">
-              <Button variant="primary" onClick={() => onNavigate('download')}>前往下载</Button>
-              <Button onClick={() => onNavigate('settings')}>使用已有游戏目录</Button>
+              <Button variant="accent" onClick={() => onNavigate('download')}>前往下载</Button>
+              <Button onClick={() => (onPickRoot ? onPickRoot() : onNavigate('settings'))}>使用已有 .minecraft 目录</Button>
             </div>
           }
         />
@@ -90,28 +151,42 @@ export function HomeView({
 
   const meta = metadata[selected.versionId];
   const items = healthCheck?.items ?? [];
+  const javaExistsItem = items.find((i) => i.id === 'java_exists');
+  const javaVersionItem = items.find((i) => i.id === 'java_version');
   const javaItems = items.filter((i) => i.id === 'java_exists' || i.id === 'java_version');
   const fileItems = items.filter((i) => i.id === 'version_jar' || i.id === 'libraries' || i.id === 'assets');
   const jvmItems = items.filter((i) => i.id === 'jvm_args' || i.id === 'data_writable' || i.id === 'logs_writable');
   const missingCount = selected.missing.length;
 
-  const activeAccount = accounts?.activeAccountId
-    ? accounts.accounts.find((a) => a.id === accounts.activeAccountId)
-    : undefined;
   const maxMemory = meta?.customMaxMemoryMb ?? settings.maxMemoryMb;
   const javaWorst = worst(javaItems);
   const fileWorst = worst(fileItems);
   const jvmWorst = worst(jvmItems);
 
+  const hasConfiguredJava = Boolean(settings.javaPath || meta?.customJavaPath);
+  const javaReadyFromHealth = javaExistsItem ? javaExistsItem.ok : hasConfiguredJava;
+  const javaValue =
+    javaExistsItem?.severity === 'error'
+      ? '不可用'
+      : javaVersionItem?.severity === 'error'
+        ? '版本过低'
+        : javaVersionItem?.severity === 'warning'
+          ? '版本不建议'
+          : javaReadyFromHealth
+            ? (hasConfiguredJava ? '已就绪' : '自动匹配')
+            : '未设置';
+  const javaTone: Tone = javaWorst ? toneOf(javaWorst) : javaReadyFromHealth ? 'accent' : 'warning';
+  const javaNeedsAction = javaWorst?.severity === 'error' || javaWorst?.severity === 'warning' || !javaReadyFromHealth;
+
   const cells: ReadinessCell[] = [
     {
       key: 'java',
       label: 'Java',
-      value: javaWorst?.severity === 'error' ? '不可用' : settings.javaPath || meta?.customJavaPath ? '已就绪' : '未设置',
-      note: javaWorst ? javaWorst.detail : '版本满足当前实例要求',
-      tone: settings.javaPath ? toneOf(javaWorst) : 'warning',
-      fix: javaWorst?.severity === 'error' || !settings.javaPath
-        ? { label: '选择 Java', onClick: () => onNavigate('settings') }
+      value: javaValue,
+      note: javaWorst ? javaWorst.detail : javaVersionItem?.detail || '版本满足当前实例要求',
+      tone: javaTone,
+      fix: javaNeedsAction
+        ? { label: javaWorst?.severity === 'warning' ? '调整 Java' : '选择 Java', onClick: () => onNavigate('settings') }
         : undefined
     },
     {
@@ -131,7 +206,10 @@ export function HomeView({
       note: activeAccount
         ? activeAccount.provider === 'microsoft' ? '微软正版' : activeAccount.provider === 'authlib' ? activeAccount.serverName ?? '外置登录' : '离线模式'
         : '离线模式',
-      tone: activeAccount?.status === 'needs_login' ? 'warning' : 'accent'
+      tone: activeAccount?.status === 'needs_login' ? 'warning' : 'accent',
+      fix: activeAccount?.status === 'needs_login' && onOpenAccountDrawer
+        ? { label: '重新登录', onClick: onOpenAccountDrawer }
+        : undefined
     },
     {
       key: 'memory',
@@ -144,6 +222,7 @@ export function HomeView({
 
   const blocked = cells.some((c) => c.tone === 'negative');
   const blockerCount = cells.filter((c) => c.tone === 'negative').length;
+  const warningCount = cells.filter((c) => c.tone === 'warning').length;
   const others = instances
     .filter((i) => i.versionId !== selected.versionId)
     .sort((a, b) => (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? ''))
@@ -166,9 +245,21 @@ export function HomeView({
       onNotify(res.started ? `正在启动 ${selected.versionName || selected.versionId}` : res.reason || '没有启动成功，请检查 Java 和游戏文件');
       await onRefresh();
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '启动失败');
+      onNotify(formatErrorMessage(error, '启动失败'));
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function openGameDir() {
+    try {
+      const errMsg = await api.launcher.openInstanceGameDirectory({
+        minecraftRoot: settings.minecraftRoot,
+        versionId: selected.versionId
+      });
+      if (errMsg) onNotify(errMsg);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '无法打开游戏目录'));
     }
   }
 
@@ -176,7 +267,9 @@ export function HomeView({
     ? `游戏运行中，${formatClock(launchStatus.startedAt)} 启动`
     : blocked
       ? `有 ${blockerCount} 项需要处理后才能启动`
-      : '启动前检查已全部通过';
+      : warningCount > 0
+        ? `有 ${warningCount} 项提醒，仍可尝试启动`
+        : '启动前检查已全部通过';
 
   return (
     <div className="cd-view" data-testid="view-home">
@@ -300,7 +393,7 @@ export function HomeView({
           )}
           <div className="cd-actions" style={{ marginTop: 'auto', paddingTop: 16 }}>
             <Button size="sm" onClick={() => onOpenInstanceDetail(selected.versionId)}>日志与诊断</Button>
-            <Button size="sm" variant="ghost" onClick={() => void api.launcher.openInstanceGameDirectory({ minecraftRoot: settings.minecraftRoot, versionId: selected.versionId })}>
+            <Button size="sm" variant="ghost" onClick={() => void openGameDir()}>
               打开游戏目录
             </Button>
           </div>

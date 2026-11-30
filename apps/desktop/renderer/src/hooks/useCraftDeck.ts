@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { GameInstallationSnapshot } from '../../../../../src/desktop/gameInstallationSchemas.js';
 import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
@@ -13,6 +13,7 @@ import type {
 import type { PreLaunchHealthCheckResult } from '../../../../../src/launcher/preLaunchHealthCheck.js';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import { getCraftDeckApi, type NavTabId } from '../api/launcherApi.js';
+import { formatErrorMessage } from '../errors.js';
 
 export type CraftDeckState = {
   ready: boolean;
@@ -27,6 +28,7 @@ export type CraftDeckState = {
   healthCheck: PreLaunchHealthCheckResult | null;
   gameInstall: GameInstallationSnapshot | null;
   contentInstall: ContentTaskSnapshot | null;
+  packInstall: ContentTaskSnapshot | null;
   repairInstall: DownloadQueueSnapshot | null;
   multiplayer: MultiplayerSnapshot | null;
   serverAddress: { host: string; port: number } | null;
@@ -55,11 +57,15 @@ export function useCraftDeck() {
   const [healthCheck, setHealthCheck] = useState<PreLaunchHealthCheckResult | null>(null);
   const [gameInstall, setGameInstall] = useState<GameInstallationSnapshot | null>(null);
   const [contentInstall, setContentInstall] = useState<ContentTaskSnapshot | null>(null);
+  const [packInstall, setPackInstall] = useState<ContentTaskSnapshot | null>(null);
   const [repairInstall, setRepairInstall] = useState<DownloadQueueSnapshot | null>(null);
   const [multiplayer, setMultiplayer] = useState<MultiplayerSnapshot | null>(null);
   const [serverAddress, setServerAddress] = useState<{ host: string; port: number } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
+
+  const startupSelectionAppliedRef = useRef(false);
+  const handledTerminalRunsRef = useRef(new Set<string>());
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -67,7 +73,7 @@ export function useCraftDeck() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 3200);
+    const timer = setTimeout(() => setToast(null), 3600);
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -82,9 +88,23 @@ export function useCraftDeck() {
     ]);
 
     let resolvedSettings = nextSettings;
+    if (!startupSelectionAppliedRef.current) {
+      startupSelectionAppliedRef.current = true;
+      const startup = await api.instances.startupSelection?.().catch(() => null);
+      if (startup?.instanceId && nextVersions.some((v) => v.versionId === startup.instanceId)) {
+        resolvedSettings = { ...resolvedSettings, selectedVersionId: startup.instanceId };
+      }
+    }
     if (!resolvedSettings.selectedVersionId && nextVersions[0]) {
       resolvedSettings = { ...resolvedSettings, selectedVersionId: nextVersions[0].versionId };
+    } else if (
+      resolvedSettings.selectedVersionId
+      && nextVersions.length > 0
+      && !nextVersions.some((v) => v.versionId === resolvedSettings.selectedVersionId)
+    ) {
+      resolvedSettings = { ...resolvedSettings, selectedVersionId: nextVersions[0]!.versionId };
     }
+
     setSettings(resolvedSettings);
     setAccounts(nextAccounts);
     setInstances(nextVersions);
@@ -92,7 +112,7 @@ export function useCraftDeck() {
     setJavaRuntimes(nextJava);
     setLaunchStatus(nextStatus);
 
-    if (resolvedSettings.selectedVersionId) {
+    if (resolvedSettings.selectedVersionId && nextVersions.length > 0) {
       const check = await api.launcher
         .healthCheck({
           minecraftRoot: resolvedSettings.minecraftRoot,
@@ -121,7 +141,20 @@ export function useCraftDeck() {
   useEffect(() => {
     void refresh();
     const offLaunch = api.launcher.onState((snap) => setLaunchStatus(snap));
-    const offRepair = api.repair.onProgress((snap) => setRepairInstall(snap));
+    const offRepair = api.repair.onProgress((snap) => {
+      setRepairInstall(snap);
+      const runKey = snap.run?.runId ? `repair:${snap.run.runId}:${snap.status}` : '';
+      if (runKey && !handledTerminalRunsRef.current.has(runKey)) {
+        if (snap.status === 'completed') {
+          handledTerminalRunsRef.current.add(runKey);
+          showToast('游戏文件补全完成');
+          void refresh();
+        } else if (snap.status === 'failed') {
+          handledTerminalRunsRef.current.add(runKey);
+          showToast('文件补全失败，可在顶部重试');
+        }
+      }
+    });
     const offMp = api.multiplayer.onEvent?.((snap) => {
       setMultiplayer(snap);
       setServerAddress(snap.phase === 'joined' && snap.remoteAddress ? snap.remoteAddress : null);
@@ -131,7 +164,7 @@ export function useCraftDeck() {
       offRepair();
       offMp?.();
     };
-  }, [api, refresh]);
+  }, [api, refresh, showToast]);
 
   // Apply light/dark/system theme dynamically to document root
   useEffect(() => {
@@ -154,22 +187,68 @@ export function useCraftDeck() {
     }
   }, [settings, tab]);
 
-  // Poll active install / download snapshots while tasks are running
+  // Poll active install / download snapshots while tasks are running, and react on completion/failure
   useEffect(() => {
-    const active =
-      (gameInstall && ['queued', 'running', 'canceling'].includes(gameInstall.status)) ||
-      (contentInstall && ['running', 'canceling'].includes(contentInstall.status));
-    if (!active) return;
+    const activeGame = Boolean(gameInstall && ['queued', 'running', 'canceling'].includes(gameInstall.status));
+    const activeContent = Boolean(contentInstall && ['running', 'canceling'].includes(contentInstall.status));
+    const activePack = Boolean(packInstall && ['running', 'canceling'].includes(packInstall.status));
+    if (!activeGame && !activeContent && !activePack) return;
+
     const timer = setInterval(async () => {
-      const [g, c] = await Promise.all([
-        api.games.snapshot().catch(() => undefined),
-        api.content.snapshot().catch(() => undefined)
+      const [g, c, p] = await Promise.all([
+        activeGame ? api.games.snapshot().catch(() => undefined) : Promise.resolve(undefined),
+        activeContent ? api.content.snapshot().catch(() => undefined) : Promise.resolve(undefined),
+        activePack ? api.content.packSnapshot().catch(() => undefined) : Promise.resolve(undefined)
       ]);
-      if (g) setGameInstall(g);
-      if (c) setContentInstall(c);
+      if (g) {
+        setGameInstall(g);
+        const key = `game:${g.runId}:${g.status}`;
+        if (!handledTerminalRunsRef.current.has(key)) {
+          if (g.status === 'ready') {
+            handledTerminalRunsRef.current.add(key);
+            await api.games.adopt({ runId: g.runId }).catch(() => undefined);
+            await refresh();
+            showToast(`已安装并切换到 ${g.request.instanceId}`);
+          } else if (g.status === 'failed') {
+            handledTerminalRunsRef.current.add(key);
+            showToast(g.message || formatErrorMessage(g.errorCode, `安装 ${g.request.instanceId} 失败，可在顶部重试`));
+          } else if (g.status === 'canceled') {
+            handledTerminalRunsRef.current.add(key);
+            showToast(`已取消安装 ${g.request.instanceId}`);
+          }
+        }
+      }
+      if (c) {
+        setContentInstall(c);
+        const key = `content:${c.runId ?? 'x'}:${c.status}`;
+        if (!handledTerminalRunsRef.current.has(key)) {
+          if (c.status === 'ready') {
+            handledTerminalRunsRef.current.add(key);
+            await refresh();
+            showToast(c.message || '资源安装完成');
+          } else if (c.status === 'failed') {
+            handledTerminalRunsRef.current.add(key);
+            showToast(c.message || '资源下载失败，可在顶部重试');
+          }
+        }
+      }
+      if (p) {
+        setPackInstall(p);
+        const key = `pack:${p.runId ?? 'x'}:${p.status}`;
+        if (!handledTerminalRunsRef.current.has(key)) {
+          if (p.status === 'ready') {
+            handledTerminalRunsRef.current.add(key);
+            await refresh();
+            showToast(p.message || '整合包导入完成');
+          } else if (p.status === 'failed') {
+            handledTerminalRunsRef.current.add(key);
+            showToast(p.message || '整合包导入失败，可在顶部重试');
+          }
+        }
+      }
     }, 800);
     return () => clearInterval(timer);
-  }, [api, gameInstall, contentInstall]);
+  }, [api, gameInstall, contentInstall, packInstall, refresh, showToast]);
 
   const updateSettings = useCallback(
     async (patch: Partial<LauncherSettings>) => {
@@ -181,6 +260,53 @@ export function useCraftDeck() {
     },
     [api, settings, refresh]
   );
+
+  const retryGameInstall = useCallback(async (runId: string) => {
+    try {
+      const snap = await api.games.resume({ runId });
+      setGameInstall(snap);
+      showToast(`正在重试安装 ${snap.request.instanceId}`);
+    } catch (error) {
+      showToast(formatErrorMessage(error, '重试安装失败'));
+    }
+  }, [api, showToast]);
+
+  const retryContentInstall = useCallback(async (runId: string) => {
+    try {
+      const snap = await api.content.retry({ runId });
+      setContentInstall(snap);
+      showToast('正在重试下载资源');
+    } catch (error) {
+      showToast(formatErrorMessage(error, '重试下载失败'));
+    }
+  }, [api, showToast]);
+
+  const retryPackInstall = useCallback(async (runId: string) => {
+    try {
+      const snap = await api.content.retryPack({ runId });
+      setPackInstall(snap);
+      showToast('正在重试导入整合包');
+    } catch (error) {
+      showToast(formatErrorMessage(error, '重试导入失败'));
+    }
+  }, [api, showToast]);
+
+  const retryRepairInstall = useCallback(async (runId: string) => {
+    try {
+      const res = await api.repair.retry?.({ runId });
+      if (res?.snapshot) setRepairInstall(res.snapshot);
+      if (res && !res.ok) showToast(res.error?.message || '重试补全失败');
+    } catch (error) {
+      showToast(formatErrorMessage(error, '重试补全失败'));
+    }
+  }, [api, showToast]);
+
+  const dismissFailedTasks = useCallback(() => {
+    setGameInstall((prev) => (prev?.status === 'failed' ? null : prev));
+    setContentInstall((prev) => (prev?.status === 'failed' ? null : prev));
+    setPackInstall((prev) => (prev?.status === 'failed' ? null : prev));
+    setRepairInstall((prev) => (prev?.status === 'failed' ? null : prev));
+  }, []);
 
   return {
     api,
@@ -200,6 +326,8 @@ export function useCraftDeck() {
     setGameInstall,
     contentInstall,
     setContentInstall,
+    packInstall,
+    setPackInstall,
     repairInstall,
     setRepairInstall,
     multiplayer,
@@ -207,6 +335,11 @@ export function useCraftDeck() {
     toast,
     showToast,
     refresh,
-    updateSettings
+    updateSettings,
+    retryGameInstall,
+    retryContentInstall,
+    retryPackInstall,
+    retryRepairInstall,
+    dismissFailedTasks
   };
 }

@@ -145,10 +145,12 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     downloadedBytes: 0
   });
 
+  let microsoftClientId = '';
+  let curseForgeConfigured = false;
   const sampleCatalog = () => ({
     accounts: accountList.map((a) => ({ ...a, profile: { ...a.profile } })),
     activeAccountId,
-    microsoft: { state: 'needs_configuration' as const }
+    microsoft: { state: (microsoftClientId ? 'configured' : 'needs_configuration') as 'configured' | 'needs_configuration' }
   });
 
   return {
@@ -157,7 +159,8 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       isMaximized: async () => false,
       minimize: async () => undefined,
       toggleMaximize: async () => false,
-      close: async () => undefined
+      close: async () => undefined,
+      onMaximizedChange: () => () => undefined
     },
     dialogs: {
       selectDirectory: async () => settings.minecraftRoot,
@@ -178,17 +181,28 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     defaults: async () => ({
       minecraftRoot: settings.minecraftRoot,
       accountsLocked: false,
-      microsoftClientId: '',
-      curseForgeConfigured: false,
+      microsoftClientId,
+      curseForgeConfigured,
       secureStorageAvailable: true
     }),
-    configure: async () => ({
-      minecraftRoot: settings.minecraftRoot,
-      accountsLocked: false,
-      microsoftClientId: '',
-      curseForgeConfigured: false,
-      secureStorageAvailable: true
-    }),
+    configure: async (patch) => {
+      if (patch.microsoftClientId !== undefined) {
+        if (patch.microsoftClientId && !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(patch.microsoftClientId)) {
+          throw new Error('microsoft_client_id_invalid');
+        }
+        microsoftClientId = patch.microsoftClientId;
+      }
+      if (patch.curseForgeApiKey !== undefined) {
+        curseForgeConfigured = patch.curseForgeApiKey !== null && patch.curseForgeApiKey.trim().length > 0;
+      }
+      return {
+        minecraftRoot: settings.minecraftRoot,
+        accountsLocked: false,
+        microsoftClientId,
+        curseForgeConfigured,
+        secureStorageAvailable: true
+      };
+    },
     accounts: {
       catalog: async () => sampleCatalog(),
       addOffline: async (req) => {
@@ -358,9 +372,12 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       healthCheck: async (req) => {
         const inst = instances.find((i) => i.versionId === (req?.versionId ?? settings.selectedVersionId));
         const broken = Boolean(inst && inst.missing.length > 0);
+        const legacyMismatch = Boolean(inst?.minecraftVersion === '1.12.2' && settings.javaPath.includes('jdk-21'));
         const items = [
           { id: 'java_exists' as const, label: 'Java 可执行文件', ok: true, severity: 'ok' as const, detail: 'Java 21.0.5' },
-          { id: 'java_version' as const, label: 'Java 版本', ok: true, severity: 'ok' as const, detail: '满足当前实例要求' },
+          legacyMismatch
+            ? { id: 'java_version' as const, label: 'Java 版本建议', ok: true, severity: 'warning' as const, detail: '建议 Java 8，当前 Java 21 版本过高，可能导致 1.12.2 崩溃。' }
+            : { id: 'java_version' as const, label: 'Java 版本', ok: true, severity: 'ok' as const, detail: '满足当前实例要求' },
           broken
             ? { id: 'libraries' as const, label: '依赖库', ok: false, severity: 'error' as const, detail: `缺少 ${inst!.missing.length} 个文件` }
             : { id: 'libraries' as const, label: '依赖库', ok: true, severity: 'ok' as const, detail: '完整' },
@@ -422,7 +439,8 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       ],
       backupSave: async () => ({ backupPath: 'C:\\backups\\world.zip' }),
       shortcutSupport: async () => ({ supported: true }),
-      createShortcut: async () => ({ ok: true, shortcutPath: 'C:\\Users\\Demo\\Desktop\\CraftDeck.lnk' })
+      createShortcut: async () => ({ ok: true, shortcutPath: 'C:\\Users\\Demo\\Desktop\\CraftDeck.lnk' }),
+      startupSelection: async () => ({ instanceId: null })
     },
     profiles: {
       list: async () => ({ profiles: [] }),

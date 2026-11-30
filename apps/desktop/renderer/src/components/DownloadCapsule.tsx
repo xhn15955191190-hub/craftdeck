@@ -13,23 +13,70 @@ const STEP_LABELS: Record<string, string> = {
   commit: '写入实例'
 };
 
-/** The one running task, shown inline in the top bar. Renders nothing when idle. */
+/** The one running (or failed/retryable) task, shown inline in the top bar. Renders nothing when idle. */
 export function DownloadCapsule({
   api,
   gameInstall,
   contentInstall,
-  repairInstall
+  packInstall,
+  repairInstall,
+  onRetryGame,
+  onRetryContent,
+  onRetryPack,
+  onRetryRepair,
+  onDismissFailed
 }: {
   api: CraftDeckApi;
   gameInstall: GameInstallationSnapshot | null;
   contentInstall: ContentTaskSnapshot | null;
+  packInstall?: ContentTaskSnapshot | null;
   repairInstall: DownloadQueueSnapshot | null;
+  onRetryGame?: (runId: string) => void;
+  onRetryContent?: (runId: string) => void;
+  onRetryPack?: (runId: string) => void;
+  onRetryRepair?: (runId: string) => void;
+  onDismissFailed?: () => void;
 }) {
   const activeGame = gameInstall && ['queued', 'running', 'canceling'].includes(gameInstall.status) ? gameInstall : null;
   const activeRepair = repairInstall && ['pending', 'downloading', 'verifying', 'paused'].includes(repairInstall.status) ? repairInstall : null;
+  const activePack = packInstall && ['running', 'canceling'].includes(packInstall.status) ? packInstall : null;
   const activeContent = contentInstall && ['running', 'canceling'].includes(contentInstall.status) ? contentInstall : null;
 
-  if (!activeGame && !activeRepair && !activeContent) return null;
+  if (!activeGame && !activeRepair && !activePack && !activeContent) {
+    const failedGame = gameInstall?.status === 'failed' ? gameInstall : null;
+    const failedPack = packInstall?.status === 'failed' ? packInstall : null;
+    const failedContent = contentInstall?.status === 'failed' ? contentInstall : null;
+    const failedRepair = repairInstall?.status === 'failed' ? repairInstall : null;
+    if (!failedGame && !failedPack && !failedContent && !failedRepair) return null;
+
+    let failLabel = '下载失败';
+    let onRetry: (() => void) | undefined;
+    if (failedGame) {
+      failLabel = `${failedGame.request.instanceId} 安装失败`;
+      onRetry = onRetryGame ? () => onRetryGame(failedGame.runId) : undefined;
+    } else if (failedPack) {
+      failLabel = '整合包导入失败';
+      onRetry = failedPack.runId && onRetryPack ? () => onRetryPack(failedPack.runId!) : undefined;
+    } else if (failedContent) {
+      failLabel = '资源下载失败';
+      onRetry = failedContent.runId && onRetryContent ? () => onRetryContent(failedContent.runId!) : undefined;
+    } else if (failedRepair) {
+      failLabel = '文件补全失败';
+      onRetry = failedRepair.run?.runId && onRetryRepair ? () => onRetryRepair(failedRepair.run!.runId) : undefined;
+    }
+
+    return (
+      <div className="cd-task" style={{ gridTemplateColumns: 'auto auto auto' }} role="status" data-testid="download-capsule">
+        <span className="truncate" style={{ maxWidth: 220, color: 'var(--negative)' }}>{failLabel}</span>
+        {onRetry ? (
+          <button type="button" className="cd-btn cd-btn--ghost cd-btn--sm" onClick={onRetry}>重试</button>
+        ) : <span />}
+        {onDismissFailed ? (
+          <button type="button" className="cd-btn cd-btn--ghost cd-btn--sm" onClick={onDismissFailed}>关闭</button>
+        ) : <span />}
+      </div>
+    );
+  }
 
   let label = '下载中';
   let percent = 0;
@@ -41,12 +88,17 @@ export function DownloadCapsule({
     percent = total > 0 ? Math.min(100, Math.round((activeGame.progress.bytes / total) * 100)) : 0;
     onCancel = () => void api.games.cancel({ runId: activeGame.runId });
   } else if (activeRepair) {
-    label = '补全游戏文件';
+    label = activeRepair.status === 'paused' ? '补全已暂停' : '补全游戏文件';
     percent = activeRepair.totalBytes > 0
       ? Math.min(100, Math.round((activeRepair.downloadedBytes / activeRepair.totalBytes) * 100))
       : 0;
     const runId = activeRepair.run?.runId;
     onCancel = runId ? () => void api.repair.cancelNow({ runId }) : undefined;
+  } else if (activePack) {
+    label = activePack.total > 0 ? `导入整合包 ${activePack.completed}/${activePack.total}` : '导入整合包';
+    percent = activePack.total > 0 ? Math.round((activePack.completed / activePack.total) * 100) : 0;
+    const runId = activePack.runId;
+    onCancel = runId ? () => void api.content.cancelPack({ runId }) : undefined;
   } else if (activeContent) {
     label = `下载资源 ${activeContent.completed}/${activeContent.total}`;
     percent = activeContent.total > 0 ? Math.round((activeContent.completed / activeContent.total) * 100) : 0;

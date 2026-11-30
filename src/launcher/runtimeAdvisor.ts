@@ -1,11 +1,12 @@
 import os from 'node:os';
 import { redactSensitiveText } from '../desktop/appConfig.js';
-import type { JavaVersionInfo } from './javaRuntimeManager.js';
+import type { JavaRuntimeInfo, JavaVersionInfo } from './javaRuntimeManager.js';
 
 export type JavaRecommendation = {
   minecraftVersion: string;
   minimumMajor: number;
   recommendedMajor: number;
+  maximumMajor?: number;
   label: string;
   reason: string;
   compatible: boolean;
@@ -38,6 +39,7 @@ export function getJavaRecommendation(
   const version = parseMinecraftVersion(minecraftVersion);
   let minimumMajor = 8;
   let recommendedMajor = 8;
+  let maximumMajor: number | undefined;
   let label = 'Java 8';
   let reason = '旧版 Minecraft 通常建议使用 Java 8。';
 
@@ -50,22 +52,64 @@ export function getJavaRecommendation(
     minimumMajor = 17;
     recommendedMajor = 17;
     label = 'Java 17';
-    reason = 'Minecraft 1.18+ 通常建议 Java 17。';
+    reason = 'Minecraft 1.18–1.20.4 通常建议 Java 17。';
   } else if (version.major === 1 && version.minor === 17) {
     minimumMajor = 16;
     recommendedMajor = 16;
     label = 'Java 16';
     reason = 'Minecraft 1.17 通常使用 Java 16。';
+  } else if (version.major === 1 && version.minor > 0 && version.minor <= 16) {
+    minimumMajor = 8;
+    recommendedMajor = 8;
+    maximumMajor = version.minor <= 12 ? 8 : 11;
+    label = 'Java 8';
+    reason = `Minecraft ${minecraftVersion || '1.16 及以下'} 建议使用 Java 8；高版本 Java（17/21）可能导致旧版或 Forge 崩溃。`;
+  }
+
+  const compatible = currentJava
+    ? currentJava.major >= minimumMajor && (maximumMajor === undefined || currentJava.major <= maximumMajor)
+    : false;
+
+  if (currentJava && !compatible) {
+    if (currentJava.major < minimumMajor) {
+      reason = `需要 ${label}，当前 Java ${currentJava.major} 版本过低，无法启动。`;
+    } else if (maximumMajor !== undefined && currentJava.major > maximumMajor) {
+      reason = `建议 ${label}，当前 Java ${currentJava.major} 版本过高，可能导致旧版或 Forge 崩溃。`;
+    }
   }
 
   return {
     minecraftVersion,
     minimumMajor,
     recommendedMajor,
+    ...(maximumMajor !== undefined ? { maximumMajor } : {}),
     label,
     reason,
-    compatible: currentJava ? currentJava.major >= minimumMajor : false
+    compatible
   };
+}
+
+export function pickBestJavaRuntime(
+  minecraftVersion: string,
+  runtimes: readonly JavaRuntimeInfo[]
+): JavaRuntimeInfo | undefined {
+  const usable = runtimes.filter((runtime) => runtime.exists && runtime.version);
+  if (!usable.length) return undefined;
+  const recommendation = getJavaRecommendation(minecraftVersion);
+  const score = (runtime: JavaRuntimeInfo): number => {
+    const major = runtime.version!.major;
+    const isJavaw = runtime.executable.toLowerCase() === 'javaw.exe' ? 0 : 1;
+    const withinMax = recommendation.maximumMajor === undefined || major <= recommendation.maximumMajor;
+    if (major === recommendation.recommendedMajor) return isJavaw;
+    if (major >= recommendation.minimumMajor && withinMax) {
+      return 10 + Math.abs(major - recommendation.recommendedMajor) * 2 + isJavaw;
+    }
+    if (major >= recommendation.minimumMajor) {
+      return 100 + Math.abs(major - recommendation.recommendedMajor) * 2 + isJavaw;
+    }
+    return 1000 + (recommendation.minimumMajor - major) * 2 + isJavaw;
+  };
+  return [...usable].sort((a, b) => score(a) - score(b))[0];
 }
 
 export function suggestMemorySettings(options: {

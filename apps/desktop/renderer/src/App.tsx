@@ -46,7 +46,13 @@ export function App() {
             api={state.api}
             gameInstall={state.gameInstall}
             contentInstall={state.contentInstall}
+            packInstall={state.packInstall}
             repairInstall={state.repairInstall}
+            onRetryGame={(id) => void state.retryGameInstall(id)}
+            onRetryContent={(id) => void state.retryContentInstall(id)}
+            onRetryPack={(id) => void state.retryPackInstall(id)}
+            onRetryRepair={(id) => void state.retryRepairInstall(id)}
+            onDismissFailed={state.dismissFailedTasks}
           />
         }
       />
@@ -71,6 +77,7 @@ export function App() {
             launchStatus={state.launchStatus}
             healthCheck={state.healthCheck}
             accounts={state.accounts}
+            javaRuntimes={state.javaRuntimes}
             metadata={state.metadata}
             onSelectInstance={async (versionId) => {
               await state.updateSettings({ selectedVersionId: versionId });
@@ -80,6 +87,8 @@ export function App() {
               state.setSelectedDetailId(id);
               state.setTab('instances');
             }}
+            onPickRoot={() => void pickRoot()}
+            onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
             onNotify={state.showToast}
             onRefresh={state.refresh}
           />
@@ -91,12 +100,14 @@ export function App() {
             settings={settings}
             instances={state.instances}
             metadata={state.metadata}
+            javaRuntimes={state.javaRuntimes}
             detailId={state.selectedDetailId}
             onSelectDetailId={state.setSelectedDetailId}
             onActivateInstance={async (versionId) => {
               await state.updateSettings({ selectedVersionId: versionId });
               state.showToast(`当前实例已切换为 ${versionId}`);
             }}
+            onPackInstallStarted={(snap) => state.setPackInstall(snap)}
             onNavigate={state.setTab}
             onRefresh={state.refresh}
             onNotify={state.showToast}
@@ -110,6 +121,7 @@ export function App() {
             instances={state.instances}
             onGameInstallStarted={(snap) => state.setGameInstall(snap)}
             onContentInstallStarted={(snap) => state.setContentInstall(snap)}
+            onPackInstallStarted={(snap) => state.setPackInstall(snap)}
             onNotify={state.showToast}
           />
         )}
@@ -133,6 +145,7 @@ export function App() {
             accounts={state.accounts}
             onUpdateSettings={state.updateSettings}
             onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
+            onRefresh={state.refresh}
             onNotify={state.showToast}
           />
         )}
@@ -141,6 +154,7 @@ export function App() {
       <AccountDrawer
         open={accountDrawerOpen}
         onClose={() => setAccountDrawerOpen(false)}
+        onOpenSettings={() => state.setTab('settings')}
         api={state.api}
         accounts={state.accounts}
         onChanged={state.refresh}

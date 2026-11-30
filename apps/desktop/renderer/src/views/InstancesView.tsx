@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
+import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
+import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
 import { Badge, Button, EmptyState, Tabs } from '../components/UiPrimitives.js';
+import { formatErrorMessage } from '../errors.js';
 import { formatLastPlayed, loaderLabel } from '../format.js';
 import { InstanceDetailView } from './InstanceDetailView.js';
 
@@ -14,9 +17,11 @@ export function InstancesView({
   settings,
   instances,
   metadata,
+  javaRuntimes = [],
   detailId,
   onSelectDetailId,
   onActivateInstance,
+  onPackInstallStarted,
   onNavigate,
   onRefresh,
   onNotify
@@ -25,9 +30,11 @@ export function InstancesView({
   settings: LauncherSettings;
   instances: LauncherVersionInfo[];
   metadata: Record<string, InstanceMetadata>;
+  javaRuntimes?: JavaRuntimeInfo[];
   detailId: string | null;
   onSelectDetailId: (id: string | null) => void;
   onActivateInstance: (versionId: string) => Promise<void>;
+  onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onNavigate: (tab: NavTabId) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -57,6 +64,7 @@ export function InstancesView({
         settings={settings}
         instance={activeDetail}
         metadata={metadata[activeDetail.versionId]}
+        javaRuntimes={javaRuntimes}
         isCurrent={activeDetail.versionId === settings.selectedVersionId}
         onActivate={() => onActivateInstance(activeDetail.versionId)}
         onBack={() => onSelectDetailId(null)}
@@ -67,19 +75,24 @@ export function InstancesView({
   }
 
   async function importPack() {
+    if (!settings.minecraftRoot) {
+      onNotify('请先在设置中选择游戏目录');
+      return;
+    }
     const archivePath = await api.dialogs.selectFile([{ name: '整合包 (.mrpack / .zip)', extensions: ['mrpack', 'zip'] }]);
     if (!archivePath) return;
     try {
       const inspected = await api.content.inspectPack({ archivePath });
-      await api.content.importPack({
+      const task = await api.content.importPack({
         archivePath,
         minecraftRoot: settings.minecraftRoot,
         instanceId: inspected.name.replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 48) || 'modpack'
       });
-      onNotify(`已开始导入 ${inspected.name}（${inspected.files} 个文件）`);
+      onPackInstallStarted?.(task);
+      onNotify(`已开始导入 ${inspected.name}（${inspected.files} 个文件），进度显示在顶部`);
       await onRefresh();
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '导入整合包失败');
+      onNotify(formatErrorMessage(error, '导入整合包失败'));
     }
   }
 

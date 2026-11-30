@@ -41,7 +41,10 @@ export function registerLauncherRepairIpc(ctx: MainIpcContext): void {
     }
   }
 
-  ipcMain.handle('launcher:repair:sources:read', async () => readDownloadSourceSettings(downloadSourcesPath));
+  ipcMain.handle('launcher:repair:sources:read', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    return readDownloadSourceSettings(downloadSourcesPath);
+  });
   ipcMain.handle('launcher:repair:sources:save', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const settings = validateDownloadSourceSettingsRequest(payload);
@@ -135,7 +138,10 @@ export function registerLauncherRepairIpc(ctx: MainIpcContext): void {
       }
     });
   });
-  ipcMain.handle('launcher:repair:snapshot', async () => ctx.downloadManager?.getSnapshot() ?? emptyDownloadSnapshot());
+  ipcMain.handle('launcher:repair:snapshot', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    return ctx.downloadManager?.getSnapshot() ?? emptyDownloadSnapshot();
+  });
   ipcMain.handle('launcher:repair:openTarget', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const request = validateLauncherRepairOpenTargetRequest(payload);

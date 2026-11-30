@@ -23,6 +23,8 @@
     "desktop:build:renderer": "vite build --config apps/desktop/vite.config.ts",
     "desktop:build": "npm run desktop:prepare && npm run desktop:build:main && npm run desktop:build:preload && npm run desktop:build:renderer",
     "desktop:dev": "npm run desktop:build && electron dist-desktop/apps/desktop/main/main.js",
+    "desktop:package": "npm run desktop:build && electron-builder --config apps/desktop/electron-builder.json",
+    "desktop:package:dir": "npm run desktop:build && electron-builder --dir --config apps/desktop/electron-builder.json",
     "postinstall": "node tools/fix-xmcl-unzip-package.mjs"
   },
   "keywords": [

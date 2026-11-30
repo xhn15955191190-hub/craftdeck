@@ -52,12 +52,18 @@ export async function runPreLaunchHealthCheck(options: {
   }));
 
   const recommendation = getJavaRecommendation(selectedVersion?.minecraftVersion || options.config?.MC_VERSION || '', options.javaVersion);
-  const javaVersionOk = options.javaVersion ? options.javaVersion.major >= recommendation.minimumMajor : false;
+  const javaVersionTooOld = Boolean(options.javaVersion && options.javaVersion.major < recommendation.minimumMajor);
   items.push(item({
     id: 'java_version',
     label: 'Java 版本建议',
-    ok: true,
-    severity: javaVersionOk ? 'ok' : 'warning',
+    ok: !javaVersionTooOld,
+    severity: !options.javaVersion
+      ? 'warning'
+      : javaVersionTooOld
+        ? 'error'
+        : recommendation.compatible
+          ? 'ok'
+          : 'warning',
     detail: options.javaVersion
       ? `当前 Java ${options.javaVersion.version}，${recommendation.reason}`
       : `未读取到 Java 版本，建议 ${recommendation.label}。`

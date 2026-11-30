@@ -3,6 +3,7 @@ import { Copy } from '@phosphor-icons/react';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
+import { formatErrorMessage } from '../errors.js';
 import { Badge, Button, type Tone } from '../components/UiPrimitives.js';
 
 const PHASE_LABELS: Record<MultiplayerSnapshot['phase'], string> = {
@@ -52,7 +53,7 @@ export function MultiplayerView({
       if (opEpochRef.current === myEpoch && successMsg) onNotify(successMsg);
     } catch (error) {
       if (opEpochRef.current === myEpoch) {
-        onNotify(error instanceof Error ? error.message : '联机操作失败');
+        onNotify(formatErrorMessage(error, '联机操作失败'));
       }
     } finally {
       if (opEpochRef.current === myEpoch) setBusy(false);
@@ -66,7 +67,7 @@ export function MultiplayerView({
       await (snapshot?.role === 'guest' ? api.multiplayer.joinStop() : api.multiplayer.hostStop());
       onNotify('已断开联机');
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '断开联机失败');
+      onNotify(formatErrorMessage(error, '断开联机失败'));
     } finally {
       setBusy(false);
       await onRefresh();

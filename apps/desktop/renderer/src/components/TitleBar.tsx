@@ -20,6 +20,8 @@ export function TitleBar({
 
   useEffect(() => {
     void api.windowControls.isMaximized().then(setMaximized).catch(() => undefined);
+    const off = api.windowControls.onMaximizedChange?.(setMaximized);
+    return () => off?.();
   }, [api]);
 
   return (

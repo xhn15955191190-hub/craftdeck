@@ -87,6 +87,7 @@ export interface CraftDeckApi {
     minimize(): Promise<void>;
     toggleMaximize(): Promise<boolean>;
     close(): Promise<void>;
+    onMaximizedChange?(cb: (maximized: boolean) => void): () => void;
   };
   dialogs: {
     selectDirectory(): Promise<string | null>;
@@ -176,6 +177,7 @@ export interface CraftDeckApi {
     backupSave(payload: { minecraftRoot: string; versionId: string; saveName: string }): Promise<{ backupPath: string }>;
     shortcutSupport(): Promise<{ supported: boolean }>;
     createShortcut(payload: { instanceId: string; displayName?: string }): Promise<{ ok: boolean; shortcutPath?: string; reason?: string }>;
+    startupSelection?(): Promise<{ instanceId: string | null }>;
   };
   profiles: {
     list(): Promise<{ profiles: LaunchProfile[]; defaultProfileId?: string }>;
@@ -188,6 +190,9 @@ export interface CraftDeckApi {
     saveSources(payload: DownloadSourceSettings): Promise<DownloadSourceSettings>;
     plan(payload: { minecraftRoot: string; versionId: string }): Promise<RepairPlan>;
     start(payload: { minecraftRoot: string; versionId: string; confirm: boolean }): Promise<RepairRunOperationResult>;
+    pause?(payload: { runId: string }): Promise<RepairRunOperationResult>;
+    resume?(payload: { runId: string }): Promise<RepairRunOperationResult>;
+    retry?(payload: { runId: string }): Promise<RepairRunOperationResult>;
     snapshot(): Promise<DownloadQueueSnapshot>;
     cancelNow(payload: { runId: string }): Promise<RepairRunOperationResult>;
     onProgress(cb: (snapshot: DownloadQueueSnapshot) => void): () => void;

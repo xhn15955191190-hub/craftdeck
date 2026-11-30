@@ -29,6 +29,7 @@ import { runPreLaunchHealthCheck } from '../../../../src/launcher/preLaunchHealt
 import {
   analyzeJvmArgs,
   getJavaRecommendation,
+  pickBestJavaRuntime,
   suggestMemorySettings
 } from '../../../../src/launcher/runtimeAdvisor.js';
 import { disposeMultiplayerSession } from './multiplayerIpc.js';
@@ -39,6 +40,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     broadcastStatus,
     buildRuntimeDiagnostics,
     countInstanceMods,
+    defaultMinecraftRoot,
     desktopPaths,
     fullLauncher,
     launcherInstancesPath,
@@ -48,6 +50,19 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     readLatestCrashReportText,
     requireTrustedMainWindowFrame
   } = ctx;
+
+  const readHydratedSettings = async (): Promise<LauncherSettings> => {
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    if (settings.minecraftRoot.trim()) return settings;
+    await fs.mkdir(defaultMinecraftRoot, { recursive: true }).catch(() => undefined);
+    return { ...settings, minecraftRoot: defaultMinecraftRoot };
+  };
+
+  const resolveEffectiveJavaPath = async (minecraftVersion: string, configuredJavaPath: string): Promise<string> => {
+    if (configuredJavaPath.trim()) return configuredJavaPath;
+    const discovered = await discoverJavaRuntimes().catch(() => []);
+    return pickBestJavaRuntime(minecraftVersion, discovered)?.path ?? '';
+  };
 
   const resolveGameDirectory = async (minecraftRoot: string, versionId?: string): Promise<string | undefined> => {
     if (!minecraftRoot || !versionId) return undefined;
@@ -60,7 +75,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
 
   ipcMain.handle('launcher:settings:read', async (event) => {
     requireTrustedMainWindowFrame(event);
-    return readLauncherSettings(launcherSettingsPath);
+    return readHydratedSettings();
   });
 
   ipcMain.handle('launcher:settings:save', async (event, payload: LauncherSettings) => {
@@ -87,7 +102,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
 
   ipcMain.handle('launcher:runtime:advice', async (event, payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string }) => {
     requireTrustedMainWindowFrame(event);
-    const settings = await readLauncherSettings(launcherSettingsPath);
+    const settings = await readHydratedSettings();
     const request = validateLauncherRuntimeCheckRequest({
       minecraftRoot: payload?.minecraftRoot || settings.minecraftRoot,
       javaPath: payload?.javaPath ?? settings.javaPath,
@@ -100,11 +115,13 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       metadata
     );
     const explicitCandidateJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
-    const runtimeSettings = explicitCandidateJava
+    const candidateSettings = explicitCandidateJava
       ? { ...baseRuntimeSettings, javaPath: explicitCandidateJava }
       : baseRuntimeSettings;
     const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
     const selectedVersion = await inspectVersionDirectory(request.minecraftRoot, request.versionId, gameDirectory);
+    const effectiveJavaPath = await resolveEffectiveJavaPath(selectedVersion.minecraftVersion, candidateSettings.javaPath);
+    const runtimeSettings = { ...candidateSettings, javaPath: effectiveJavaPath };
     const javaVersion = await readJavaVersionIfAvailable(runtimeSettings.javaPath);
     const modCount = await countInstanceMods(request.minecraftRoot, request.versionId, selectedVersion.hasMods);
     return {
@@ -125,7 +142,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
 
   ipcMain.handle('launcher:runtime:health', async (event, payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string }) => {
     requireTrustedMainWindowFrame(event);
-    const settings = await readLauncherSettings(launcherSettingsPath);
+    const settings = await readHydratedSettings();
     const request = validateLauncherRuntimeCheckRequest({
       minecraftRoot: payload?.minecraftRoot || settings.minecraftRoot,
       javaPath: payload?.javaPath ?? settings.javaPath,
@@ -138,11 +155,13 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       metadata
     );
     const explicitCandidateJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
-    const runtimeSettings = explicitCandidateJava
+    const candidateSettings = explicitCandidateJava
       ? { ...baseRuntimeSettings, javaPath: explicitCandidateJava }
       : baseRuntimeSettings;
     const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
     const selectedVersion = await inspectVersionDirectory(request.minecraftRoot, request.versionId, gameDirectory);
+    const effectiveJavaPath = await resolveEffectiveJavaPath(selectedVersion.minecraftVersion, candidateSettings.javaPath);
+    const runtimeSettings = { ...candidateSettings, javaPath: effectiveJavaPath };
     const javaVersion = await readJavaVersionIfAvailable(runtimeSettings.javaPath);
     return runPreLaunchHealthCheck({
       settings: runtimeSettings,
@@ -155,7 +174,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
 
   ipcMain.handle('launcher:scanVersions', async (event, payload?: { minecraftRoot?: string }) => {
     requireTrustedMainWindowFrame(event);
-    const settings = await readLauncherSettings(launcherSettingsPath);
+    const settings = await readHydratedSettings();
     const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
     const gameDirectories = await fullLauncher.knownGameDirectories(minecraftRoot);
     return scanInstalledMinecraftVersions({ minecraftRoot, gameDirectories });
@@ -175,7 +194,10 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     return result;
   });
 
-  ipcMain.handle('launcher:status', () => minecraftLauncher.getSnapshot());
+  ipcMain.handle('launcher:status', (event) => {
+    requireTrustedMainWindowFrame(event);
+    return minecraftLauncher.getSnapshot();
+  });
 
   ipcMain.handle('launcher:openPath', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);

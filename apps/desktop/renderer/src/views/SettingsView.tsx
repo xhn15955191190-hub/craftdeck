@@ -4,6 +4,7 @@ import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcher
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
+import { formatErrorMessage } from '../errors.js';
 import { Badge, Button, Segment, ToggleSwitch } from '../components/UiPrimitives.js';
 
 function Section({
@@ -34,6 +35,8 @@ function providerLabel(provider: string | undefined, serverName?: string): strin
   return '离线账号';
 }
 
+const UUID_PATTERN = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
 export function SettingsView({
   api,
   settings,
@@ -41,6 +44,7 @@ export function SettingsView({
   accounts,
   onUpdateSettings,
   onOpenAccountDrawer,
+  onRefresh,
   onNotify
 }: {
   api: CraftDeckApi;
@@ -49,17 +53,37 @@ export function SettingsView({
   accounts?: LauncherAccountCatalog | null;
   onUpdateSettings: (patch: Partial<LauncherSettings>) => Promise<unknown>;
   onOpenAccountDrawer: () => void;
+  onRefresh?: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
   const [memory, setMemory] = useState(String(settings.maxMemoryMb));
+  const [msClientId, setMsClientId] = useState('');
+  const [savedMsClientId, setSavedMsClientId] = useState('');
+  const [cfKey, setCfKey] = useState('');
+  const [cfConfigured, setCfConfigured] = useState(false);
+  const [secureStorageOk, setSecureStorageOk] = useState(true);
+  const [savingService, setSavingService] = useState(false);
+
   useEffect(() => setMemory(String(settings.maxMemoryMb)), [settings.maxMemoryMb]);
+
+  useEffect(() => {
+    let live = true;
+    void api.defaults().then((info) => {
+      if (!live) return;
+      setMsClientId(info.microsoftClientId);
+      setSavedMsClientId(info.microsoftClientId);
+      setCfConfigured(info.curseForgeConfigured);
+      setSecureStorageOk(info.secureStorageAvailable);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [api]);
 
   async function save(patch: Partial<LauncherSettings>, message: string) {
     try {
       await onUpdateSettings(patch);
       onNotify(message);
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '保存失败');
+      onNotify(formatErrorMessage(error, '保存失败'));
     }
   }
 
@@ -79,10 +103,45 @@ export function SettingsView({
     if (value !== settings.maxMemoryMb) void save({ maxMemoryMb: value }, `默认内存上限改为 ${value} MB`);
   }
 
+  async function saveMicrosoftClientId(nextId: string) {
+    const clean = nextId.trim();
+    if (clean && !UUID_PATTERN.test(clean)) {
+      onNotify('微软 Client ID 格式不正确，应为 UUID');
+      return;
+    }
+    setSavingService(true);
+    try {
+      const updated = await api.configure({ microsoftClientId: clean });
+      setMsClientId(updated.microsoftClientId);
+      setSavedMsClientId(updated.microsoftClientId);
+      await onRefresh?.();
+      onNotify(clean ? '已保存微软 Client ID，现在可在账号抽屉登录正版' : '已清除微软 Client ID');
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '保存微软 Client ID 失败'));
+    } finally {
+      setSavingService(false);
+    }
+  }
+
+  async function saveCurseForgeKey(value: string | null) {
+    setSavingService(true);
+    try {
+      const updated = await api.configure({ curseForgeApiKey: value });
+      setCfConfigured(updated.curseForgeConfigured);
+      setCfKey('');
+      onNotify(value ? '已加密保存 CurseForge API Key' : '已移除 CurseForge API Key');
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '更新 CurseForge API Key 失败'));
+    } finally {
+      setSavingService(false);
+    }
+  }
+
   const active = accounts?.activeAccountId
     ? accounts.accounts.find((a) => a.id === accounts.activeAccountId)
     : undefined;
   const javaKnown = javaRuntimes.some((j) => j.path === settings.javaPath);
+  const msDirty = msClientId.trim() !== savedMsClientId;
 
   return (
     <div className="cd-view" data-testid="view-settings">
@@ -147,7 +206,7 @@ export function SettingsView({
                 </option>
               ))}
             </select>
-            <span className="cd-field-help">检测到 {javaRuntimes.length} 个 Java。启动时会自动检查版本是否合适。</span>
+            <span className="cd-field-help">检测到 {javaRuntimes.length} 个 Java。自动选择会优先匹配当前 Minecraft 所需的版本。</span>
           </label>
           <label className="cd-field" style={{ maxWidth: 240 }}>
             <span>默认最大内存（MB）</span>
@@ -175,6 +234,67 @@ export function SettingsView({
               { id: 'official', label: '官方' }
             ]}
           />
+        </Section>
+
+        <Section
+          title="外部服务"
+          description="可选配置。不填也可使用离线账号、外置登录与 Modrinth 模组下载。"
+          testId="settings-integrations-section"
+        >
+          <div className="cd-field">
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              微软登录 Client ID
+              {savedMsClientId ? <Badge tone="accent">已配置</Badge> : <Badge>未配置</Badge>}
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="cd-input code"
+                placeholder="Azure 应用注册的 UUID"
+                value={msClientId}
+                onChange={(e) => setMsClientId(e.target.value)}
+                disabled={savingService}
+              />
+              <Button disabled={savingService || !msDirty} onClick={() => void saveMicrosoftClientId(msClientId)}>
+                保存
+              </Button>
+              {savedMsClientId && (
+                <Button variant="ghost" disabled={savingService} onClick={() => void saveMicrosoftClientId('')}>
+                  清除
+                </Button>
+              )}
+            </div>
+            <span className="cd-field-help">需在 Azure 启用公共客户端流（Device Code Flow）并通过 Minecraft 登录权限审批。</span>
+          </div>
+
+          <div className="cd-field">
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              CurseForge API Key
+              {cfConfigured ? <Badge tone="accent">已配置</Badge> : <Badge>未配置</Badge>}
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="cd-input code"
+                type="password"
+                placeholder={cfConfigured ? '已加密保存，输入新密钥可覆盖' : '粘贴 CurseForge Studios API Key'}
+                value={cfKey}
+                onChange={(e) => setCfKey(e.target.value)}
+                disabled={savingService || !secureStorageOk}
+              />
+              <Button disabled={savingService || !cfKey.trim() || !secureStorageOk} onClick={() => void saveCurseForgeKey(cfKey.trim())}>
+                保存
+              </Button>
+              {cfConfigured && (
+                <Button variant="ghost" disabled={savingService} onClick={() => void saveCurseForgeKey(null)}>
+                  清除
+                </Button>
+              )}
+            </div>
+            <span className="cd-field-help">
+              {secureStorageOk
+                ? '使用操作系统安全凭据库加密保存，仅用于向 CurseForge 请求模组信息。'
+                : '当前系统安全存储不可用，无法保存 API Key；可直接使用 Modrinth。'}
+            </span>
+          </div>
         </Section>
 
         <Section title="实验室" description="还在打磨的功能，默认关闭。" testId="settings-lab-section">

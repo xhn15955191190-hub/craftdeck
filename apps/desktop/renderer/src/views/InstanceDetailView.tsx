@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { FolderOpen } from '@phosphor-icons/react';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
+import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
 import type { CraftDeckApi, ModListEntry, PackEntry, SaveEntry } from '../api/launcherApi.js';
 import { Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
-import { formatBytes, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
+import { formatErrorMessage } from '../errors.js';
+import { formatBytes, formatIsoDate, formatLastPlayed, formatMb, loaderLabel, shortPath } from '../format.js';
 
 type DetailTab = 'overview' | 'content' | 'saves' | 'diagnostics';
 type ContentKind = 'mods' | 'rp' | 'sp';
@@ -15,6 +17,7 @@ export function InstanceDetailView({
   settings,
   instance,
   metadata,
+  javaRuntimes = [],
   isCurrent = false,
   onActivate,
   onBack,
@@ -25,6 +28,7 @@ export function InstanceDetailView({
   settings: LauncherSettings;
   instance: LauncherVersionInfo;
   metadata?: InstanceMetadata;
+  javaRuntimes?: JavaRuntimeInfo[];
   isCurrent?: boolean;
   onActivate?: () => Promise<void>;
   onBack: () => void;
@@ -39,11 +43,19 @@ export function InstanceDetailView({
   const [shaderPacks, setShaderPacks] = useState<PackEntry[]>([]);
   const [saves, setSaves] = useState<SaveEntry[]>([]);
   const [logs, setLogs] = useState<string[]>([]);
+  const [crashReports, setCrashReports] = useState<Array<{ fileName: string; filePath: string; modifiedAt: string }>>([]);
   const [analysis, setAnalysis] = useState<LocalCrashAnalysis | null>(null);
   const [contentKind, setContentKind] = useState<ContentKind>('mods');
+  const [confirmTrash, setConfirmTrash] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const req = { minecraftRoot: settings.minecraftRoot, versionId: instance.versionId };
+
+  useEffect(() => {
+    setCustomJavaPath(metadata?.customJavaPath ?? '');
+    setCustomMaxMem(String(metadata?.customMaxMemoryMb ?? settings.maxMemoryMb));
+    setConfirmTrash(false);
+  }, [instance.versionId, metadata?.customJavaPath, metadata?.customMaxMemoryMb, settings.maxMemoryMb]);
 
   useEffect(() => {
     if (tab === 'content') {
@@ -54,6 +66,7 @@ export function InstanceDetailView({
       void api.instances.listSaves(req).then(setSaves).catch(() => setSaves([]));
     } else if (tab === 'diagnostics') {
       void api.launcher.tailLatestLog(req).then(setLogs).catch(() => setLogs([]));
+      void api.launcher.listCrashReports(req).then(setCrashReports).catch(() => setCrashReports([]));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, instance.versionId]);
@@ -63,19 +76,32 @@ export function InstanceDetailView({
     try {
       await task();
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '操作失败');
+      onNotify(formatErrorMessage(error, '操作失败'));
     } finally {
       setBusy(false);
     }
   }
 
+  async function openDir(fn: () => Promise<string>, fallbackMsg: string) {
+    try {
+      const errMsg = await fn();
+      if (errMsg) onNotify(errMsg);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, fallbackMsg));
+    }
+  }
+
   const saveOverview = () => run(async () => {
     const parsedMem = Number(customMaxMem);
+    if (!Number.isInteger(parsedMem) || parsedMem < 512 || parsedMem > 65536) {
+      onNotify('最大内存需在 512 到 65536 MB 之间');
+      return;
+    }
     await api.instances.updateMetadata({
       versionId: instance.versionId,
       patch: {
         customJavaPath: customJavaPath.trim(),
-        ...(Number.isInteger(parsedMem) && parsedMem >= 512 ? { customMaxMemoryMb: parsedMem } : {})
+        customMaxMemoryMb: parsedMem
       }
     });
     await onRefresh();
@@ -85,6 +111,7 @@ export function InstanceDetailView({
   const enabledMods = mods.filter((m) => m.enabled).length;
   const memory = metadata?.customMaxMemoryMb ?? settings.maxMemoryMb;
   const javaShown = metadata?.customJavaPath || settings.javaPath;
+  const knownJava = javaRuntimes.some((j) => j.path === customJavaPath);
 
   const contentRows: Array<{ key: string; name: string; sub: string; version?: string; size: number; enabled: boolean; toggle: () => Promise<void> }> =
     contentKind === 'mods'
@@ -134,7 +161,7 @@ export function InstanceDetailView({
           </p>
         </div>
         <div className="cd-actions">
-          <Button onClick={() => void api.launcher.openInstanceGameDirectory(req)}>
+          <Button onClick={() => void openDir(() => api.launcher.openInstanceGameDirectory(req), '无法打开游戏目录')}>
             <FolderOpen size={15} />
             <span>打开目录</span>
           </Button>
@@ -197,13 +224,22 @@ export function InstanceDetailView({
             <section className="cd-panel" aria-labelledby="launch-settings" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <h2 className="cd-section-title" id="launch-settings">启动设置</h2>
               <label className="cd-field">
-                <span>Java 路径</span>
-                <input
-                  className="cd-input"
+                <span>实例 Java</span>
+                <select
+                  className="cd-select"
                   value={customJavaPath}
                   onChange={(e) => setCustomJavaPath(e.target.value)}
-                  placeholder={settings.javaPath ? `沿用全局：${shortPath(settings.javaPath, 3)}` : '沿用全局 Java'}
-                />
+                >
+                  <option value="">
+                    {settings.javaPath ? `沿用全局（${shortPath(settings.javaPath, 2)}）` : '沿用全局（自动匹配）'}
+                  </option>
+                  {customJavaPath && !knownJava && <option value={customJavaPath}>{customJavaPath}</option>}
+                  {javaRuntimes.map((j) => (
+                    <option key={j.path} value={j.path}>
+                      {j.version ? `Java ${j.version.major}（${j.version.version}）` : j.executable} · {shortPath(j.path, 2)}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label className="cd-field">
                 <span>最大内存</span>
@@ -259,6 +295,25 @@ export function InstanceDetailView({
                     onNotify(res.ok ? '已在桌面创建快捷方式' : '没有创建成功，可能已存在同名快捷方式');
                   })}>创建</Button>
                 </div>
+                <div className="cd-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cd-cell-title">移至回收站</div>
+                    <div className="cd-cell-sub">安全移除实例文件夹，可在系统回收站找回</div>
+                  </div>
+                  {confirmTrash ? (
+                    <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                      <Button size="sm" variant="danger" disabled={busy} onClick={() => void run(async () => {
+                        await api.instances.trash({ ...req, confirm: true });
+                        await onRefresh();
+                        onNotify(`已将 ${instance.versionId} 移至回收站`);
+                        onBack();
+                      })}>确认移除</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmTrash(false)}>取消</Button>
+                    </div>
+                  ) : (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmTrash(true)}>移除</Button>
+                  )}
+                </div>
               </div>
             </section>
           </div>
@@ -285,7 +340,7 @@ export function InstanceDetailView({
             />
             <div className="cd-actions">
               {contentKind === 'mods' && <span className="muted num">已启用 {enabledMods} / {mods.length}</span>}
-              <Button size="sm" onClick={() => void api.launcher.openInstanceContentDir({ ...req, kind: contentFolder })}>
+              <Button size="sm" onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: contentFolder }), '无法打开目录')}>
                 打开文件夹
               </Button>
             </div>
@@ -383,7 +438,7 @@ export function InstanceDetailView({
           <section className="cd-panel" aria-labelledby="log-title">
             <div className="cd-panel-head">
               <h2 className="cd-section-title" id="log-title">最新日志</h2>
-              <button type="button" className="cd-text-action" onClick={() => void api.launcher.openInstanceContentDir({ ...req, kind: 'logs' })}>
+              <button type="button" className="cd-text-action" onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: 'logs' }), '无法打开日志文件夹')}>
                 打开日志文件夹
               </button>
             </div>
@@ -401,9 +456,16 @@ export function InstanceDetailView({
                   </ul>
                 </div>
               ) : null}
-              <Button size="sm" disabled={busy} onClick={() => void run(async () => {
-                setAnalysis(await api.launcher.analyzeCrash({ ...req, kind: 'latest-log' }));
-              })}>{analysis ? '重新分析' : '分析最新日志'}</Button>
+              <div className="cd-actions">
+                <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+                  setAnalysis(await api.launcher.analyzeCrash({ ...req, kind: 'latest-log' }));
+                })}>{analysis ? '重新分析日志' : '分析最新日志'}</Button>
+                {crashReports.length > 0 && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
+                    setAnalysis(await api.launcher.analyzeCrash({ ...req, kind: 'crash-report', fileName: crashReports[0]!.fileName }));
+                  })}>分析最新崩溃报告（{formatIsoDate(crashReports[0]!.modifiedAt)}）</Button>
+                )}
+              </div>
             </section>
             <section className="cd-panel" aria-labelledby="repair-title">
               <h2 className="cd-section-title" id="repair-title">文件完整性</h2>
@@ -416,7 +478,11 @@ export function InstanceDetailView({
                   onNotify('文件完整，不需要补全');
                   return;
                 }
-                await api.repair.start({ ...req, confirm: true });
+                const res = await api.repair.start({ ...req, confirm: true });
+                if (!res.ok) {
+                  onNotify(res.error?.message || '无法开始补全');
+                  return;
+                }
                 onNotify(`开始补全 ${plan.summary.autoRepairCount} 个文件`);
               })}>检查并补全</Button>
             </section>

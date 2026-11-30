@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import type { GameInstallationSnapshot, GameVersionCatalog } from '../../../../../src/desktop/gameInstallationSchemas.js';
 import type { ContentKind, ContentProject, ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
+import { formatErrorMessage } from '../errors.js';
 import { formatCount, formatIsoDate, loaderLabel, shortPath } from '../format.js';
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
@@ -18,6 +19,7 @@ export function DownloadView({
   instances,
   onGameInstallStarted,
   onContentInstallStarted,
+  onPackInstallStarted,
   onNotify
 }: {
   api: CraftDeckApi;
@@ -25,14 +27,18 @@ export function DownloadView({
   instances: LauncherVersionInfo[];
   onGameInstallStarted: (snap: GameInstallationSnapshot) => void;
   onContentInstallStarted?: (snap: ContentTaskSnapshot) => void;
+  onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onNotify: (msg: string) => void;
 }) {
   const [tab, setTab] = useState<'game' | 'content'>('game');
   const [catalog, setCatalog] = useState<GameVersionCatalog | null>(null);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [channel, setChannel] = useState<'release' | 'snapshot'>('release');
   const [mcVersion, setMcVersion] = useState('');
   const [loader, setLoader] = useState<Loader>('fabric');
   const [loaderVersions, setLoaderVersions] = useState<string[]>([]);
+  const [loadingLoaders, setLoadingLoaders] = useState(false);
   const [loaderVersion, setLoaderVersion] = useState('');
   const [instanceName, setInstanceName] = useState('');
   const [installing, setInstalling] = useState(false);
@@ -43,23 +49,36 @@ export function DownloadView({
   const [results, setResults] = useState<ContentProject[]>([]);
   const [searched, setSearched] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const target = instances.find((i) => i.versionId === settings.selectedVersionId) ?? instances[0];
 
-  useEffect(() => {
+  const loadCatalog = useCallback(() => {
+    setLoadingCatalog(true);
+    setCatalogError(null);
     void api.games.catalog().then((c) => {
       setCatalog(c);
       setMcVersion((v) => v || c.latest.release);
-    }).catch(() => undefined);
+    }).catch((error) => {
+      setCatalogError(formatErrorMessage(error, '无法获取版本列表，请检查网络连接或切换下载源。'));
+    }).finally(() => {
+      setLoadingCatalog(false);
+    });
   }, [api]);
+
+  useEffect(() => {
+    loadCatalog();
+  }, [loadCatalog]);
 
   useEffect(() => {
     if (loader === 'vanilla' || !mcVersion) {
       setLoaderVersions([]);
       setLoaderVersion('');
+      setLoadingLoaders(false);
       return;
     }
     let live = true;
+    setLoadingLoaders(true);
     void api.games.loaders({ minecraftVersion: mcVersion, loader }).then((res) => {
       if (!live) return;
       const list = res.versions.map((v) => v.version);
@@ -69,6 +88,8 @@ export function DownloadView({
       if (!live) return;
       setLoaderVersions([]);
       setLoaderVersion('');
+    }).finally(() => {
+      if (live) setLoadingLoaders(false);
     });
     return () => { live = false; };
   }, [api, mcVersion, loader]);
@@ -81,6 +102,10 @@ export function DownloadView({
   const defaultName = `${mcVersion}${loader === 'vanilla' ? '' : `-${loader}`}`;
 
   async function installGame() {
+    if (!settings.minecraftRoot) {
+      onNotify('请先在设置中选择游戏目录');
+      return;
+    }
     setInstalling(true);
     try {
       const snap = await api.games.install({
@@ -93,44 +118,78 @@ export function DownloadView({
       onGameInstallStarted(snap);
       onNotify(`开始安装 ${snap.request.instanceId}，进度显示在顶部`);
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '没能开始安装');
+      onNotify(formatErrorMessage(error, '没能开始安装'));
     } finally {
       setInstalling(false);
     }
   }
 
-  async function search() {
+  const runSearch = useCallback(async (opts?: { kind?: SearchKind; provider?: 'modrinth' | 'curseforge' }) => {
+    const activeKind = opts?.kind ?? kind;
+    const activeProvider = opts?.provider ?? provider;
     setSearching(true);
+    setSearchError(null);
     try {
       const res = await api.content.search({
-        provider,
-        kind,
+        provider: activeProvider,
+        kind: activeKind,
         query: query.trim(),
-        ...(target && kind !== 'modpack' ? { minecraftVersion: target.minecraftVersion } : {}),
-        ...(target && kind === 'mod' && target.loaderType !== 'unknown' ? { loader: target.loaderType } : {}),
+        ...(target && activeKind !== 'modpack' ? { minecraftVersion: target.minecraftVersion } : {}),
+        ...(target && activeKind === 'mod' && target.loaderType !== 'unknown' ? { loader: target.loaderType } : {}),
         offset: 0
       });
       setResults(res.projects);
       setSearched(true);
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '搜索失败，请检查网络');
+      const msg = formatErrorMessage(error, '搜索失败，请检查网络');
+      setSearchError(msg);
+      setResults([]);
+      setSearched(true);
+      onNotify(msg);
     } finally {
       setSearching(false);
     }
-  }
+  }, [api, kind, provider, query, target, onNotify]);
 
   useEffect(() => {
-    if (tab === 'content' && !searched) void search();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+    if (tab === 'content' && !searched && !searching) void runSearch();
+  }, [tab, searched, searching, runSearch]);
 
   async function installProject(project: ContentProject) {
-    if (!target) {
-      onNotify('先安装一个游戏实例');
+    if (project.kind === 'modpack') {
+      if (!settings.minecraftRoot) {
+        onNotify('请先在设置中选择游戏目录');
+        return;
+      }
+      try {
+        const versionsForPack = await api.content.versions({
+          provider: project.provider,
+          projectId: project.id,
+          kind: 'modpack'
+        });
+        const pick = versionsForPack[0];
+        if (!pick) {
+          onNotify(`${project.title} 暂无可下载的整合包版本`);
+          return;
+        }
+        const safeId = project.slug.replace(/[^A-Za-z0-9_.-]+/g, '-').slice(0, 48) || project.id;
+        const task = await api.content.installPack({
+          minecraftRoot: settings.minecraftRoot,
+          instanceId: safeId,
+          provider: project.provider,
+          projectId: project.id,
+          versionId: pick.id
+        });
+        onPackInstallStarted?.(task);
+        onNotify(`开始安装整合包 ${project.title}，进度显示在顶部`);
+      } catch (error) {
+        onNotify(formatErrorMessage(error, '整合包安装失败'));
+      }
       return;
     }
-    if (project.kind === 'modpack') {
-      onNotify('整合包会作为新实例安装，请在实例页使用“导入整合包”');
+
+    if (!target) {
+      onNotify('先安装一个游戏实例');
       return;
     }
     try {
@@ -160,7 +219,7 @@ export function DownloadView({
       onContentInstallStarted?.(task);
       onNotify(`正在把 ${project.title} 装进 ${target.versionName || target.versionId}`);
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '安装失败');
+      onNotify(formatErrorMessage(error, '安装失败'));
     }
   }
 
@@ -172,9 +231,11 @@ export function DownloadView({
           <p className="cd-subline">
             {tab === 'game'
               ? '新建实例：选一个 Minecraft 版本，再选加载器。'
-              : target
-                ? `搜索结果按当前实例 ${target.versionName || target.versionId}（${loaderLabel(target.loaderType)} ${target.minecraftVersion}）过滤。`
-                : '先安装一个实例，再为它添加模组。'}
+              : kind === 'modpack'
+                ? '整合包会安装为一个独立实例。'
+                : target
+                  ? `搜索结果按当前实例 ${target.versionName || target.versionId}（${loaderLabel(target.loaderType)} ${target.minecraftVersion}）过滤。`
+                  : '先安装一个实例，再为它添加模组。'}
           </p>
         </div>
       </div>
@@ -201,37 +262,44 @@ export function DownloadView({
                 items={[{ id: 'release', label: '正式版' }, { id: 'snapshot', label: '快照' }]}
               />
             </div>
-            <div style={{ maxHeight: 380, overflowY: 'auto' }}>
-              <table className="cd-table">
-                <thead>
-                  <tr>
-                    <th>版本</th>
-                    <th className="num">发布日期</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {versions.map((v) => (
-                    <tr
-                      key={v.id}
-                      className={`is-clickable ${v.id === mcVersion ? 'is-selected' : ''}`}
-                      tabIndex={0}
-                      aria-selected={v.id === mcVersion}
-                      onClick={() => setMcVersion(v.id)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') setMcVersion(v.id); }}
-                    >
-                      <td>
-                        <span className="cd-cell-title num">{v.id}</span>
-                        {v.id === catalog?.latest.release && <span className="faint" style={{ marginLeft: 8 }}>最新</span>}
-                      </td>
-                      <td className="num muted">{formatIsoDate(v.releaseTime)}</td>
+            {catalogError ? (
+              <div className="cd-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span>{catalogError}</span>
+                <Button size="sm" onClick={loadCatalog}>重试</Button>
+              </div>
+            ) : (
+              <div style={{ maxHeight: 380, overflowY: 'auto' }}>
+                <table className="cd-table">
+                  <thead>
+                    <tr>
+                      <th>版本</th>
+                      <th className="num">发布日期</th>
                     </tr>
-                  ))}
-                  {versions.length === 0 && (
-                    <tr><td colSpan={2}><span className="muted">{catalog ? '没有这一类版本。' : '正在读取版本列表…'}</span></td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {versions.map((v) => (
+                      <tr
+                        key={v.id}
+                        className={`is-clickable ${v.id === mcVersion ? 'is-selected' : ''}`}
+                        tabIndex={0}
+                        aria-selected={v.id === mcVersion}
+                        onClick={() => setMcVersion(v.id)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') setMcVersion(v.id); }}
+                      >
+                        <td>
+                          <span className="cd-cell-title num">{v.id}</span>
+                          {v.id === catalog?.latest.release && <span className="faint" style={{ marginLeft: 8 }}>最新</span>}
+                        </td>
+                        <td className="num muted">{formatIsoDate(v.releaseTime)}</td>
+                      </tr>
+                    ))}
+                    {versions.length === 0 && (
+                      <tr><td colSpan={2}><span className="muted">{loadingCatalog ? '正在读取版本列表…' : '没有这一类版本。'}</span></td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </section>
 
           <section className="cd-panel" aria-labelledby="install-title" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -249,10 +317,12 @@ export function DownloadView({
             {loader !== 'vanilla' && (
               <label className="cd-field">
                 <span>{loaderLabel(loader)} 版本</span>
-                <select className="cd-select num" value={loaderVersion} onChange={(e) => setLoaderVersion(e.target.value)} disabled={!loaderVersions.length}>
-                  {loaderVersions.length
-                    ? loaderVersions.map((v, i) => <option key={v} value={v}>{v}{i === 0 ? '（推荐）' : ''}</option>)
-                    : <option value="">{mcVersion ? `暂无支持 ${mcVersion} 的版本` : '先选择游戏版本'}</option>}
+                <select className="cd-select num" value={loaderVersion} onChange={(e) => setLoaderVersion(e.target.value)} disabled={loadingLoaders || !loaderVersions.length}>
+                  {loadingLoaders
+                    ? <option value="">正在获取可用版本…</option>
+                    : loaderVersions.length
+                      ? loaderVersions.map((v, i) => <option key={v} value={v}>{v}{i === 0 ? '（推荐）' : ''}</option>)
+                      : <option value="">{mcVersion ? `暂无支持 ${mcVersion} 的版本` : '先选择游戏版本'}</option>}
                 </select>
               </label>
             )}
@@ -266,7 +336,7 @@ export function DownloadView({
             </div>
             <Button
               variant="primary"
-              disabled={installing || !mcVersion || (loader !== 'vanilla' && !loaderVersion)}
+              disabled={installing || !mcVersion || !settings.minecraftRoot || (loader !== 'vanilla' && !loaderVersion)}
               onClick={() => void installGame()}
             >
               {installing ? '正在提交…' : '安装'}
@@ -278,7 +348,7 @@ export function DownloadView({
           <form
             className="cd-panel-head"
             style={{ margin: 0, flexWrap: 'wrap', justifyContent: 'flex-start' }}
-            onSubmit={(e) => { e.preventDefault(); void search(); }}
+            onSubmit={(e) => { e.preventDefault(); void runSearch(); }}
           >
             <label className="cd-search">
               <MagnifyingGlass size={14} />
@@ -287,19 +357,34 @@ export function DownloadView({
             <Segment
               label="资源类型"
               value={kind}
-              onChange={(next) => { setKind(next); setSearched(false); }}
+              onChange={(next) => { setKind(next); void runSearch({ kind: next }); }}
               items={(Object.keys(KIND_LABELS) as SearchKind[]).map((id) => ({ id, label: KIND_LABELS[id] }))}
             />
-            <select className="cd-select" style={{ width: 128, height: 34 }} aria-label="来源" value={provider} onChange={(e) => setProvider(e.target.value as 'modrinth' | 'curseforge')}>
+            <select
+              className="cd-select"
+              style={{ width: 128, height: 34 }}
+              aria-label="来源"
+              value={provider}
+              onChange={(e) => {
+                const next = e.target.value as 'modrinth' | 'curseforge';
+                setProvider(next);
+                void runSearch({ provider: next });
+              }}
+            >
               <option value="modrinth">Modrinth</option>
               <option value="curseforge">CurseForge</option>
             </select>
             <Button type="submit" variant="primary" disabled={searching}>{searching ? '搜索中…' : '搜索'}</Button>
           </form>
 
-          {results.length === 0 ? (
+          {searchError ? (
+            <div className="cd-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span>{searchError}</span>
+              <Button size="sm" onClick={() => void runSearch()}>重试</Button>
+            </div>
+          ) : results.length === 0 ? (
             <p className="cd-empty" style={{ margin: 0 }}>
-              {searched ? `没有找到符合条件的${KIND_LABELS[kind]}，换个关键词试试。` : '输入关键词后按回车搜索。'}
+              {searching ? '正在搜索…' : searched ? `没有找到符合条件的${KIND_LABELS[kind]}，换个关键词试试。` : '输入关键词后按回车搜索。'}
             </p>
           ) : (
             <table className="cd-table">

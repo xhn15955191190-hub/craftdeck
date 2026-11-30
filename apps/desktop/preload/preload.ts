@@ -17,7 +17,9 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     isMaximized: () => invoke('window:isMaximized'),
     minimize: () => invoke('window:minimize'),
     toggleMaximize: () => invoke('window:toggleMaximize'),
-    close: () => invoke('window:close')
+    close: () => invoke('window:close'),
+    onMaximizedChange: (listener: (maximized: boolean) => void) =>
+      subscribe('window:maximized-changed', (value) => listener(Boolean(value)))
   },
   dialogs: {
     selectDirectory: () => invoke('dialog:selectDirectory'),

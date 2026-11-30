@@ -1,6 +1,8 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { app, BrowserWindow, safeStorage, session } from 'electron';
+import { fileURLToPath } from 'node:url';
+import { app, BrowserWindow, nativeTheme, safeStorage, session } from 'electron';
 import {
   createDesktopWebPreferences,
   isDesktopNavigationAllowed,
@@ -232,6 +234,7 @@ async function buildRuntimeDiagnostics(input: {
 function createMainIpcContext() {
   return {
     desktopPaths,
+    defaultMinecraftRoot,
     launcherSettingsPath: desktopPaths.launcherSettingsPath,
     launcherInstancesPath: desktopPaths.launcherInstancesPath,
     launchProfilesPath: desktopPaths.launchProfilesPath,
@@ -297,10 +300,14 @@ function registerIpc(): void {
 }
 
 async function createMainWindow(): Promise<BrowserWindow> {
-  const appRoot = app.getAppPath();
+  // Always resolve relative to compiled dist-desktop/apps/desktop/main/main.js
+  // so both `electron .`, `electron dist-desktop/.../main.js`, and packaged builds resolve identically.
+  const mainDir = path.dirname(fileURLToPath(import.meta.url));
+  const desktopDistRoot = path.resolve(mainDir, '..');
+  const appRoot = path.resolve(desktopDistRoot, '..', '..', '..');
   const preloadPath = await resolveTrustedRuntimeFile({
-    trustedRoot: path.join(appRoot, 'dist-desktop', 'apps', 'desktop'),
-    candidatePath: path.join(appRoot, 'dist-desktop', 'apps', 'desktop', 'preload', 'preload.cjs'),
+    trustedRoot: desktopDistRoot,
+    candidatePath: path.join(desktopDistRoot, 'preload', 'preload.cjs'),
     missingCode: 'PRELOAD_ENTRY_MISSING',
     unsafeCode: 'PRELOAD_ENTRY_UNTRUSTED'
   });
@@ -312,9 +319,22 @@ async function createMainWindow(): Promise<BrowserWindow> {
   const target = await resolveDesktopRendererLoadTarget({
     isPackaged: app.isPackaged,
     devServerUrl: devUrl,
-    trustedRoot: appRoot,
-    packagedRendererEntry: path.join(appRoot, 'dist-desktop', 'apps', 'desktop', 'renderer', 'index.html')
+    trustedRoot: desktopDistRoot,
+    packagedRendererEntry: path.join(desktopDistRoot, 'renderer', 'index.html')
   });
+
+  let initialTheme: LauncherSettings['theme'] = 'light';
+  try {
+    initialTheme = (await readLauncherSettings(desktopPaths.launcherSettingsPath)).theme ?? 'light';
+  } catch {
+    initialTheme = 'light';
+  }
+  const isDark = initialTheme === 'dark' || (initialTheme === 'system' && nativeTheme.shouldUseDarkColors);
+  const iconCandidates = [
+    path.join(appRoot, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    path.join(appRoot, 'assets', 'icon.png')
+  ];
+  const windowIcon = iconCandidates.find((candidate) => fsSync.existsSync(candidate));
 
   const win = new BrowserWindow({
     title: 'CraftDeck',
@@ -324,10 +344,19 @@ async function createMainWindow(): Promise<BrowserWindow> {
     minHeight: 600,
     frame: false,
     titleBarStyle: 'hidden',
-    backgroundColor: '#F7F8FA',
+    backgroundColor: isDark ? '#111318' : '#f2f4f7',
+    ...(windowIcon ? { icon: windowIcon } : {}),
     show: false,
     webPreferences: createDesktopWebPreferences(preloadPath)
   });
+
+  const emitMaximized = () => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('window:maximized-changed', win.isMaximized());
+    }
+  };
+  win.on('maximize', emitMaximized);
+  win.on('unmaximize', emitMaximized);
 
   const contentsId = win.webContents.id;
   managedRendererTargets.set(contentsId, target);
@@ -375,6 +404,9 @@ if (!app.requestSingleInstanceLock()) {
     });
     registerIpc();
     await createMainWindow();
+  }).catch((error) => {
+    console.error('[CraftDeck] Failed to initialize main window:', error);
+    app.exit(1);
   });
 }
 
@@ -401,6 +433,8 @@ app.on('before-quit', (event) => {
   ]).then(() => undefined).finally(() => {
     if (guardTimer) clearTimeout(guardTimer);
     quitCleanupComplete = true;
-    app.quit();
+    // Exit explicitly after cleanup so keep-alive HTTP sockets never leave a lingering process
+    // that would block the single-instance lock on immediate relaunch.
+    setImmediate(() => app.exit(0));
   });
 });
