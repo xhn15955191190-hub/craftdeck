@@ -29,7 +29,7 @@ export type ContentSearchProvider = z.infer<typeof contentSearchProviderSchema>;
 export type ContentKind = z.infer<typeof contentKindSchema>;
 export type ContentSearchRequest = z.input<typeof contentSearchSchema>;
 export type ContentVersionsRequest = z.infer<typeof contentVersionsSchema>;
-export type ContentProject = { provider: ContentProvider; id: string; slug: string; title: string; description: string; kind: ContentKind; downloads: number; website: string; author?: string; chineseTitle?: string; mcmodUrl?: string };
+export type ContentProject = { provider: ContentProvider; id: string; slug: string; title: string; description: string; kind: ContentKind; downloads: number; website: string; author?: string; chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string };
 export type ContentSearchSourceError = { provider: ContentProvider; message: string };
 export type ContentSearchResult = {
   projects: ContentProject[]; offset: number; total: number; limit: number; sourceErrors?: ContentSearchSourceError[];

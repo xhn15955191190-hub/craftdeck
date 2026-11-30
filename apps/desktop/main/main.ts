@@ -403,6 +403,7 @@ if (!app.requestSingleInstanceLock()) {
       });
     });
     registerIpc();
+    void fullLauncher.initialize().catch(() => undefined);
     await createMainWindow();
   }).catch((error) => {
     console.error('[CraftDeck] Failed to initialize main window:', error);

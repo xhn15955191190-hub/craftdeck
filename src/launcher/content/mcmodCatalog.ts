@@ -1,13 +1,12 @@
 /**
- * MC百科 (mcmod.cn) Chinese name / search index.
+ * MC百科 (mcmod.cn) + curated Chinese name / search index.
  *
  * Uses the HMCL-published mod_data.txt / modpack_data.txt line format
- * (curseforge;mcmod;modids;name;subname;abbr), which HMCL attributes to
- * mcmod.cn. This is a read-only local catalog — not live HTML scraping.
- * Runtime may load a cached copy of those public assets; failures surface
- * clear Chinese errors to the UI.
+ * (curseforge;mcmod;modids;name;subname;abbr) plus curated entries for shaders & resourcepacks.
  */
-export type McmodKind = 'mod' | 'modpack';
+import { CHINESE_SEARCH_KEYWORDS } from './mcmodCatalogFixtures.js';
+
+export type McmodKind = 'mod' | 'modpack' | 'shader' | 'resourcepack';
 
 export type McmodCatalogEntry = {
   curseforge: string;
@@ -22,6 +21,8 @@ export type McmodCatalogEntry = {
 export type McmodCatalog = {
   mods: McmodCatalogEntry[];
   modpacks: McmodCatalogEntry[];
+  shaders?: McmodCatalogEntry[];
+  resourcepacks?: McmodCatalogEntry[];
 };
 
 const CHINESE_RE = /[\u3400-\u9fff]/;
@@ -59,15 +60,28 @@ export function parseMcmodCatalogLines(text: string, kind: McmodKind): McmodCata
 }
 
 export function emptyMcmodCatalog(): McmodCatalog {
-  return { mods: [], modpacks: [] };
+  return { mods: [], modpacks: [], shaders: [], resourcepacks: [] };
 }
 
 export function mergeMcmodCatalog(base: McmodCatalog, extra: McmodCatalog): McmodCatalog {
-  return { mods: [...base.mods, ...extra.mods], modpacks: [...base.modpacks, ...extra.modpacks] };
+  return {
+    mods: [...base.mods, ...extra.mods],
+    modpacks: [...base.modpacks, ...extra.modpacks],
+    shaders: [...(base.shaders ?? []), ...(extra.shaders ?? [])],
+    resourcepacks: [...(base.resourcepacks ?? []), ...(extra.resourcepacks ?? [])]
+  };
+}
+
+function poolForKind(catalog: McmodCatalog, kind: McmodKind | 'all'): McmodCatalogEntry[] {
+  if (kind === 'mod') return catalog.mods;
+  if (kind === 'modpack') return catalog.modpacks;
+  if (kind === 'shader') return catalog.shaders ?? [];
+  if (kind === 'resourcepack') return catalog.resourcepacks ?? [];
+  return [...catalog.mods, ...catalog.modpacks, ...(catalog.shaders ?? []), ...(catalog.resourcepacks ?? [])];
 }
 
 function normalizeNeedle(value: string): string {
-  return value.replace(/\s+/g, '').toLowerCase();
+  return value.replace(/[^a-z0-9\u3400-\u9fff]+/gi, '').toLowerCase();
 }
 
 function scoreMatch(query: string, candidate: string): number {
@@ -85,9 +99,7 @@ function scoreMatch(query: string, candidate: string): number {
 export function searchMcmodCatalog(catalog: McmodCatalog, query: string, kind: McmodKind | 'all' = 'all', limit = 8): McmodCatalogEntry[] {
   const trimmed = query.trim();
   if (!trimmed) return [];
-  const pools = kind === 'mod' ? catalog.mods
-    : kind === 'modpack' ? catalog.modpacks
-    : [...catalog.mods, ...catalog.modpacks];
+  const pools = poolForKind(catalog, kind);
   const scored: Array<{ score: number; entry: McmodCatalogEntry }> = [];
   for (const entry of pools) {
     const score = Math.max(
@@ -129,22 +141,63 @@ export function resolveMcmodSearchQueries(catalog: McmodCatalog, query: string, 
     push(hit.subname || hit.name);
     if (hit.abbr) push(hit.abbr);
   }
+  // Fallback / augment with general Chinese topic keywords (covers shaders, resourcepacks, themes)
+  for (const [zh, enTerms] of Object.entries(CHINESE_SEARCH_KEYWORDS)) {
+    if (trimmed === zh || trimmed.includes(zh)) {
+      for (const term of enTerms) push(term);
+    }
+  }
   return queries.length ? queries : [trimmed];
 }
 
 export function lookupMcmodByCurseForge(catalog: McmodCatalog, curseforgeIdOrSlug: string, kind: McmodKind | 'all' = 'all'): McmodCatalogEntry | undefined {
   const needle = curseforgeIdOrSlug.trim().toLowerCase();
   if (!needle) return undefined;
-  const pools = kind === 'mod' ? catalog.mods
-    : kind === 'modpack' ? catalog.modpacks
-    : [...catalog.mods, ...catalog.modpacks];
+  const pools = poolForKind(catalog, kind);
   return pools.find(entry => entry.curseforge.toLowerCase() === needle);
+}
+
+/** Multi-key lookup for both CurseForge and Modrinth projects (slug, id, modIds, or English title). */
+export function lookupMcmodProject(
+  catalog: McmodCatalog,
+  project: { id?: string; slug?: string; title?: string; kind?: string }
+): McmodCatalogEntry | undefined {
+  const kind: McmodKind | 'all' =
+    project.kind === 'mod' || project.kind === 'modpack' || project.kind === 'shader' || project.kind === 'resourcepack'
+      ? project.kind
+      : 'all';
+  const pools = poolForKind(catalog, kind);
+  if (!pools.length) return undefined;
+
+  const idLower = (project.id ?? '').trim().toLowerCase();
+  const slugLower = (project.slug ?? '').trim().toLowerCase();
+  const slugNorm = normalizeNeedle(slugLower);
+  const titleNorm = normalizeNeedle(project.title ?? '');
+
+  // 1. Exact curseforge id/slug or modId match
+  for (const entry of pools) {
+    const cf = entry.curseforge.toLowerCase();
+    if (cf && (cf === idLower || cf === slugLower)) return entry;
+    if (slugLower && entry.modIds.some((m) => m.toLowerCase() === slugLower)) return entry;
+  }
+  // 2. Normalized slug or exact normalized English title/subname match
+  if (titleNorm.length >= 3 || slugNorm.length >= 3) {
+    for (const entry of pools) {
+      const subNorm = normalizeNeedle(entry.subname);
+      if (subNorm && subNorm.length >= 3 && (subNorm === titleNorm || subNorm === slugNorm)) return entry;
+      if (slugNorm && entry.modIds.some((m) => normalizeNeedle(m) === slugNorm)) return entry;
+    }
+  }
+  return undefined;
 }
 
 export function displayMcmodTitle(entry: McmodCatalogEntry): string {
   const parts: string[] = [];
   if (entry.abbr) parts.push(`[${entry.abbr}]`);
   parts.push(entry.name || entry.subname);
-  if (entry.subname && entry.name && entry.subname !== entry.name) parts.push(`(${entry.subname})`);
+  if (entry.subname && entry.name && entry.subname !== entry.name && containsChinese(entry.name)) {
+    // Keep clean Chinese title; UI displays original English title beside it
+    return parts.join(' ').trim();
+  }
   return parts.join(' ').trim();
 }

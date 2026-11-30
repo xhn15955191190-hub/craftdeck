@@ -12,12 +12,14 @@ import {
 import {
   containsChinese,
   displayMcmodTitle,
-  lookupMcmodByCurseForge,
+  lookupMcmodProject,
   mcmodPageUrl,
   resolveMcmodSearchQueries,
-  type McmodCatalog
+  type McmodCatalog,
+  type McmodKind
 } from './mcmodCatalog.js';
 import { loadBundledMcmodFixtures, loadMcmodCatalog } from './mcmodCatalogLoader.js';
+import { resolveMcimOrigin } from './contentMcimTestBase.js';
 
 const strings = z.array(z.string().max(200)).max(2000);
 const modrinthVersionSchema = z.object({ id: z.string(), project_id: z.string(), name: z.string(), version_number: z.string(),
@@ -38,6 +40,9 @@ export class ContentProviderClient {
   private mcmodCatalogPromise?: Promise<McmodCatalog>;
   private mcmodCatalogSource?: 'cache' | 'fixture' | 'network';
   private mcmodCatalogRetryAfter = 0;
+  private bundledFixturePromise?: Promise<McmodCatalog>;
+  private readonly translationCache = new Map<string, string>();
+  private readonly searchCache = new Map<string, { result: ContentSearchResult; at: number }>();
   constructor(private readonly options: {
     fetch?: typeof fetch;
     readCurseForgeKey?: () => Promise<string | undefined>;
@@ -46,6 +51,11 @@ export class ContentProviderClient {
     /** Cache dir for HMCL mcmod catalog when no override is supplied. */
     mcmodCatalogCacheDirectory?: string;
   } = {}) { this.fetcher = options.fetch ?? fetch; }
+
+  /** Pre-warm the MC百科 Chinese title index in the background. */
+  async preloadLocalization(): Promise<void> {
+    await this.getMcmodCatalog(false).catch(() => undefined);
+  }
 
   async projectKind(provider: ContentProvider, projectId: string, signal?: AbortSignal): Promise<ContentKind> {
     if (provider === 'modrinth') {
@@ -100,37 +110,127 @@ export class ContentProviderClient {
   }
 
   private enrichProjectWithMcmod(project: ContentSearchResult['projects'][number], catalog: McmodCatalog): ContentSearchResult['projects'][number] {
-    const kind = project.kind === 'modpack' ? 'modpack' as const : 'mod' as const;
-    const hit = lookupMcmodByCurseForge(catalog, project.provider === 'curseforge' ? project.id : project.slug, kind)
-      ?? lookupMcmodByCurseForge(catalog, project.slug, kind);
-    if (!hit) return project;
+    const hit = lookupMcmodProject(catalog, project);
+    const cacheKey = `${project.provider}:${project.id}`;
+    const chineseDescription = project.chineseDescription ?? this.translationCache.get(cacheKey);
+    if (!hit && !chineseDescription) return project;
     return {
       ...project,
-      chineseTitle: displayMcmodTitle(hit),
-      mcmodUrl: mcmodPageUrl(hit),
+      ...(hit ? { chineseTitle: displayMcmodTitle(hit), ...(hit.mcmod ? { mcmodUrl: mcmodPageUrl(hit) } : {}) } : {}),
+      ...(chineseDescription ? { chineseDescription } : {}),
       title: project.title
     };
   }
 
+  /** Batch-translate project descriptions into Chinese via MCIM (supports mods, modpacks, shaders & resourcepacks). */
+  private async populateMcimTranslations(
+    projects: ContentSearchResult['projects'],
+    signal?: AbortSignal
+  ): Promise<void> {
+    if (!projects.length) return;
+    const modrinthIds = [...new Set(
+      projects
+        .filter((p) => p.provider === 'modrinth' && !p.chineseDescription && !this.translationCache.has(`modrinth:${p.id}`) && !containsChinese(p.description))
+        .map((p) => p.id)
+    )];
+    const curseforgeIds = [...new Set(
+      projects
+        .filter((p) => p.provider === 'curseforge' && !p.chineseDescription && !this.translationCache.has(`curseforge:${p.id}`) && !containsChinese(p.description))
+        .map((p) => Number(p.id))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    )];
+    if (!modrinthIds.length && !curseforgeIds.length) return;
+
+    const origin = resolveMcimOrigin();
+    const timeout = AbortSignal.timeout(2_500);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const tasks: Promise<void>[] = [];
+
+    if (modrinthIds.length) {
+      tasks.push((async () => {
+        try {
+          const raw = await fetchContentJsonPost(
+            this.fetcher,
+            `${origin}/translate/modrinth`,
+            { project_ids: modrinthIds },
+            {},
+            combined
+          );
+          if (Array.isArray(raw)) {
+            for (const entry of raw) {
+              if (entry && typeof entry.project_id === 'string' && typeof entry.translated === 'string' && entry.translated.trim()) {
+                this.translationCache.set(`modrinth:${entry.project_id}`, entry.translated.trim());
+              }
+            }
+          }
+        } catch {
+          /* best-effort translation; never break search */
+        }
+      })());
+    }
+    if (curseforgeIds.length) {
+      tasks.push((async () => {
+        try {
+          const raw = await fetchContentJsonPost(
+            this.fetcher,
+            `${origin}/translate/curseforge`,
+            { modids: curseforgeIds },
+            {},
+            combined
+          );
+          if (Array.isArray(raw)) {
+            for (const entry of raw) {
+              const id = entry?.modid ?? entry?.modId;
+              if ((typeof id === 'number' || typeof id === 'string') && typeof entry.translated === 'string' && entry.translated.trim()) {
+                this.translationCache.set(`curseforge:${String(id)}`, entry.translated.trim());
+              }
+            }
+          }
+        } catch {
+          /* best-effort translation; never break search */
+        }
+      })());
+    }
+    await Promise.allSettled(tasks);
+  }
+
   async search(input: ContentSearchRequest, signal?: AbortSignal): Promise<ContentSearchResult> {
     const request = contentSearchSchema.parse(input);
+    const cacheKey = JSON.stringify([
+      request.provider,
+      request.kind,
+      request.query.trim().toLowerCase(),
+      request.minecraftVersion ?? '',
+      request.loader ?? '',
+      request.offset
+    ]);
+    const cached = this.searchCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 3 * 60_000 && !request.excludeKeys?.length) {
+      return structuredClone(cached.result);
+    }
+
     let catalog: McmodCatalog | undefined;
     const chineseQuery = containsChinese(request.query);
     try {
-      // Chinese queries need the catalog for alias translation. English searches
-      // must not block on a cold network catalog fetch; enrichment is best-effort.
+      // Chinese queries need the catalog for alias translation. For non-Chinese or empty browse queries,
+      // use the already-loaded catalog or instant offline fixtures immediately (never block on network!).
       if (chineseQuery) {
         catalog = await this.getMcmodCatalog(this.mcmodCatalogSource === 'fixture');
-      } else if (request.query.trim() && this.mcmodCatalog) {
+      } else if (this.mcmodCatalog) {
         catalog = this.mcmodCatalog;
-      } else if (request.query.trim()) {
+      } else {
+        this.bundledFixturePromise ??= loadBundledMcmodFixtures().catch(() => ({ mods: [], modpacks: [], shaders: [], resourcepacks: [] }));
+        catalog = await this.bundledFixturePromise;
         void this.getMcmodCatalog().catch(() => undefined);
       }
     } catch (error) {
       if (chineseQuery) throw error;
       catalog = undefined;
     }
-    const kindKey = request.kind === 'modpack' ? 'modpack' as const : request.kind === 'mod' ? 'mod' as const : 'all' as const;
+    const kindKey: McmodKind | 'all' =
+      request.kind === 'mod' || request.kind === 'modpack' || request.kind === 'shader' || request.kind === 'resourcepack'
+        ? request.kind
+        : 'all';
     const queries = catalog ? resolveMcmodSearchQueries(catalog, request.query, kindKey) : [request.query];
     const primary = { ...request, query: queries[0] ?? request.query };
     let result: ContentSearchResult;
@@ -147,8 +247,18 @@ export class ContentProviderClient {
         if (page.projects.length) { result = page; break; }
       }
     }
-    if (catalog) {
-      result = { ...result, projects: result.projects.map(project => this.enrichProjectWithMcmod(project, catalog!)) };
+    // Enrich ALL results (mods, modpacks, shaders, resourcepacks) with MCIM Chinese descriptions + MC百科 Chinese titles
+    await this.populateMcimTranslations(result.projects, signal);
+    if (catalog || this.translationCache.size > 0) {
+      const effectiveCatalog = catalog ?? { mods: [], modpacks: [], shaders: [], resourcepacks: [] };
+      result = { ...result, projects: result.projects.map(project => this.enrichProjectWithMcmod(project, effectiveCatalog)) };
+    }
+    if (!request.excludeKeys?.length) {
+      if (this.searchCache.size > 60) {
+        const oldest = this.searchCache.keys().next().value;
+        if (oldest) this.searchCache.delete(oldest);
+      }
+      this.searchCache.set(cacheKey, { result: structuredClone(result), at: Date.now() });
     }
     return result;
   }

@@ -40,6 +40,12 @@ export class GameInstallationService {
   private activeRunId?: string;
   private initialization?: Promise<void>;
   private starting = false;
+  private preferredSourceCache?: { value: PreferredSource; at: number };
+  private preferredSourceInFlight?: Promise<PreferredSource>;
+  private catalogCache?: { value: GameVersionCatalog; at: number };
+  private catalogInFlight?: Promise<GameVersionCatalog>;
+  private readonly loaderCache = new Map<string, { value: LoaderVersionCatalog; at: number }>();
+  private readonly loaderInFlight = new Map<string, Promise<LoaderVersionCatalog>>();
   constructor(private readonly options: { stateDirectory: string; engine?: GameInstallationEngine; fetch?: InstallationFetch; readDownloadSourceMode?: () => Promise<DownloadSourceMode>; readAllowTemurinGithubProxies?: () => Promise<boolean>; resolvePreferredSource?: () => Promise<PreferredSource>; lingerWritersTimeoutMs?: number }) {
     this.stateDirectory = localAbsolute(options.stateDirectory);
     this.engine = options.engine ?? new XmclInstallationEngine(options.fetch);
@@ -73,21 +79,92 @@ export class GameInstallationService {
     }
   }
   async listMinecraftVersions(): Promise<GameVersionCatalog> {
-    const sources = await this.createSources();
-    return listMinecraftVersions(this.options.fetch, sources);
+    const now = Date.now();
+    if (this.catalogCache && now - this.catalogCache.at < 10 * 60_000) {
+      return structuredClone(this.catalogCache.value);
+    }
+    const diskCachePath = path.join(this.stateDirectory, 'catalog-cache.json');
+    if (!this.catalogCache) {
+      try {
+        const raw = await readBoundedJson(diskCachePath, 2 * 1024 * 1024) as { fetchedAt?: number; catalog?: GameVersionCatalog };
+        if (raw?.catalog?.latest?.release && Array.isArray(raw.catalog.versions) && raw.catalog.versions.length > 0 && typeof raw.fetchedAt === 'number' && now - raw.fetchedAt < 24 * 60 * 60_000) {
+          this.catalogCache = { value: raw.catalog, at: raw.fetchedAt };
+          // Stale-while-revalidate in the background if older than 10 minutes
+          if (now - raw.fetchedAt >= 10 * 60_000) {
+            void this.refreshMinecraftVersions(diskCachePath).catch(() => undefined);
+          }
+          return structuredClone(raw.catalog);
+        }
+      } catch { /* no valid disk cache */ }
+    }
+    return structuredClone(await this.refreshMinecraftVersions(diskCachePath));
+  }
+  private refreshMinecraftVersions(diskCachePath: string): Promise<GameVersionCatalog> {
+    if (this.catalogInFlight) return this.catalogInFlight;
+    const task = (async () => {
+      const sources = await this.createSources(undefined, undefined, { waitForProbe: false });
+      const catalog = await listMinecraftVersions(this.options.fetch, sources);
+      const at = Date.now();
+      this.catalogCache = { value: catalog, at };
+      void atomicJson(diskCachePath, { fetchedAt: at, catalog }).catch(() => undefined);
+      return catalog;
+    })().finally(() => {
+      if (this.catalogInFlight === task) this.catalogInFlight = undefined;
+    });
+    this.catalogInFlight = task;
+    return task;
   }
   async listLoaderVersions(minecraftVersion: string, loader: GameInstallationLoader): Promise<LoaderVersionCatalog> {
-    const sources = await this.createSources();
-    return listLoaderVersions(minecraftVersion, loader, this.options.fetch, sources);
+    if (loader === 'vanilla') return { minecraftVersion, loader, versions: [] };
+    const key = `${minecraftVersion}:${loader}`;
+    const cached = this.loaderCache.get(key);
+    if (cached && Date.now() - cached.at < 10 * 60_000) {
+      return structuredClone(cached.value);
+    }
+    const existing = this.loaderInFlight.get(key);
+    if (existing) return structuredClone(await existing);
+    const task = (async () => {
+      const sources = await this.createSources(undefined, undefined, { waitForProbe: false });
+      const data = await listLoaderVersions(minecraftVersion, loader, this.options.fetch, sources);
+      this.loaderCache.set(key, { value: data, at: Date.now() });
+      return data;
+    })().finally(() => {
+      if (this.loaderInFlight.get(key) === task) this.loaderInFlight.delete(key);
+    });
+    this.loaderInFlight.set(key, task);
+    return structuredClone(await task);
   }
   private async downloadSourceMode(): Promise<DownloadSourceMode> {
     return this.options.readDownloadSourceMode ? this.options.readDownloadSourceMode() : 'auto';
   }
-  private async createSources(log?: (event: SourceEvent) => void, signal?: AbortSignal): Promise<InstallationSources> {
+  private getPreferredSource(waitForProbe: boolean): Promise<PreferredSource | undefined> {
+    if (!this.options.resolvePreferredSource) return Promise.resolve(undefined);
+    const now = Date.now();
+    if (this.preferredSourceCache && now - this.preferredSourceCache.at < 10 * 60_000) {
+      return Promise.resolve(this.preferredSourceCache.value);
+    }
+    if (!this.preferredSourceInFlight) {
+      const probe = this.options.resolvePreferredSource().then((value) => {
+        this.preferredSourceCache = { value, at: Date.now() };
+        return value;
+      }).finally(() => {
+        if (this.preferredSourceInFlight === probe) this.preferredSourceInFlight = undefined;
+      });
+      this.preferredSourceInFlight = probe;
+      void probe.catch(() => undefined);
+    }
+    return waitForProbe ? this.preferredSourceInFlight : Promise.resolve(this.preferredSourceCache?.value);
+  }
+  private async createSources(
+    log?: (event: SourceEvent) => void,
+    signal?: AbortSignal,
+    options?: { waitForProbe?: boolean }
+  ): Promise<InstallationSources> {
     const mode = await this.downloadSourceMode();
     const sources = new InstallationSources(mode, log, signal);
     if (mode === 'auto' && this.options.resolvePreferredSource) {
-      sources.setPreferred(await this.options.resolvePreferredSource());
+      const preferred = await this.getPreferredSource(options?.waitForProbe !== false).catch(() => undefined);
+      if (preferred) sources.setPreferred(preferred);
     }
     return sources;
   }

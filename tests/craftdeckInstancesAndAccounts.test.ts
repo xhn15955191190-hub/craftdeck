@@ -18,6 +18,9 @@ import {
 import { createSaveBackup, listSaves } from '../src/launcher/saveManager.js';
 import { parseInviteCode, SCAFFOLDING_SPEC_EXAMPLE } from '../src/multiplayer/inviteCode.js';
 import { assertUsableLanPort, parseLanPortFromLogLine } from '../src/multiplayer/lanPortDetector.js';
+import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
+import { loadBundledMcmodFixtures } from '../src/launcher/content/mcmodCatalogLoader.js';
+import { lookupMcmodProject, resolveMcmodSearchQueries } from '../src/launcher/content/mcmodCatalog.js';
 import { formatErrorMessage } from '../apps/desktop/renderer/src/errors.js';
 
 function createFakeSafeStorage(available = true): AsyncSafeStorageAdapter {
@@ -161,5 +164,55 @@ describe('CraftDeck accounts, integrations, instances, multiplayer & error UX', 
     expect(formatErrorMessage(new Error('MICROSOFT_GAME_NOT_OWNED'))).toContain('未拥有 Minecraft Java 版');
     expect(formatErrorMessage(new Error('launcher_java_required'))).toContain('Java');
     expect(formatErrorMessage(null, '兜底提示')).toBe('兜底提示');
+  });
+
+  it('localizes mods, modpacks, shaders and resourcepacks with Chinese titles, search aliases, and MCIM descriptions', async () => {
+    const fixtures = await loadBundledMcmodFixtures();
+    expect(lookupMcmodProject(fixtures, { slug: 'sodium', title: 'Sodium', kind: 'mod' })?.name).toBe('钠');
+    expect(lookupMcmodProject(fixtures, { slug: 'fabulously-optimized', title: 'Fabulously Optimized', kind: 'modpack' })?.name).toBe('难以置信的优化');
+    expect(lookupMcmodProject(fixtures, { slug: 'bsl-shaders', title: 'BSL Shaders', kind: 'shader' })?.name).toBe('BSL 光影');
+    expect(lookupMcmodProject(fixtures, { slug: 'fresh-animations', title: 'Fresh Animations', kind: 'resourcepack' })?.name).toBe('鲜活生物动画');
+
+    expect(resolveMcmodSearchQueries(fixtures, '互补', 'shader')[0]).toMatch(/Complementary/i);
+    expect(resolveMcmodSearchQueries(fixtures, '暗黑', 'resourcepack')).toContain('dark');
+
+    // Verify ContentProviderClient enriches default browse lists with both Chinese titles & MCIM Chinese descriptions, and caches results
+    let searchCalls = 0;
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/modrinth/v2/search')) {
+        searchCalls += 1;
+        return new Response(JSON.stringify({
+          offset: 0,
+          limit: 20,
+          total_hits: 1,
+          hits: [{
+            project_id: 'HVnmMxH1',
+            slug: 'complementary-reimagined',
+            title: 'Complementary Shaders - Reimagined',
+            description: 'Preserving the elements of Minecraft with exceptional quality.',
+            project_type: 'shader',
+            downloads: 50_000_000
+          }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/translate/modrinth')) {
+        return new Response(JSON.stringify([
+          { project_id: 'HVnmMxH1', translated: '在保持 Minecraft 原版风格的基础上提供卓越画质的光影包。' }
+        ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const client = new ContentProviderClient({ fetch: fakeFetch, mcmodCatalog: fixtures });
+    const res1 = await client.search({ provider: 'modrinth', kind: 'shader', query: '', offset: 0 });
+    expect(res1.projects[0]?.chineseTitle).toContain('互补光影');
+    expect(res1.projects[0]?.chineseDescription).toContain('卓越画质');
+    expect(searchCalls).toBe(1);
+
+    // Repeat identical search hits in-memory cache (0 additional network calls)
+    const res2 = await client.search({ provider: 'modrinth', kind: 'shader', query: '', offset: 0 });
+    expect(res2.projects[0]?.chineseDescription).toContain('卓越画质');
+    expect(searchCalls).toBe(1);
   });
 });

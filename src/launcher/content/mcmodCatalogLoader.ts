@@ -8,7 +8,12 @@ import {
   parseMcmodCatalogLines,
   type McmodCatalog
 } from './mcmodCatalog.js';
-import { MCMOD_MOD_FIXTURE_TEXT, MCMOD_MODPACK_FIXTURE_TEXT } from './mcmodCatalogFixtures.js';
+import {
+  MCMOD_MOD_FIXTURE_TEXT,
+  MCMOD_MODPACK_FIXTURE_TEXT,
+  MCMOD_RESOURCEPACK_FIXTURE_TEXT,
+  MCMOD_SHADER_FIXTURE_TEXT
+} from './mcmodCatalogFixtures.js';
 
 /** HMCL-published assets attributed to mcmod.cn (read-only; not HTML scraping). */
 export const MCMOD_HMCL_MOD_DATA_URL =
@@ -46,7 +51,9 @@ export async function loadBundledMcmodFixtures(): Promise<McmodCatalog> {
   }
   return {
     mods: parseMcmodCatalogLines(modsText, 'mod'),
-    modpacks: parseMcmodCatalogLines(packsText, 'modpack')
+    modpacks: parseMcmodCatalogLines(packsText, 'modpack'),
+    shaders: parseMcmodCatalogLines(MCMOD_SHADER_FIXTURE_TEXT, 'shader'),
+    resourcepacks: parseMcmodCatalogLines(MCMOD_RESOURCEPACK_FIXTURE_TEXT, 'resourcepack')
   };
 }
 
@@ -73,7 +80,7 @@ export async function loadMcmodCatalog(options: McmodCatalogLoadOptions = {}): P
   if (cacheDir) {
     const cached = await readCachedCatalog(cacheDir).catch(() => undefined);
     if (cached && (cached.mods.length || cached.modpacks.length)) {
-      return { catalog: cached, source: 'cache' };
+      return { catalog: mergeMcmodCatalog(fixture, cached), source: 'cache' };
     }
   }
   if (options.offline || !cacheDir) {
@@ -88,7 +95,7 @@ export async function loadMcmodCatalog(options: McmodCatalogLoadOptions = {}): P
       signal: options.signal,
       cacheDirectory: cacheDir
     });
-    return { catalog: remote, source: 'network' };
+    return { catalog: mergeMcmodCatalog(fixture, remote), source: 'network' };
   } catch (error) {
     if (fixture.mods.length || fixture.modpacks.length) {
       return { catalog: fixture, source: 'fixture' };
@@ -105,7 +112,9 @@ async function readCachedCatalog(cacheDirectory: string): Promise<McmodCatalog> 
   ]);
   return {
     mods: parseMcmodCatalogLines(modsText, 'mod'),
-    modpacks: parseMcmodCatalogLines(packsText, 'modpack')
+    modpacks: parseMcmodCatalogLines(packsText, 'modpack'),
+    shaders: parseMcmodCatalogLines(MCMOD_SHADER_FIXTURE_TEXT, 'shader'),
+    resourcepacks: parseMcmodCatalogLines(MCMOD_RESOURCEPACK_FIXTURE_TEXT, 'resourcepack')
   };
 }
 
@@ -125,7 +134,9 @@ async function fetchHmclCatalog(options: {
   ]);
   return {
     mods: parseMcmodCatalogLines(modsText, 'mod'),
-    modpacks: parseMcmodCatalogLines(packsText, 'modpack')
+    modpacks: parseMcmodCatalogLines(packsText, 'modpack'),
+    shaders: parseMcmodCatalogLines(MCMOD_SHADER_FIXTURE_TEXT, 'shader'),
+    resourcepacks: parseMcmodCatalogLines(MCMOD_RESOURCEPACK_FIXTURE_TEXT, 'resourcepack')
   };
 }
 

@@ -84,6 +84,9 @@ export class FullLauncherService {
     await this.integrations.initialize(); await this.games.initialize();
     await this.content.initialize(); await this.packs.initialize(); await this.accounts.getCatalog();
     await fs.mkdir(this.options.defaultMinecraftRoot, { recursive: true }); await assertRegularDirectory(this.options.defaultMinecraftRoot);
+    // Pre-warm version catalog and Chinese localization index in the background so opening "下载" is instant.
+    void this.games.listMinecraftVersions().catch(() => undefined);
+    void this.provider.preloadLocalization().catch(() => undefined);
   }
   async defaults(): Promise<LauncherDefaults> { await this.initialize(); return { ...await this.integrations.getStatus(),
     minecraftRoot: this.options.defaultMinecraftRoot, accountsLocked: this.launching }; }
