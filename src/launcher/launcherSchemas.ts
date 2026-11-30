@@ -1,0 +1,136 @@
+import { z } from 'zod';
+import { migrateDownloadSourceMode, downloadSourceModes } from './installation/downloadSourcePolicy.js';
+
+export const launcherSettingsSchema = z.preprocess((raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const obj = { ...(raw as Record<string, unknown>) };
+  const mode = migrateDownloadSourceMode(obj);
+  delete obj.mirrorAcceleration;
+  obj.downloadSourceMode = mode;
+  // P2: only boolean true enables proxies / multiplayer; malformed values fall back safely.
+  obj.allowTemurinGithubProxies = obj.allowTemurinGithubProxies === true;
+  obj.enableMultiplayer = obj.enableMultiplayer === true;
+  if (obj.theme !== 'light' && obj.theme !== 'dark' && obj.theme !== 'system') {
+    obj.theme = 'light';
+  }
+  return obj;
+}, z.object({
+  downloadSourceMode: z.enum(downloadSourceModes).default('auto'),
+  /** Opt-in only: Temurin GitHub third-party proxies (ghfast/ghproxy). Default off. */
+  allowTemurinGithubProxies: z.boolean().default(false),
+  /** Opt-in only: Built-in Terracotta multiplayer workspace. Default off. */
+  enableMultiplayer: z.boolean().default(false),
+  theme: z.enum(['system', 'light', 'dark']).default('light'),
+  minecraftRoot: z.string().default(''),
+  javaPath: z.string().default(''),
+  playerName: z.string().min(1).default('Player'),
+  maxMemoryMb: z.coerce.number().int().min(512).max(65536).default(4096),
+  minMemoryMb: z.coerce.number().int().min(256).max(65536).default(512),
+  extraJvmArgs: z.string().default(''),
+  gameWindowWidth: z.coerce.number().int().min(320).max(7680).default(854),
+  gameWindowHeight: z.coerce.number().int().min(240).max(4320).default(480),
+  selectedVersionId: z.string().default(''),
+  authMode: z.enum(['offline', 'microsoft', 'authlib']).default('offline')
+}));
+
+export type LauncherSettings = Omit<
+  z.infer<typeof launcherSettingsSchema>,
+  'downloadSourceMode' | 'allowTemurinGithubProxies' | 'enableMultiplayer' | 'theme'
+> & {
+  downloadSourceMode?: 'auto' | 'bmclapi' | 'official';
+  allowTemurinGithubProxies?: boolean;
+  enableMultiplayer?: boolean;
+  theme?: 'system' | 'light' | 'dark';
+};
+
+export const supportedLoaderTypes = ['vanilla', 'forge', 'fabric', 'quilt', 'neoforge', 'unknown'] as const;
+export type MinecraftLoaderType = (typeof supportedLoaderTypes)[number];
+
+export type ParsedMinecraftLibrary = {
+  name: string;
+  path: string;
+  download?: MinecraftDownloadDescriptor;
+  classifiers?: Record<string, MinecraftDownloadDescriptor>;
+  natives?: Record<string, string>;
+  /** Native-only old-format classifiers have no Java classpath artifact. */
+  classpath?: boolean;
+  extract?: { exclude?: string[] };
+};
+
+export type MinecraftDownloadDescriptor = {
+  path?: string;
+  url?: string;
+  sha1?: string;
+  size?: number;
+};
+
+export type ParsedMinecraftVersion = {
+  id: string;
+  folderName: string;
+  versionPath: string;
+  jsonPath: string;
+  mainClass: string;
+  minecraftVersion: string;
+  type: string;
+  inheritsFrom?: string;
+  assetIndexId: string;
+  clientDownload?: MinecraftDownloadDescriptor;
+  /** Absolute client JAR selected from the actual inheritance owner. */
+  clientJarPath?: string;
+  nativeArchives?: Array<{ path: string; exclude: string[] }>;
+  assetIndex?: MinecraftDownloadDescriptor & { id?: string };
+  libraries: ParsedMinecraftLibrary[];
+  minecraftArguments?: string;
+  arguments: {
+    game: string[];
+    jvm: string[];
+  };
+  loaderType: MinecraftLoaderType;
+};
+
+export type LauncherVersionInfo = {
+  versionId: string;
+  versionName: string;
+  versionPath: string;
+  jsonPath: string;
+  minecraftVersion: string;
+  loaderType: MinecraftLoaderType;
+  mainClass: string;
+  isModpack: boolean;
+  isLaunchable: boolean;
+  missing: string[];
+  hasMods: boolean;
+  hasConfig: boolean;
+  hasKubejs: boolean;
+  hasResourcepacks: boolean;
+  hasSaves: boolean;
+  hasLogs: boolean;
+  paths: {
+    mods: string;
+    config: string;
+    kubejs: string;
+    resourcepacks: string;
+    saves: string;
+    logs: string;
+    latestLog: string;
+    crashReports: string;
+  };
+};
+
+export type LaunchCommand = {
+  command: string;
+  args: string[];
+  cwd: string;
+  classpath: string[];
+  mainClass: string;
+  missing: string[];
+};
+
+export type MinecraftLauncherSnapshot = {
+  status: 'stopped' | 'running' | 'error';
+  pid?: number;
+  versionId?: string;
+  startedAt?: string;
+  exitCode?: number | null;
+  lastError?: string;
+};

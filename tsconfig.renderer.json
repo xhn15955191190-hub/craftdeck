@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["apps/desktop/renderer/src/**/*.ts", "apps/desktop/renderer/src/**/*.tsx"],
+  "exclude": ["dist", "dist-desktop", "node_modules"]
+}

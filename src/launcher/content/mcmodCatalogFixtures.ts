@@ -1,0 +1,3 @@
+/** Bundled verified HMCL/mcmod.cn fixtures — compiled into JS for offline Chinese search. */
+export const MCMOD_MOD_FIXTURE_TEXT = "# verified HMCL/mcmod.cn offline fixtures (slug;mcmod;modids;name;subname;abbr)\njei;459;jei,JEI;JEI物品管理器;Just Enough Items;JEI\ncreate;2021;create;机械动力;Create;\nfabric-api;3124;fabric,fabric-api;Fabric API;;\nmekanism;187;Mekanism,mekanism;通用机械;Mekanism;Mek\nxaeros-minimap;1701;xaerominimap,xaerominimap_core;Xaero的小地图;Xaero's Minimap;XMM\n";
+export const MCMOD_MODPACK_FIXTURE_TEXT = "# verified HMCL/mcmod.cn offline fixtures\nfabulously-optimized;248;;难以置信的优化;Fabulously Optimized;FO\nall-the-mods-9;623;;All the Mods 9;;ATM9\n";

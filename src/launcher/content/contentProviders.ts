@@ -1,0 +1,494 @@
+import { z } from 'zod';
+import { contentSearchSchema, contentVersionsSchema, type ContentFile, type ContentKind, type ContentProvider, type ContentSearchRequest,
+  type ContentSearchResult, type ContentVersion, type ContentVersionsRequest } from '../../desktop/launcherContentSchemas.js';
+import { ContentError, fetchContentJson, fetchContentJsonPost, safeRelativeContentPath } from './contentHttp.js';
+import { contentApiUrl, OFFICIAL_KEY_REQUIRED_AFTER_MIRROR, MIRROR_AND_OFFICIAL_UNAVAILABLE } from './contentMirror.js';
+import {
+  contentSearchSourceErrorMessage,
+  mergeContentSearchProjectsWithConsumption,
+  MERGED_CONTENT_SEARCH_PAGE_LIMIT,
+  summarizeMergedSearchTotals
+} from './contentSearchMerge.js';
+import {
+  containsChinese,
+  displayMcmodTitle,
+  lookupMcmodByCurseForge,
+  mcmodPageUrl,
+  resolveMcmodSearchQueries,
+  type McmodCatalog
+} from './mcmodCatalog.js';
+import { loadBundledMcmodFixtures, loadMcmodCatalog } from './mcmodCatalogLoader.js';
+
+const strings = z.array(z.string().max(200)).max(2000);
+const modrinthVersionSchema = z.object({ id: z.string(), project_id: z.string(), name: z.string(), version_number: z.string(),
+  date_published: z.string(), version_type: z.enum(['release', 'beta', 'alpha']).optional(), game_versions: strings, loaders: strings,
+  files: z.array(z.object({ filename: z.string(), url: z.string(), hashes: z.object({ sha1: z.string().optional(), sha512: z.string().optional() }),
+    size: z.number().int().positive(), primary: z.boolean().default(false) })).min(1).max(256),
+  dependencies: z.array(z.object({ project_id: z.string().nullable().optional(), version_id: z.string().nullable().optional(),
+    dependency_type: z.enum(['required', 'optional', 'incompatible', 'embedded']) })).max(512)
+});
+const curseFileSchema = z.object({ id: z.number().int().positive(), modId: z.number().int().positive(), displayName: z.string(), fileName: z.string(),
+  fileDate: z.string(), fileLength: z.number().int().positive(), downloadUrl: z.string().nullable().optional(), gameVersions: strings,
+  hashes: z.array(z.object({ value: z.string(), algo: z.number() })).max(10),
+  dependencies: z.array(z.object({ modId: z.number().int().positive(), relationType: z.number().int() })).max(512) });
+
+export class ContentProviderClient {
+  private readonly fetcher: typeof fetch;
+  private mcmodCatalog?: McmodCatalog;
+  private mcmodCatalogPromise?: Promise<McmodCatalog>;
+  private mcmodCatalogSource?: 'cache' | 'fixture' | 'network';
+  private mcmodCatalogRetryAfter = 0;
+  constructor(private readonly options: {
+    fetch?: typeof fetch;
+    readCurseForgeKey?: () => Promise<string | undefined>;
+    /** Optional MC百科 catalog override (tests / preloaded cache). */
+    mcmodCatalog?: McmodCatalog | (() => Promise<McmodCatalog | { catalog: McmodCatalog; source?: 'cache' | 'fixture' | 'network' }>);
+    /** Cache dir for HMCL mcmod catalog when no override is supplied. */
+    mcmodCatalogCacheDirectory?: string;
+  } = {}) { this.fetcher = options.fetch ?? fetch; }
+
+  async projectKind(provider: ContentProvider, projectId: string, signal?: AbortSignal): Promise<ContentKind> {
+    if (provider === 'modrinth') {
+      const value = await this.json('modrinth', `/v2/project/${encodeURIComponent(projectId)}`, signal,
+        (raw) => z.object({ project_type: z.enum(['mod', 'modpack', 'resourcepack', 'shader', 'datapack']) }).parse(raw));
+      return value.project_type;
+    }
+    const value = await this.json('curseforge', `/v1/mods/${curseId(projectId)}`, signal,
+      (raw) => z.object({ data: z.object({ classId: z.number() }) }).parse(raw));
+    const kind = ({ 6: 'mod', 4471: 'modpack', 12: 'resourcepack', 6552: 'shader', 6945: 'datapack' } as Record<number, ContentKind>)[value.data.classId];
+    if (!kind) throw new ContentError('content_kind_unsupported', '该项目的资源类型尚未支持。');
+    return kind;
+  }
+
+
+  private async getMcmodCatalog(forceRefresh = false): Promise<McmodCatalog> {
+    if (this.mcmodCatalog && !(forceRefresh && this.mcmodCatalogSource === 'fixture' && Date.now() >= this.mcmodCatalogRetryAfter)) {
+      return this.mcmodCatalog;
+    }
+    if (forceRefresh) {
+      this.mcmodCatalog = undefined;
+      this.mcmodCatalogPromise = undefined;
+      this.mcmodCatalogSource = undefined;
+    }
+    this.mcmodCatalogPromise ??= (async () => {
+      if (this.options.mcmodCatalog) {
+        const value = typeof this.options.mcmodCatalog === 'function' ? await this.options.mcmodCatalog() : this.options.mcmodCatalog;
+        if (value && typeof value === 'object' && 'catalog' in value) {
+          this.mcmodCatalogSource = value.source ?? 'network';
+          this.mcmodCatalogRetryAfter = this.mcmodCatalogSource === 'fixture' ? Date.now() + 5 * 60_000 : 0;
+          return value.catalog;
+        }
+        this.mcmodCatalogSource = 'network';
+        this.mcmodCatalogRetryAfter = 0;
+        return value as McmodCatalog;
+      }
+      if (this.options.mcmodCatalogCacheDirectory) {
+        const loaded = await loadMcmodCatalog({
+          cacheDirectory: this.options.mcmodCatalogCacheDirectory,
+          fetch: this.fetcher
+        });
+        this.mcmodCatalogSource = loaded.source;
+        this.mcmodCatalogRetryAfter = loaded.source === 'fixture' ? Date.now() + 5 * 60_000 : 0;
+        return loaded.catalog;
+      }
+      this.mcmodCatalogSource = 'fixture';
+      this.mcmodCatalogRetryAfter = Date.now() + 5 * 60_000;
+      return loadBundledMcmodFixtures();
+    })();
+    this.mcmodCatalog = await this.mcmodCatalogPromise;
+    return this.mcmodCatalog;
+  }
+
+  private enrichProjectWithMcmod(project: ContentSearchResult['projects'][number], catalog: McmodCatalog): ContentSearchResult['projects'][number] {
+    const kind = project.kind === 'modpack' ? 'modpack' as const : 'mod' as const;
+    const hit = lookupMcmodByCurseForge(catalog, project.provider === 'curseforge' ? project.id : project.slug, kind)
+      ?? lookupMcmodByCurseForge(catalog, project.slug, kind);
+    if (!hit) return project;
+    return {
+      ...project,
+      chineseTitle: displayMcmodTitle(hit),
+      mcmodUrl: mcmodPageUrl(hit),
+      title: project.title
+    };
+  }
+
+  async search(input: ContentSearchRequest, signal?: AbortSignal): Promise<ContentSearchResult> {
+    const request = contentSearchSchema.parse(input);
+    let catalog: McmodCatalog | undefined;
+    const chineseQuery = containsChinese(request.query);
+    try {
+      // Chinese queries need the catalog for alias translation. English searches
+      // must not block on a cold network catalog fetch; enrichment is best-effort.
+      if (chineseQuery) {
+        catalog = await this.getMcmodCatalog(this.mcmodCatalogSource === 'fixture');
+      } else if (request.query.trim() && this.mcmodCatalog) {
+        catalog = this.mcmodCatalog;
+      } else if (request.query.trim()) {
+        void this.getMcmodCatalog().catch(() => undefined);
+      }
+    } catch (error) {
+      if (chineseQuery) throw error;
+      catalog = undefined;
+    }
+    const kindKey = request.kind === 'modpack' ? 'modpack' as const : request.kind === 'mod' ? 'mod' as const : 'all' as const;
+    const queries = catalog ? resolveMcmodSearchQueries(catalog, request.query, kindKey) : [request.query];
+    const primary = { ...request, query: queries[0] ?? request.query };
+    let result: ContentSearchResult;
+    if (primary.provider === 'all') result = await this.searchMerged(primary, signal);
+    else if (primary.provider === 'modrinth') result = await this.searchModrinth(primary, signal);
+    else result = await this.searchCurseForge(primary, signal);
+    // If Chinese query mapped to an English alias that returned nothing, try remaining aliases.
+    if (!result.projects.length && queries.length > 1) {
+      for (const query of queries.slice(1)) {
+        const next = { ...request, query };
+        const page = primary.provider === 'all' ? await this.searchMerged(next, signal)
+          : primary.provider === 'modrinth' ? await this.searchModrinth(next, signal)
+          : await this.searchCurseForge(next, signal);
+        if (page.projects.length) { result = page; break; }
+      }
+    }
+    if (catalog) {
+      result = { ...result, projects: result.projects.map(project => this.enrichProjectWithMcmod(project, catalog!)) };
+    }
+    return result;
+  }
+
+  private async searchMerged(
+    request: ReturnType<typeof contentSearchSchema.parse>,
+    signal?: AbortSignal
+  ): Promise<ContentSearchResult> {
+    const limit = MERGED_CONTENT_SEARCH_PAGE_LIMIT;
+    let mrOffset = request.modrinthOffset ?? 0;
+    let cfOffset = request.curseforgeOffset ?? 0;
+    const displayOffset = request.offset;
+    const excludeKeys = request.excludeKeys;
+    const accumulatedErrors = new Map<'modrinth' | 'curseforge', string>();
+    let projects: ContentSearchResult['projects'] = [];
+    let emittedKeys: string[] = [];
+    let modrinthTotal: number | undefined;
+    let curseforgeTotal: number | undefined;
+    let modrinthExhausted = false;
+    let curseforgeExhausted = false;
+    let lastModrinthOk = false;
+    let lastCurseforgeOk = false;
+
+    // Refill when a fetch page collapses to an empty merged page because every
+    // buffer entry was already excluded — otherwise the UI stops mid-stream.
+    type MergedSearchPage = Pick<ContentSearchResult, 'projects' | 'total' | 'offset' | 'limit'>;
+    const emptyPage = (offset: number, total: number): MergedSearchPage => ({
+      projects: [], total, offset, limit
+    });
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      // Snapshot loop-carried totals so Promise.allSettled does not circularly
+      // depend on bindings assigned from its own settled results (TS7022).
+      const mrTotalSnapshot = modrinthTotal ?? 0;
+      const cfTotalSnapshot = curseforgeTotal ?? 0;
+      const mrDone = modrinthExhausted;
+      const cfDone = curseforgeExhausted;
+      const pageTasks: [Promise<MergedSearchPage>, Promise<MergedSearchPage>] = [
+        mrDone
+          ? Promise.resolve(emptyPage(mrOffset, mrTotalSnapshot))
+          : this.searchModrinth({ ...request, provider: 'modrinth', offset: mrOffset }, signal),
+        cfDone
+          ? Promise.resolve(emptyPage(cfOffset, cfTotalSnapshot))
+          : this.searchCurseForge({ ...request, provider: 'curseforge', offset: cfOffset }, signal)
+      ];
+      const settledPages = await Promise.allSettled(pageTasks);
+      const modrinthOutcome: PromiseSettledResult<MergedSearchPage> = settledPages[0]!;
+      const curseforgeOutcome: PromiseSettledResult<MergedSearchPage> = settledPages[1]!;
+
+      if (modrinthOutcome.status === 'rejected') {
+        if (isAbortError(modrinthOutcome.reason) || signal?.aborted) throw modrinthOutcome.reason;
+        accumulatedErrors.set('modrinth', contentSearchSourceErrorMessage(modrinthOutcome.reason, 'modrinth'));
+        lastModrinthOk = false;
+        modrinthExhausted = true;
+      } else {
+        lastModrinthOk = true;
+        modrinthTotal = modrinthOutcome.value.total;
+      }
+      if (curseforgeOutcome.status === 'rejected') {
+        if (isAbortError(curseforgeOutcome.reason) || signal?.aborted) throw curseforgeOutcome.reason;
+        accumulatedErrors.set('curseforge', contentSearchSourceErrorMessage(curseforgeOutcome.reason, 'curseforge'));
+        lastCurseforgeOk = false;
+        curseforgeExhausted = true;
+      } else {
+        lastCurseforgeOk = true;
+        curseforgeTotal = curseforgeOutcome.value.total;
+      }
+
+      const modrinthProjects: ContentSearchResult['projects'] = modrinthOutcome.status === 'fulfilled' ? modrinthOutcome.value.projects : [];
+      const curseforgeProjects: ContentSearchResult['projects'] = curseforgeOutcome.status === 'fulfilled' ? curseforgeOutcome.value.projects : [];
+
+      if (!modrinthProjects.length && !curseforgeProjects.length && accumulatedErrors.size === 2 && attempt === 0) {
+        throw new ContentError('content_search_unavailable', 'Modrinth 与 CurseForge 都暂时不可用，请稍后重试。');
+      }
+
+      const merged = mergeContentSearchProjectsWithConsumption(modrinthProjects, curseforgeProjects, {
+        limit,
+        excludeKeys
+      });
+      mrOffset += merged.consumedModrinth;
+      cfOffset += merged.consumedCurseforge;
+      projects = merged.projects;
+      emittedKeys = merged.emittedKeys;
+
+      modrinthExhausted = modrinthExhausted
+        || !lastModrinthOk
+        || (typeof modrinthTotal === 'number' && mrOffset >= modrinthTotal)
+        || (merged.consumedModrinth >= modrinthProjects.length && modrinthProjects.length < limit);
+      curseforgeExhausted = curseforgeExhausted
+        || !lastCurseforgeOk
+        || (typeof curseforgeTotal === 'number' && cfOffset >= curseforgeTotal)
+        || (merged.consumedCurseforge >= curseforgeProjects.length && curseforgeProjects.length < limit);
+
+      if (projects.length > 0 || (modrinthExhausted && curseforgeExhausted)) break;
+      if (!modrinthProjects.length && !curseforgeProjects.length) break;
+    }
+
+    const sourceErrors: Array<{ provider: 'modrinth' | 'curseforge'; message: string }> = [...accumulatedErrors.entries()]
+      .map(([provider, message]) => ({ provider, message }));
+
+    return {
+      offset: displayOffset,
+      limit,
+      total: summarizeMergedSearchTotals(modrinthTotal, curseforgeTotal),
+      projects,
+      modrinthOffset: mrOffset,
+      curseforgeOffset: cfOffset,
+      modrinthExhausted,
+      curseforgeExhausted,
+      emittedKeys,
+      ...(sourceErrors.length ? { sourceErrors } : {})
+    };
+  }
+
+  private async searchModrinth(
+    request: ReturnType<typeof contentSearchSchema.parse>,
+    signal?: AbortSignal
+  ): Promise<ContentSearchResult> {
+    const facets = [[`project_type:${request.kind}`]];
+    if (request.minecraftVersion) facets.push([`versions:${request.minecraftVersion}`]);
+    if (request.loader && request.kind === 'mod') facets.push([`categories:${request.loader}`]);
+    const query = new URLSearchParams({ query: request.query, facets: JSON.stringify(facets), limit: '20', offset: String(request.offset) });
+    const data = await this.json('modrinth', `/v2/search?${query}`, signal, (raw) => z.object({ offset: z.number(), total_hits: z.number(), limit: z.number(), hits: z.array(z.object({
+      project_id: z.string(), slug: z.string(), title: z.string(), description: z.string(), project_type: z.string(), downloads: z.number(),
+      author: z.string().optional()
+    })).max(100) }).parse(raw));
+    return { offset: data.offset, total: data.total_hits, limit: data.limit, projects: data.hits.map(project => ({
+      provider: 'modrinth' as const, id: project.project_id, slug: project.slug, title: project.title, description: project.description,
+      downloads: project.downloads, kind: request.kind, website: `https://modrinth.com/${request.kind}/${encodeURIComponent(project.slug)}`,
+      ...(project.author ? { author: project.author } : {})
+    })) };
+  }
+
+  private async searchCurseForge(
+    request: ReturnType<typeof contentSearchSchema.parse>,
+    signal?: AbortSignal
+  ): Promise<ContentSearchResult> {
+    const query = new URLSearchParams({ gameId: '432', classId: String({ mod: 6, modpack: 4471, resourcepack: 12, shader: 6552, datapack: 6945 }[request.kind]),
+      searchFilter: request.query, pageSize: '20', index: String(request.offset), sortField: '2', sortOrder: 'desc' });
+    if (request.minecraftVersion) query.set('gameVersion', request.minecraftVersion);
+    if (request.loader && request.kind === 'mod') query.set('modLoaderType', String({ forge: 1, fabric: 4, quilt: 5, vanilla: 0, neoforge: 6 }[request.loader]));
+    const data = await this.json('curseforge', `/v1/mods/search?${query}`, signal, (raw) => z.object({ data: z.array(z.object({ id: z.number(), slug: z.string(), name: z.string(), summary: z.string(), downloadCount: z.number(),
+      links: z.object({ websiteUrl: z.string() }),
+      authors: z.array(z.object({ name: z.string() })).max(32).optional()
+    })).max(100), pagination: z.object({ index: z.number(), pageSize: z.number(), totalCount: z.number() })
+    }).parse(raw));
+    return { offset: data.pagination.index, limit: data.pagination.pageSize, total: data.pagination.totalCount,
+      projects: data.data.map(project => ({
+        provider: 'curseforge' as const, id: String(project.id), slug: project.slug, title: project.name,
+        description: project.summary, downloads: project.downloadCount, kind: request.kind, website: project.links.websiteUrl,
+        ...(project.authors?.[0]?.name ? { author: project.authors[0].name } : {})
+      })) };
+  }
+
+  async versions(input: ContentVersionsRequest, signal?: AbortSignal): Promise<ContentVersion[]> {
+    const request = contentVersionsSchema.parse(input);
+    const filterByModLoader = !request.kind || request.kind === 'mod';
+    if (request.provider === 'modrinth') {
+      const query = new URLSearchParams();
+      if (request.minecraftVersion) query.set('game_versions', JSON.stringify([request.minecraftVersion]));
+      if (request.loader && request.loader !== 'vanilla' && filterByModLoader) query.set('loaders', JSON.stringify([request.loader]));
+      return (await this.json('modrinth', `/v2/project/${encodeURIComponent(request.projectId)}/version?${query}`, signal,
+        (raw) => z.array(modrinthVersionSchema).max(5000).parse(raw))).map(modrinthVersion);
+    }
+    const projectId = curseId(request.projectId);
+    const query = new URLSearchParams({ pageSize: '50' });
+    if (request.minecraftVersion) query.set('gameVersion', request.minecraftVersion);
+    if (request.loader && request.loader !== 'vanilla' && filterByModLoader) query.set('modLoaderType', String({ forge: 1, fabric: 4, quilt: 5, neoforge: 6 }[request.loader]));
+    const raw = await this.json('curseforge', `/v1/mods/${projectId}/files?${query}`, signal,
+      (value) => z.object({ data: z.array(curseFileSchema).max(100) }).parse(value));
+    return raw.data.map(curseVersion);
+  }
+
+  async version(provider: ContentProvider, projectId: string, versionId: string, signal?: AbortSignal): Promise<ContentVersion> {
+    if (provider === 'modrinth') {
+      const version = modrinthVersion(await this.json('modrinth', `/v2/version/${encodeURIComponent(versionId)}`, signal,
+        (raw) => modrinthVersionSchema.parse(raw)));
+      if (projectId && version.projectId !== projectId) throw new ContentError('content_version_mismatch', '所选版本不属于当前项目，请重新选择。');
+      return version;
+    }
+    const project = curseId(projectId); const fileId = curseId(versionId);
+    const raw = await this.json('curseforge', `/v1/mods/${project}/files/${fileId}`, signal,
+      (value) => z.object({ data: curseFileSchema }).parse(value));
+    const version = curseVersion(raw.data);
+    if (version.projectId !== projectId) throw new ContentError('content_version_mismatch', '文件项目身份不一致。');
+    if (!version.files[0]!.url) {
+      try {
+        const link = await this.json('curseforge', `/v1/mods/${project}/files/${fileId}/download-url`, signal,
+          (value) => z.object({ data: z.string().nullable() }).parse(value));
+        if (link.data) version.files[0]!.url = link.data;
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        // Leave download url unset so guided manual download can proceed instead of aborting.
+      }
+    }
+    return version;
+  }
+
+  /**
+   * Modrinth-only bulk lookup: maps file SHA-512 hashes to the exact published
+   * version each file belongs to. This is how locally installed mods that did
+   * not come through this launcher can still be identified reliably.
+   */
+  async versionsByHashes(hashes: string[], signal?: AbortSignal): Promise<Map<string, ContentVersion>> {
+    const result = new Map<string, ContentVersion>();
+    const unique = [...new Set(hashes.map(hash => hash.toLowerCase()).filter(hash => /^[a-f\d]{128}$/.test(hash)))];
+    for (let index = 0; index < unique.length; index += 100) {
+      const chunk = unique.slice(index, index + 100);
+      const record = await this.jsonPost('modrinth', '/v2/version_files', { hashes: chunk, algorithm: 'sha512' }, signal,
+        (raw) => z.record(z.string(), modrinthVersionSchema).parse(raw));
+      for (const [hash, version] of Object.entries(record)) result.set(hash.toLowerCase(), modrinthVersion(version));
+    }
+    return result;
+  }
+
+  /** Modrinth-only bulk project lookup, used to label identified local files. */
+  async projectsByIds(projectIds: string[], signal?: AbortSignal): Promise<Map<string, { title: string; slug: string }>> {
+    const result = new Map<string, { title: string; slug: string }>();
+    const unique = [...new Set(projectIds.filter(Boolean))];
+    for (let index = 0; index < unique.length; index += 100) {
+      const chunk = unique.slice(index, index + 100);
+      const query = new URLSearchParams({ ids: JSON.stringify(chunk) });
+      const projects = await this.json('modrinth', `/v2/projects?${query}`, signal,
+        (raw) => z.array(z.object({ id: z.string(), title: z.string(), slug: z.string() })).max(200).parse(raw));
+      for (const project of projects) result.set(project.id, { title: project.title, slug: project.slug });
+    }
+    return result;
+  }
+
+  private async json<T>(provider: ContentProvider, apiPath: string, signal: AbortSignal | undefined, parse: (raw: unknown) => T): Promise<T> {
+    return this.requestJson(provider, apiPath, undefined, signal, parse);
+  }
+
+  private async jsonPost<T>(provider: ContentProvider, apiPath: string, body: unknown, signal: AbortSignal | undefined, parse: (raw: unknown) => T): Promise<T> {
+    return this.requestJson(provider, apiPath, body, signal, parse);
+  }
+
+  private async requestJson<T>(
+    provider: ContentProvider,
+    apiPath: string,
+    body: unknown | undefined,
+    signal: AbortSignal | undefined,
+    parse: (raw: unknown) => T
+  ): Promise<T> {
+    let lastError: unknown;
+    // Mirror first — never touch CurseForge key storage on the success path.
+    try {
+      const url = contentApiUrl(provider, 'mirror', apiPath);
+      const raw = body === undefined
+        ? await fetchContentJson(this.fetcher, url, {}, signal)
+        : await fetchContentJsonPost(this.fetcher, url, body, {}, signal);
+      return parse(raw);
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      lastError = error;
+      if (error instanceof ContentError && (
+        error.code === 'content_url_invalid'
+        || error.code === 'content_url_untrusted'
+        || error.code === 'content_id_invalid'
+      )) throw error;
+    }
+
+    // Official fallback only after mirror failure.
+    if (provider === 'curseforge') {
+      let key: string | undefined;
+      try {
+        key = await this.options.readCurseForgeKey?.();
+      } catch (error) {
+        // Preserve secure-storage / key-read failures for the fallback path only.
+        throw error;
+      }
+      if (!key) {
+        if (lastError instanceof ContentError && lastError.code === 'content_provider_denied') throw lastError;
+        throw new ContentError('curseforge_mirror_unavailable', OFFICIAL_KEY_REQUIRED_AFTER_MIRROR);
+      }
+      try {
+        const url = contentApiUrl(provider, 'official', apiPath);
+        const raw = body === undefined
+          ? await fetchContentJson(this.fetcher, url, { 'x-api-key': key }, signal)
+          : await fetchContentJsonPost(this.fetcher, url, body, { 'x-api-key': key }, signal);
+        return parse(raw);
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        lastError = error;
+        if (error instanceof ContentError && (
+          error.code === 'content_url_invalid'
+          || error.code === 'content_url_untrusted'
+          || error.code === 'content_id_invalid'
+        )) throw error;
+      }
+    } else {
+      try {
+        const url = contentApiUrl(provider, 'official', apiPath);
+        const raw = body === undefined
+          ? await fetchContentJson(this.fetcher, url, {}, signal)
+          : await fetchContentJsonPost(this.fetcher, url, body, {}, signal);
+        return parse(raw);
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        lastError = error;
+        if (error instanceof ContentError && (
+          error.code === 'content_url_invalid'
+          || error.code === 'content_url_untrusted'
+          || error.code === 'content_id_invalid'
+        )) throw error;
+      }
+    }
+
+    if (lastError instanceof ContentError && lastError.code === 'content_provider_denied') {
+      throw lastError;
+    }
+    if (lastError instanceof ContentError) {
+      if (lastError.code === 'content_provider_unavailable' || lastError.code === 'content_rate_limited') {
+        throw new ContentError(lastError.code, MIRROR_AND_OFFICIAL_UNAVAILABLE);
+      }
+      throw lastError;
+    }
+    throw new ContentError('content_provider_unavailable', MIRROR_AND_OFFICIAL_UNAVAILABLE);
+  }
+}
+
+function modrinthVersion(value: z.infer<typeof modrinthVersionSchema>): ContentVersion {
+  return { provider: 'modrinth', id: value.id, projectId: value.project_id, name: value.name, version: value.version_number,
+    published: value.date_published, ...(value.version_type ? { releaseChannel: value.version_type } : {}), minecraftVersions: value.game_versions, loaders: value.loaders,
+    files: value.files.map(file => ({ name: safeFileName(file.filename), url: file.url, size: file.size, hashes: file.hashes, primary: file.primary })),
+    dependencies: value.dependencies.map(item => ({ projectId: item.project_id ?? undefined, versionId: item.version_id ?? undefined, type: item.dependency_type })) };
+}
+function curseVersion(value: z.infer<typeof curseFileSchema>): ContentVersion {
+  const file: ContentFile = { name: safeFileName(value.fileName), url: value.downloadUrl ?? undefined, size: value.fileLength,
+    primary: true, hashes: Object.fromEntries(value.hashes.filter(hash => hash.algo === 1 || hash.algo === 2)
+      .map(hash => [hash.algo === 1 ? 'sha1' : 'md5', hash.value])) };
+  const loaders = value.gameVersions.map(item => item.toLowerCase()).filter(item => ['forge', 'fabric', 'neoforge', 'quilt'].includes(item));
+  return { provider: 'curseforge', id: String(value.id), projectId: String(value.modId), name: value.displayName, version: value.displayName,
+    published: value.fileDate, minecraftVersions: value.gameVersions.filter(item => /^\d+\.\d+/.test(item)), loaders, files: [file],
+    dependencies: value.dependencies.filter(item => [2, 3, 5, 6].includes(item.relationType)).map(item => ({ projectId: String(item.modId),
+      type: ({ 2: 'optional', 3: 'required', 5: 'incompatible', 6: 'embedded' } as const)[item.relationType as 2] })) };
+}
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError') return true;
+  return error instanceof Error && error.name === 'AbortError';
+}
+function curseId(value: string): string { if (!/^[1-9]\d{0,14}$/.test(value)) throw new ContentError('content_id_invalid', '资源标识无效。'); return value; }
+function safeFileName(value: string): string { const name = safeRelativeContentPath(value); if (name.includes('/')) throw new ContentError('content_filename_invalid', '资源文件名无效。'); return name; }

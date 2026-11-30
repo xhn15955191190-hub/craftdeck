@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "auditedAt": "2026-10-31T15:13:02.615Z",
+  "packages": [
+    {
+      "name": "@xmcl/installer",
+      "version": "6.3.7",
+      "license": "MIT",
+      "repository": "git+https://github.com/Voxelum/minecraft-launcher-core-node.git",
+      "registry": "https://registry.npmjs.org/@xmcl/installer/6.3.7",
+      "tarball": "https://registry.npmjs.org/@xmcl/installer/-/installer-6.3.7.tgz",
+      "integrity": [
+        "sha512-onv8ig2C3HMJOf3Oqeilt/LWhFkUASQls23WNEJeGuhs1G2B6E4GqnKxbg8ilNt0rvZyxOxQh3PcebtCcNmJ+Q=="
+      ],
+      "tarballIntegrityVerified": true,
+      "publishedLicenseMatchesArchive": true
+    },
+    {
+      "name": "@xmcl/core",
+      "version": "2.16.3",
+      "license": "MIT",
+      "repository": "git+https://github.com/Voxelum/minecraft-launcher-core-node.git",
+      "registry": "https://registry.npmjs.org/@xmcl/core/2.16.3",
+      "tarball": "https://registry.npmjs.org/@xmcl/core/-/core-2.16.3.tgz",
+      "integrity": [
+        "sha512-6TXKVsqbi/FlBn6rNiubm1IkZhq8cDHnsvG7SVAW0PR+hAU/8ibj9hrZPOYyW3btgHJIUIln1rvo0ywAu5i5IQ=="
+      ],
+      "tarballIntegrityVerified": true,
+      "publishedLicenseMatchesArchive": true
+    },
+    {
+      "name": "@xmcl/file-transfer",
+      "version": "2.1.4",
+      "license": "MIT",
+      "repository": "git+https://github.com/Voxelum/minecraft-launcher-core-node.git",
+      "registry": "https://registry.npmjs.org/@xmcl/file-transfer/2.1.4",
+      "tarball": "https://registry.npmjs.org/@xmcl/file-transfer/-/file-transfer-2.1.4.tgz",
+      "integrity": [
+        "sha512-XnujVvlS1UH+5XohLaqyiGnHf3Zmu3O0kDtTmBF+cq6atK1j9lUYrqYwJMNJjuAhllHbbLIO+Wex4lWD6sp56w=="
+      ],
+      "tarballIntegrityVerified": true,
+      "publishedLicenseMatchesArchive": true
+    }
+  ],
+  "authlibInjector": {
+    "version": "1.2.8",
+    "buildNumber": 56,
+    "sourceCommit": "5437f5b465ee3f5be0a1e5e1ae3c50978114f6fb",
+    "release": "https://github.com/yushijinhun/authlib-injector/releases/tag/v1.2.8",
+    "sourceArchive": "https://github.com/yushijinhun/authlib-injector/archive/5437f5b465ee3f5be0a1e5e1ae3c50978114f6fb.zip",
+    "artifactMetadata": "https://authlib-injector.yushi.moe/artifact/latest.json",
+    "artifactUrl": "https://authlib-injector.yushi.moe/artifact/56/authlib-injector-1.2.8.jar",
+    "artifactSha256": "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10",
+    "binaryDownloadedForThisLicenseAudit": false,
+    "runtimeResolution": "pinned-artifact-url-and-sha256",
+    "binaryAcceptance": {
+      "verifiedAt": "2026-10-22T20:28:20.5828591Z",
+      "bytes": 349681,
+      "sha256": "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10",
+      "hashMatchesPinnedIdentity": true,
+      "executed": false
+    }
+  },
+  "files": [
+    {
+      "file": "xmcl-installer-6.3.7-MIT.txt",
+      "source": "https://registry.npmjs.org/@xmcl/installer/-/installer-6.3.7.tgz",
+      "sourceEntry": "package/LICENSE",
+      "sha256": "72e17fb1c83deda594cf7c6bf61b45ee31880b86e2d526e9a4b16d2d8b3fc7fa",
+      "bytes": 1082
+    },
+    {
+      "file": "xmcl-core-2.16.3-MIT.txt",
+      "source": "https://registry.npmjs.org/@xmcl/core/-/core-2.16.3.tgz",
+      "sourceEntry": "package/LICENSE",
+      "sha256": "72e17fb1c83deda594cf7c6bf61b45ee31880b86e2d526e9a4b16d2d8b3fc7fa",
+      "bytes": 1082
+    },
+    {
+      "file": "xmcl-file-transfer-2.1.4-MIT.txt",
+      "source": "https://registry.npmjs.org/@xmcl/file-transfer/-/file-transfer-2.1.4.tgz",
+      "sourceEntry": "package/LICENSE",
+      "sha256": "72e17fb1c83deda594cf7c6bf61b45ee31880b86e2d526e9a4b16d2d8b3fc7fa",
+      "bytes": 1082
+    },
+    {
+      "file": "authlib-injector-1.2.8-COPYING.md",
+      "source": "https://raw.githubusercontent.com/yushijinhun/authlib-injector/5437f5b465ee3f5be0a1e5e1ae3c50978114f6fb/COPYING.md",
+      "sha256": "d73be21d8c64fd3695b4a5c3cdd913893d94284abe99f3d6b1f14570f3daa15c",
+      "bytes": 1741
+    },
+    {
+      "file": "authlib-injector-1.2.8-AGPLv3-with-authlib-injector-exception.txt",
+      "source": "https://raw.githubusercontent.com/yushijinhun/authlib-injector/5437f5b465ee3f5be0a1e5e1ae3c50978114f6fb/AGPLv3-with-authlib-injector-exception.txt",
+      "sha256": "3ae6da2502108d2bf777508663a6c4ca55fb937137507bebb642e4506c0ccd0b",
+      "bytes": 35009
+    }
+  ]
+}

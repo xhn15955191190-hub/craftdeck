@@ -1,0 +1,28 @@
+{
+  "appId": "local.craftdeck.launcher",
+  "productName": "CraftDeck",
+  "asar": false,
+  "npmRebuild": false,
+  "nodeGypRebuild": false,
+  "buildDependenciesFromSource": false,
+  "extraMetadata": {
+    "main": "dist-desktop/apps/desktop/main/main.js"
+  },
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist-desktop/**/*",
+    "package.json",
+    "licenses/launcher/**/*",
+    "licenses/multiplayer/**/*"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ]
+  }
+}

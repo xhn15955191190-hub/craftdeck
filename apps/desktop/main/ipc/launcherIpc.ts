@@ -1,0 +1,337 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { ipcMain, shell } from 'electron';
+import {
+  validateLauncherCrashReportRequest,
+  validateLauncherJavaPathRequest,
+  validateLauncherLogSearchRequest,
+  validateLauncherManagedPathRequest,
+  validateLauncherModListRequest,
+  validateLauncherRuntimeCheckRequest
+} from '../../../../src/desktop/ipcValidation.js';
+import { analyzeCrashLocally, type DiagnosticKind } from '../../../../src/launcher/crashAnalyzer.js';
+import { exportGameDiagnosticPackage } from '../../../../src/launcher/gameDiagnostics.js';
+import { readInstanceMetadataStore, validateInstanceVersionId } from '../../../../src/launcher/instanceMetadata.js';
+import { mergeInstanceLaunchSettings } from '../../../../src/launcher/instanceManager.js';
+import { discoverJavaRuntimes, readJavaVersion } from '../../../../src/launcher/javaRuntimeManager.js';
+import type { LauncherSettings } from '../../../../src/launcher/launcherSchemas.js';
+import { readLauncherSettings, saveLauncherSettings } from '../../../../src/launcher/launcherSettings.js';
+import {
+  listCrashReports,
+  readCrashReport,
+  readGameLogFile,
+  searchGameLogs,
+  tailLatestLog
+} from '../../../../src/launcher/logManager.js';
+import { inspectVersionDirectory, scanInstalledMinecraftVersions } from '../../../../src/launcher/minecraftScanner.js';
+import { listInstanceMods } from '../../../../src/launcher/modManager.js';
+import { runPreLaunchHealthCheck } from '../../../../src/launcher/preLaunchHealthCheck.js';
+import {
+  analyzeJvmArgs,
+  getJavaRecommendation,
+  suggestMemorySettings
+} from '../../../../src/launcher/runtimeAdvisor.js';
+import { disposeMultiplayerSession } from './multiplayerIpc.js';
+import type { MainIpcContext } from '../main.js';
+
+export function registerLauncherIpc(ctx: MainIpcContext): void {
+  const {
+    broadcastStatus,
+    buildRuntimeDiagnostics,
+    countInstanceMods,
+    desktopPaths,
+    fullLauncher,
+    launcherInstancesPath,
+    launcherSettingsPath,
+    minecraftLauncher,
+    readJavaVersionIfAvailable,
+    readLatestCrashReportText,
+    requireTrustedMainWindowFrame
+  } = ctx;
+
+  const resolveGameDirectory = async (minecraftRoot: string, versionId?: string): Promise<string | undefined> => {
+    if (!minecraftRoot || !versionId) return undefined;
+    try {
+      return (await fullLauncher.resolveInstanceGameDirectory({ minecraftRoot, versionId })).gameDir;
+    } catch {
+      return (await fullLauncher.knownGameDirectories(minecraftRoot))[versionId];
+    }
+  };
+
+  ipcMain.handle('launcher:settings:read', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    return readLauncherSettings(launcherSettingsPath);
+  });
+
+  ipcMain.handle('launcher:settings:save', async (event, payload: LauncherSettings) => {
+    requireTrustedMainWindowFrame(event);
+    const saved = await fullLauncher.withAccountMutation(() => saveLauncherSettings(payload, launcherSettingsPath));
+    if (!saved.enableMultiplayer) {
+      await disposeMultiplayerSession();
+    }
+    await broadcastStatus();
+    return saved;
+  });
+
+  ipcMain.handle('launcher:runtime:java:scan', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    return discoverJavaRuntimes({ configuredJavaPath: settings.javaPath });
+  });
+
+  ipcMain.handle('launcher:runtime:java:version', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const request = validateLauncherJavaPathRequest(payload);
+    return readJavaVersion(request.javaPath);
+  });
+
+  ipcMain.handle('launcher:runtime:advice', async (event, payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string }) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const request = validateLauncherRuntimeCheckRequest({
+      minecraftRoot: payload?.minecraftRoot || settings.minecraftRoot,
+      javaPath: payload?.javaPath ?? settings.javaPath,
+      versionId: payload?.versionId || settings.selectedVersionId
+    });
+    const metadataStore = await readInstanceMetadataStore(launcherInstancesPath);
+    const metadata = metadataStore.instances[request.versionId];
+    const baseRuntimeSettings = mergeInstanceLaunchSettings(
+      { ...settings, minecraftRoot: request.minecraftRoot, selectedVersionId: request.versionId },
+      metadata
+    );
+    const explicitCandidateJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
+    const runtimeSettings = explicitCandidateJava
+      ? { ...baseRuntimeSettings, javaPath: explicitCandidateJava }
+      : baseRuntimeSettings;
+    const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
+    const selectedVersion = await inspectVersionDirectory(request.minecraftRoot, request.versionId, gameDirectory);
+    const javaVersion = await readJavaVersionIfAvailable(runtimeSettings.javaPath);
+    const modCount = await countInstanceMods(request.minecraftRoot, request.versionId, selectedVersion.hasMods);
+    return {
+      selectedVersion,
+      javaVersion,
+      javaRecommendation: getJavaRecommendation(selectedVersion.minecraftVersion, javaVersion),
+      memorySuggestion: suggestMemorySettings({
+        isModpack: selectedVersion.isModpack,
+        modCount
+      }),
+      jvmAnalysis: analyzeJvmArgs({
+        minMemoryMb: runtimeSettings.minMemoryMb,
+        maxMemoryMb: runtimeSettings.maxMemoryMb,
+        extraJvmArgs: runtimeSettings.extraJvmArgs
+      })
+    };
+  });
+
+  ipcMain.handle('launcher:runtime:health', async (event, payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string }) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const request = validateLauncherRuntimeCheckRequest({
+      minecraftRoot: payload?.minecraftRoot || settings.minecraftRoot,
+      javaPath: payload?.javaPath ?? settings.javaPath,
+      versionId: payload?.versionId || settings.selectedVersionId
+    });
+    const metadataStore = await readInstanceMetadataStore(launcherInstancesPath);
+    const metadata = metadataStore.instances[request.versionId];
+    const baseRuntimeSettings = mergeInstanceLaunchSettings(
+      { ...settings, minecraftRoot: request.minecraftRoot, selectedVersionId: request.versionId },
+      metadata
+    );
+    const explicitCandidateJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
+    const runtimeSettings = explicitCandidateJava
+      ? { ...baseRuntimeSettings, javaPath: explicitCandidateJava }
+      : baseRuntimeSettings;
+    const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
+    const selectedVersion = await inspectVersionDirectory(request.minecraftRoot, request.versionId, gameDirectory);
+    const javaVersion = await readJavaVersionIfAvailable(runtimeSettings.javaPath);
+    return runPreLaunchHealthCheck({
+      settings: runtimeSettings,
+      dataDir: desktopPaths.dataDir,
+      logsDir: desktopPaths.logsDir,
+      selectedVersion,
+      javaVersion
+    });
+  });
+
+  ipcMain.handle('launcher:scanVersions', async (event, payload?: { minecraftRoot?: string }) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
+    const gameDirectories = await fullLauncher.knownGameDirectories(minecraftRoot);
+    return scanInstalledMinecraftVersions({ minecraftRoot, gameDirectories });
+  });
+
+  ipcMain.handle('launcher:start', async (event, payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number }) => {
+    requireTrustedMainWindowFrame(event);
+    const result = await fullLauncher.startGame(payload);
+    await broadcastStatus();
+    return result;
+  });
+
+  ipcMain.handle('launcher:stop', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    const result = minecraftLauncher.stop();
+    await broadcastStatus();
+    return result;
+  });
+
+  ipcMain.handle('launcher:status', () => minecraftLauncher.getSnapshot());
+
+  ipcMain.handle('launcher:openPath', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const request = validateLauncherManagedPathRequest(payload);
+    return shell.openPath(request.targetPath);
+  });
+
+  ipcMain.handle('launcher:openLatestLog', async (event, payload?: { minecraftRoot?: string; versionPath?: string; versionId?: string }) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
+    const gameDirectory = await resolveGameDirectory(minecraftRoot, payload?.versionId);
+    const latest = gameDirectory
+      ? path.join(gameDirectory, 'logs', 'latest.log')
+      : payload?.versionPath
+        ? path.join(payload.versionPath, 'logs', 'latest.log')
+        : path.join(minecraftRoot, 'logs', 'latest.log');
+    return shell.openPath(latest);
+  });
+
+  ipcMain.handle('launcher:openCrashReports', async (event, payload?: { minecraftRoot?: string; versionPath?: string; versionId?: string }) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
+    const gameDirectory = await resolveGameDirectory(minecraftRoot, payload?.versionId);
+    if (gameDirectory) return shell.openPath(path.join(gameDirectory, 'crash-reports'));
+    const targetPath = payload?.versionPath
+      ? path.join(payload.versionPath, 'crash-reports')
+      : path.join(minecraftRoot, 'crash-reports');
+    const request = validateLauncherManagedPathRequest({ minecraftRoot, targetPath });
+    return shell.openPath(request.targetPath);
+  });
+
+  ipcMain.handle('launcher:openInstanceContentDir', async (event, payload?: { minecraftRoot?: string; versionId?: string; kind?: string }) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
+    const kinds = ['mods', 'config', 'kubejs', 'resourcepacks', 'shaderpacks', 'datapacks', 'saves', 'logs', 'crash-reports'] as const;
+    const kind = kinds.find((candidate) => candidate === payload?.kind);
+    if (!kind) return '实例或目录参数无效。';
+    let versionId: string;
+    try { versionId = validateInstanceVersionId(payload?.versionId ?? ''); } catch { return '实例或目录参数无效。'; }
+    const gameDirectory = await resolveGameDirectory(minecraftRoot, versionId);
+    const base = gameDirectory ?? path.join(minecraftRoot, 'versions', versionId);
+    const target = path.join(base, kind);
+    const stat = await fs.stat(target).catch(() => undefined);
+    if (!stat?.isDirectory()) return '该目录尚不存在。';
+    return shell.openPath(target);
+  });
+
+  ipcMain.handle('launcher:openInstanceGameDirectory', async (event, payload?: { minecraftRoot?: string; versionId?: string }) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
+    let versionId: string;
+    try { versionId = validateInstanceVersionId(payload?.versionId ?? ''); } catch { return '实例或目录参数无效。'; }
+    const location = await fullLauncher.resolveInstanceGameDirectory({ minecraftRoot, versionId });
+    const target = location.gameDir;
+    const stat = await fs.stat(target).catch(() => undefined);
+    if (!stat?.isDirectory()) return '该目录尚不存在。';
+    return shell.openPath(target);
+  });
+
+  const withGameDirectory = async <T extends { minecraftRoot: string; versionId: string }>(
+    request: T
+  ): Promise<T & { gameDirectory?: string }> => ({
+    ...request,
+    gameDirectory: await resolveGameDirectory(request.minecraftRoot, request.versionId)
+  });
+
+  ipcMain.handle('launcher:logs:tailLatest', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const request = validateLauncherModListRequest(payload);
+    return tailLatestLog({ ...(await withGameDirectory(request)), lines: 500 });
+  });
+
+  ipcMain.handle('launcher:logs:search', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const request = validateLauncherLogSearchRequest(payload);
+    return searchGameLogs(await withGameDirectory(request));
+  });
+
+  ipcMain.handle('launcher:crashReports:list', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const request = validateLauncherModListRequest(payload);
+    return listCrashReports(await withGameDirectory(request));
+  });
+
+  ipcMain.handle('launcher:crashReports:read', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const request = validateLauncherCrashReportRequest(payload);
+    return readCrashReport(await withGameDirectory(request));
+  });
+
+  ipcMain.handle('launcher:diagnostics:analyze', async (event, payload: { minecraftRoot?: string; versionId?: string; kind?: DiagnosticKind; fileName?: string }) => {
+    requireTrustedMainWindowFrame(event);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const request = validateLauncherModListRequest({
+      minecraftRoot: payload?.minecraftRoot || settings.minecraftRoot,
+      versionId: payload?.versionId || settings.selectedVersionId
+    });
+    const kind = payload?.kind ?? 'latest-log';
+    const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
+    const latestLog = await readGameLogFile({ ...request, gameDirectory, logName: 'latest.log', maxChars: 80_000 });
+    const crashReport = payload?.fileName
+      ? (await readCrashReport({ ...request, gameDirectory, fileName: payload.fileName, maxChars: 80_000 })).content
+      : kind === 'crash-report'
+        ? await readLatestCrashReportText(request.minecraftRoot, request.versionId, gameDirectory)
+        : '';
+    const mods = await listInstanceMods({ ...request, gameDirectory });
+    return analyzeCrashLocally({
+      kind,
+      latestLog,
+      crashReport,
+      launcherError: minecraftLauncher.getSnapshot().lastError,
+      modFiles: mods.map((mod) => mod.fileName)
+    });
+  });
+
+  ipcMain.handle('launcher:diagnostics:exportGame', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const request = validateLauncherModListRequest(payload);
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const metadataStore = await readInstanceMetadataStore(launcherInstancesPath);
+    const runtimeDiagnostics = await buildRuntimeDiagnostics({
+      settings: { ...settings, minecraftRoot: request.minecraftRoot, selectedVersionId: request.versionId },
+      request
+    });
+    const result = await exportGameDiagnosticPackage({
+      ...request,
+      gameDirectory: await resolveGameDirectory(request.minecraftRoot, request.versionId),
+      outputDir: desktopPaths.diagnosticsDir,
+      launcherSettings: settings,
+      instanceMetadata: metadataStore.instances[request.versionId],
+      launcherSnapshot: minecraftLauncher.getSnapshot(),
+      runtimeDiagnostics
+    });
+    await broadcastStatus();
+    return result;
+  });
+
+  ipcMain.handle('renderer:crash', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    try {
+      const record = (payload ?? {}) as { name?: unknown; stack?: unknown; componentStack?: unknown; at?: unknown };
+      const clean = {
+        name: typeof record.name === 'string' ? record.name.slice(0, 200) : 'Error',
+        stack: typeof record.stack === 'string' ? record.stack.slice(0, 4_000) : undefined,
+        componentStack: typeof record.componentStack === 'string' ? record.componentStack.slice(0, 4_000) : undefined,
+        at: typeof record.at === 'string' ? record.at.slice(0, 64) : new Date().toISOString()
+      };
+      await fs.mkdir(desktopPaths.logsDir, { recursive: true });
+      await fs.appendFile(path.join(desktopPaths.logsDir, 'renderer-crashes.jsonl'), `${JSON.stringify(clean)}\n`, 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}

@@ -1,0 +1,6 @@
+# verified HMCL/mcmod.cn offline fixtures (slug;mcmod;modids;name;subname;abbr)
+jei;459;jei,JEI;JEI物品管理器;Just Enough Items;JEI
+create;2021;create;机械动力;Create;
+fabric-api;3124;fabric,fabric-api;Fabric API;;
+mekanism;187;Mekanism,mekanism;通用机械;Mekanism;Mek
+xaeros-minimap;1701;xaerominimap,xaerominimap_core;Xaero的小地图;Xaero's Minimap;XMM

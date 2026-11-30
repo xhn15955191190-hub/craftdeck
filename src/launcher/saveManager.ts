@@ -1,0 +1,273 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { Entry } from '@zip.js/zip.js/index-native.js';
+import { z } from 'zod';
+import { getInstanceGameDirectory } from './instanceManager.js';
+import {
+  collectDirectoryFileSpecs,
+  commitStagedDirectory,
+  createRestoreStagingPath,
+  extractZipFileEntry,
+  pathExists,
+  readZipEntryBuffer,
+  resolveInside,
+  withBackupZipEntries,
+  writeStreamingZip
+} from './streamingBackupZip.js';
+
+export type SaveInfo = {
+  saveName: string;
+  folderName: string;
+  savePath: string;
+  lastModified: string;
+  sizeBytes: number;
+  hasLevelDat: boolean;
+  hasIcon: boolean;
+};
+
+export type SaveBackupManifest = {
+  backupType: 'minecraft-save';
+  versionId: string;
+  saveFolderName: string;
+  createdAt: string;
+  fileCount: number;
+  sizeBytes: number;
+};
+
+export type SaveBackupResult = {
+  backupPath: string;
+  manifest: SaveBackupManifest;
+};
+
+export type RestoreSaveResult = {
+  saveName: string;
+  savePath: string;
+};
+
+export type MoveSaveToTrashResult = {
+  saveName: string;
+  trashPath: string;
+};
+
+const saveBackupManifestSchema = z.object({
+  backupType: z.literal('minecraft-save'),
+  versionId: z.string().min(1),
+  saveFolderName: z.string().min(1),
+  createdAt: z.string().min(1),
+  fileCount: z.number().int().min(0),
+  sizeBytes: z.number().int().min(0)
+});
+
+export async function listSaves(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+}): Promise<SaveInfo[]> {
+  const savesDir = getSavesDir(options.minecraftRoot, options.versionId, options.gameDirectory);
+  let dirents: Array<import('node:fs').Dirent>;
+  try {
+    dirents = await fs.readdir(savesDir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+
+  const saves: SaveInfo[] = [];
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) continue;
+    const savePath = path.join(savesDir, dirent.name);
+    const summary = await summarizeDirectory(savePath);
+    saves.push({
+      saveName: dirent.name,
+      folderName: dirent.name,
+      savePath,
+      lastModified: summary.lastModified,
+      sizeBytes: summary.sizeBytes,
+      hasLevelDat: await exists(path.join(savePath, 'level.dat')),
+      hasIcon: await exists(path.join(savePath, 'icon.png'))
+    });
+  }
+  return saves.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
+}
+
+export async function copySave(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  saveName: string;
+  newSaveName: string;
+}): Promise<RestoreSaveResult> {
+  const savesDir = getSavesDir(options.minecraftRoot, options.versionId, options.gameDirectory);
+  const saveName = validateSaveFolderName(options.saveName);
+  const newSaveName = validateSaveFolderName(options.newSaveName);
+  const sourcePath = path.join(savesDir, saveName);
+  const targetPath = path.join(savesDir, newSaveName);
+  await ensureDirectory(sourcePath, 'save');
+  if (await exists(targetPath)) throw new Error(`Save already exists: ${newSaveName}`);
+  await fs.cp(sourcePath, targetPath, { recursive: true, force: false, errorOnExist: true });
+  return { saveName: newSaveName, savePath: targetPath };
+}
+
+export async function moveSaveToTrash(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  saveName: string;
+  confirm: boolean;
+  now?: () => string;
+}): Promise<MoveSaveToTrashResult> {
+  if (!options.confirm) throw new Error('Moving a save to trash requires explicit confirmation.');
+  const versionPath = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
+  const savesDir = path.join(versionPath, 'saves');
+  const saveName = validateSaveFolderName(options.saveName);
+  const sourcePath = path.join(savesDir, saveName);
+  await ensureDirectory(sourcePath, 'save');
+  const trashDir = path.join(versionPath, '.companion-trash', 'saves');
+  await fs.mkdir(trashDir, { recursive: true });
+  const trashPath = path.join(trashDir, `${sanitizeFilePart(saveName)}-${formatTimestamp(options.now?.() ?? new Date().toISOString())}`);
+  if (await exists(trashPath)) throw new Error(`Trash target already exists: ${trashPath}`);
+  await fs.rename(sourcePath, trashPath);
+  return { saveName, trashPath };
+}
+
+export async function createSaveBackup(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  saveName: string;
+  backupDir: string;
+  now?: () => string;
+}): Promise<SaveBackupResult> {
+  const saveName = validateSaveFolderName(options.saveName);
+  const sourcePath = path.join(getSavesDir(options.minecraftRoot, options.versionId, options.gameDirectory), saveName);
+  await ensureDirectory(sourcePath, 'save');
+  const createdAt = options.now?.() ?? new Date().toISOString();
+  const timestamp = formatTimestamp(createdAt);
+  const backupPath = path.join(options.backupDir, `save-${sanitizeFilePart(options.versionId)}-${sanitizeFilePart(saveName)}-${timestamp}.zip`);
+  const summary = await collectDirectoryFileSpecs(sourcePath, 'save');
+  const manifest: SaveBackupManifest = saveBackupManifestSchema.parse({
+    backupType: 'minecraft-save',
+    versionId: options.versionId,
+    saveFolderName: saveName,
+    createdAt,
+    fileCount: summary.fileCount,
+    sizeBytes: summary.sizeBytes
+  });
+  const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
+  await writeStreamingZip(backupPath, manifestJson, summary.files);
+  return { backupPath, manifest };
+}
+
+export async function restoreSaveBackup(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  backupPath: string;
+  restoreSaveName?: string;
+  overwrite?: boolean;
+}): Promise<RestoreSaveResult> {
+  return withBackupZipEntries(options.backupPath, async (entries) => {
+    const manifest = await parseSaveBackupManifest(entries);
+    validateSaveBackupEntries(entries);
+    const saveName = validateSaveFolderName(options.restoreSaveName || manifest.saveFolderName);
+    const targetPath = path.join(getSavesDir(options.minecraftRoot, options.versionId, options.gameDirectory), saveName);
+    if (!options.overwrite && await pathExists(targetPath)) {
+      throw new Error(`Save already exists: ${saveName}`);
+    }
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    const stagingDir = createRestoreStagingPath(targetPath);
+    try {
+      await fs.mkdir(stagingDir, { recursive: true });
+      for (const entry of entries) {
+        if (entry.directory || entry.filename === 'manifest.json') continue;
+        const relativeName = entry.filename.slice('save/'.length);
+        if (!relativeName) continue;
+        const filePath = resolveInside(stagingDir, relativeName);
+        await extractZipFileEntry(entry, filePath);
+      }
+      await commitStagedDirectory({
+        stagingDir,
+        targetDir: targetPath,
+        overwrite: Boolean(options.overwrite),
+        alreadyExistsError: `Save already exists: ${saveName}`
+      });
+    } finally {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    return { saveName, savePath: targetPath };
+  });
+}
+
+export function getSavesDir(minecraftRoot: string, versionId: string, gameDirectory?: string): string {
+  return path.join(getInstanceGameDirectory(minecraftRoot, versionId, gameDirectory), 'saves');
+}
+
+async function parseSaveBackupManifest(entries: readonly Entry[]): Promise<SaveBackupManifest> {
+  const entry = entries.find((item) => item.filename === 'manifest.json');
+  if (!entry) throw new Error('Save backup manifest.json is missing.');
+  const raw = await readZipEntryBuffer(entry);
+  return saveBackupManifestSchema.parse(JSON.parse(raw.toString('utf8')));
+}
+
+function validateSaveBackupEntries(entries: readonly Entry[]): void {
+  for (const entry of entries) {
+    if (entry.filename !== 'manifest.json' && !entry.filename.startsWith('save/')) {
+      throw new Error(`Unsafe save backup entry: ${entry.filename}`);
+    }
+  }
+}
+
+function validateSaveFolderName(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes('\0') || trimmed.includes('/') || trimmed.includes('\\') || trimmed === '.' || trimmed === '..') {
+    throw new Error('saveName must be a folder name, not a path');
+  }
+  return trimmed;
+}
+
+async function summarizeDirectory(sourceDir: string): Promise<{ sizeBytes: number; lastModified: string }> {
+  let sizeBytes = 0;
+  let latest = 0;
+  const dirents = await fs.readdir(sourceDir, { withFileTypes: true });
+  for (const dirent of dirents) {
+    const sourcePath = path.join(sourceDir, dirent.name);
+    const stat = await fs.stat(sourcePath);
+    latest = Math.max(latest, stat.mtimeMs);
+    if (dirent.isDirectory()) {
+      const child = await summarizeDirectory(sourcePath);
+      sizeBytes += child.sizeBytes;
+      latest = Math.max(latest, new Date(child.lastModified).getTime());
+    } else if (dirent.isFile()) {
+      sizeBytes += stat.size;
+    }
+  }
+  return {
+    sizeBytes,
+    lastModified: new Date(latest || Date.now()).toISOString()
+  };
+}
+
+async function ensureDirectory(dirPath: string, label: string): Promise<void> {
+  const stat = await fs.stat(dirPath);
+  if (!stat.isDirectory()) throw new Error(`${label} must be a directory`);
+}
+
+async function exists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeFilePart(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'save';
+}
+
+function formatTimestamp(value: string): string {
+  const date = new Date(value);
+  const pad = (input: number) => String(input).padStart(2, '0');
+  if (Number.isNaN(date.getTime())) return value.replace(/[^0-9A-Za-z]/g, '').slice(0, 15).padEnd(15, '0');
+  return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}`;
+}

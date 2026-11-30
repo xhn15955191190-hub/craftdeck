@@ -1,0 +1,27 @@
+/**
+ * Strict CSP for CraftDeck renderer.
+ * Only local bundled scripts/styles/assets and localhost Vite HMR dev endpoints are allowed.
+ */
+export const DESKTOP_RENDERER_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
+  "img-src 'self' data: blob:",
+  "connect-src 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:*",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+  "worker-src 'none'",
+  "media-src 'none'"
+].join('; ');
+
+export function applyDesktopContentSecurityPolicyHeader(
+  responseHeaders: Record<string, string | string[]> | undefined
+): Record<string, string | string[]> {
+  const next: Record<string, string | string[]> = { ...(responseHeaders ?? {}) };
+  next['Content-Security-Policy'] = [DESKTOP_RENDERER_CSP];
+  return next;
+}

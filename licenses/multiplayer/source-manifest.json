@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "auditedAt": "2026-10-31T07:15:00+08:00",
+  "components": [
+    {
+      "name": "Terracotta",
+      "license": "AGPL-3.0-or-later",
+      "exception": "unmodified-binary-or-HTTP-API-with-UI-attribution",
+      "repository": "https://github.com/burningtnt/Terracotta",
+      "readmeExceptionSource": "https://github.com/burningtnt/Terracotta/blob/master/README.md",
+      "licenseSource": "https://raw.githubusercontent.com/burningtnt/Terracotta/master/LICENSE",
+      "giteeMirror": "https://gitee.com/burningtnt/Terracotta/releases",
+      "binaryPin": {
+        "version": "0.4.2",
+        "tag": "v0.4.2",
+        "reason": "Latest stable; HMCL-dev/HMCL main pins terracotta=0.4.2",
+        "sourcePage": "https://github.com/burningtnt/Terracotta/releases/tag/v0.4.2",
+        "primaryClassifier": "windows-x86_64",
+        "platforms": {
+          "windows-x86_64": {
+            "assetName": "terracotta-0.4.2-windows-x86_64-pkg.tar.gz",
+            "downloadUrl": "https://github.com/burningtnt/Terracotta/releases/download/v0.4.2/terracotta-0.4.2-windows-x86_64-pkg.tar.gz",
+            "sha256": "07ebe139e3ca5f74576e58b1a96efe59abdfbe148d3f1a49bfdca8b6f70745f0",
+            "bytes": 8135914,
+            "executableName": "terracotta-0.4.2-windows-x86_64.exe",
+            "executableSha256": "74c10568a7fea9c1d38cf8d2d4ca90baf1517f8e5a26c63d3349db70bc449796"
+          },
+          "linux-x86_64": {
+            "assetName": "terracotta-0.4.2-linux-x86_64-pkg.tar.gz",
+            "sha256": "675c4fd6c74d49ed8165151ba2be5b6582e0af20fb6d912074543c2484b1e10a",
+            "executableSha256": "dc8eed0338a1888743ab38468d88b9dd8a60d60c29df072adba7c8d2edaf7937"
+          },
+          "macos-x86_64": {
+            "assetName": "terracotta-0.4.2-macos-x86_64-pkg.tar.gz",
+            "sha256": "16306157d89423ce79fa901cdb75a6386ec1a9b1bd43a5d47c2c47cf01a16b86",
+            "executableSha256": "07899429515f7646fd6c271acb39a2d3a34d330547b1d2682c2e3311db07aa0a"
+          },
+          "macos-arm64": {
+            "assetName": "terracotta-0.4.2-macos-arm64-pkg.tar.gz",
+            "sha256": "13de7f9ce8733971b23493fabbe7e16d480f1e0d16a6265b4861f5a01bbecb60",
+            "executableSha256": "14a6cfa98e841c33b552f2291b0637461f37813c0bb3d29c6b56a59cb5e6714a"
+          }
+        }
+      },
+      "notes": "Pinned on Grok Bot box 2026-10-31. Default mirror GitHub; CN mirror probe report-only in downloadConfig. Default IPC remains Mock; do not execute until WinTun/live-kernel approval."
+    },
+    {
+      "name": "EasyTier",
+      "license": "LGPL-3.0",
+      "repository": "https://github.com/EasyTier/EasyTier",
+      "notes": "Not directly bundled in P1; dependency of Terracotta / future Track A"
+    },
+    {
+      "name": "Scaffolding-MC",
+      "license": "protocol-spec",
+      "repository": "https://github.com/Scaffolding-MC/Scaffolding-MC",
+      "notes": "Invite code alphabet and checksum rules implemented locally (full 16-digit LE u128 % 7 == 0)"
+    }
+  ],
+  "files": [
+    {
+      "file": "terracotta-AGPL-exception-zh.txt",
+      "source": "https://github.com/burningtnt/Terracotta/blob/master/README.md"
+    },
+    {
+      "file": "terracotta-AGPLv3-NOTICE.txt",
+      "source": "https://raw.githubusercontent.com/burningtnt/Terracotta/master/LICENSE"
+    },
+    {
+      "file": "easytier-LGPL-3.0-NOTICE.txt",
+      "source": "https://github.com/EasyTier/EasyTier/blob/main/LICENSE"
+    }
+  ]
+}

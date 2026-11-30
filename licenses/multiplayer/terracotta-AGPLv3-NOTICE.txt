@@ -1,0 +1,15 @@
+Terracotta is licensed under the GNU Affero General Public License v3.0 or later,
+with an additional exception described in terracotta-AGPL-exception-zh.txt
+(and the upstream README).
+
+Upstream: https://github.com/burningtnt/Terracotta
+LICENSE: https://raw.githubusercontent.com/burningtnt/Terracotta/master/LICENSE
+
+This repository does not vendor Terracotta source code. When distributing the
+Terracotta binary, retain this notice, the exception text, and provide
+Corresponding Source access for the exact binary version shipped (GitHub tag /
+commit of that release).
+
+The full AGPL-3.0 text is lengthy; obtain the canonical copy from the Free
+Software Foundation or the upstream LICENSE file linked above. Do not treat this
+NOTICE as a substitute for the complete license text when redistributing.

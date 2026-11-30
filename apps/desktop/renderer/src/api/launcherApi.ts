@@ -1,0 +1,260 @@
+import type { FullLauncherApi } from '../../../../../src/desktop/fullLauncherApi.js';
+import type {
+  GameInstallationSnapshot,
+  GameVersionCatalog,
+  LoaderVersionCatalog
+} from '../../../../../src/desktop/gameInstallationSchemas.js';
+import type {
+  LauncherAccountCatalog,
+  LauncherMicrosoftLoginStart,
+  LauncherYggdrasilLoginResult
+} from '../../../../../src/desktop/launcherAccountSchemas.js';
+import type {
+  ContentInstallPlan,
+  ContentInstallRequest,
+  ContentSearchRequest,
+  ContentSearchResult,
+  ContentTaskSnapshot,
+  ContentVersion,
+  ContentVersionsRequest,
+  InstalledContent,
+  PackImportRequest,
+  PackInspection
+} from '../../../../../src/desktop/launcherContentSchemas.js';
+import type { DownloadQueueSnapshot, DownloadSourceSettings, RepairPlan, RepairRunOperationResult } from '../../../../../src/launcher/downloadSchemas.js';
+import type { JavaRuntimeInfo, JavaVersionInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
+import type {
+  LauncherSettings,
+  LauncherVersionInfo,
+  MinecraftLauncherSnapshot
+} from '../../../../../src/launcher/launcherSchemas.js';
+import type { InstanceMetadata, InstanceMetadataPatch } from '../../../../../src/launcher/instanceMetadata.js';
+import type { LocalCrashAnalysis, DiagnosticKind } from '../../../../../src/launcher/crashAnalyzer.js';
+import type { PreLaunchHealthCheckResult } from '../../../../../src/launcher/preLaunchHealthCheck.js';
+import type { LaunchProfile, LaunchProfileInput, LaunchProfilePatch } from '../../../../../src/launcher/launchProfileManager.js';
+import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
+import type { MultiplayerIpcResult } from '../../../../../src/multiplayer/multiplayerSchemas.js';
+import type { ServerAddress } from '../../../../../src/multiplayer/launchAddressAdapter.js';
+import { createMockCraftDeckApi } from './mockLauncherApi.js';
+
+export type NavTabId = 'home' | 'instances' | 'download' | 'multiplayer' | 'settings';
+
+export type ModListEntry = {
+  fileName: string;
+  filePath: string;
+  enabled: boolean;
+  modId?: string;
+  name?: string;
+  version?: string;
+  sizeBytes: number;
+};
+
+export type PackEntry = {
+  fileName: string;
+  filePath: string;
+  enabled: boolean;
+  isDirectory: boolean;
+  sizeBytes: number;
+};
+
+export type SaveEntry = {
+  saveName: string;
+  savePath: string;
+  levelName?: string;
+  lastPlayed?: string;
+  sizeBytes: number;
+};
+
+export type UnwrappedMultiplayerApi = {
+  getStatus: () => Promise<{ snapshot: MultiplayerSnapshot; serverAddress: ServerAddress | null }>;
+  hostStart: (payload?: { lanPort?: number; hostPlayerName?: string }) => Promise<{ snapshot: MultiplayerSnapshot; inviteCode: string | null }>;
+  hostContinue: (payload: { lanPort: number; hostPlayerName?: string }) => Promise<{ snapshot: MultiplayerSnapshot; inviteCode: string | null }>;
+  hostStop: () => Promise<{ snapshot: MultiplayerSnapshot }>;
+  joinStart: (payload: { inviteCode: string }) => Promise<{ snapshot: MultiplayerSnapshot; serverAddress: ServerAddress | null }>;
+  joinStop: () => Promise<{ snapshot: MultiplayerSnapshot }>;
+  inviteCopy: () => Promise<{ inviteCode: string }>;
+  onEvent?: (cb: (snapshot: MultiplayerSnapshot) => void) => () => void;
+};
+
+/**
+ * Frozen UI Contract for CraftDeck (and Opus 5.5 UI redesign).
+ * Components consume this unified API regardless of running in Electron or standalone Vite browser preview.
+ */
+export interface CraftDeckApi {
+  readonly isMock: boolean;
+  windowControls: {
+    isMaximized(): Promise<boolean>;
+    minimize(): Promise<void>;
+    toggleMaximize(): Promise<boolean>;
+    close(): Promise<void>;
+  };
+  dialogs: {
+    selectDirectory(): Promise<string | null>;
+    selectFile(filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
+    selectSaveMrpack(suggestedName?: string): Promise<string | null>;
+  };
+  openExternalHttps(url: string): Promise<{ ok: boolean }>;
+  settings: {
+    read(): Promise<LauncherSettings>;
+    save(next: LauncherSettings): Promise<LauncherSettings>;
+  };
+  defaults: FullLauncherApi['defaults'];
+  configure: FullLauncherApi['configure'];
+  accounts: {
+    catalog(): Promise<LauncherAccountCatalog>;
+    addOffline(req: { name: string }): Promise<LauncherAccountCatalog>;
+    activate(req: { accountId: string }): Promise<LauncherAccountCatalog>;
+    beginMicrosoft(): Promise<LauncherMicrosoftLoginStart>;
+    completeMicrosoft(req: { attemptId: string }): Promise<LauncherAccountCatalog>;
+    cancelLogin(req: { attemptId: string }): Promise<{ cancelled: boolean }>;
+    discoverServer(req: { serverUrl: string }): Promise<{ serverUrl: string; serverName?: string }>;
+    loginServer(req: { serverUrl: string; username: string; password: string; attemptId?: string }): Promise<LauncherYggdrasilLoginResult>;
+    chooseProfile(req: { attemptId: string; profileId: string }): Promise<LauncherAccountCatalog>;
+    refresh(req: { accountId: string }): Promise<LauncherAccountCatalog>;
+    forget(req: { accountId: string }): Promise<LauncherAccountCatalog>;
+  };
+  games: {
+    catalog(): Promise<GameVersionCatalog>;
+    loaders(req: { minecraftVersion: string; loader: 'vanilla' | 'forge' | 'fabric' | 'quilt' | 'neoforge' }): Promise<LoaderVersionCatalog>;
+    install(req: Parameters<FullLauncherApi['games']['install']>[0]): Promise<GameInstallationSnapshot>;
+    snapshot(req?: { runId?: string }): Promise<GameInstallationSnapshot | undefined>;
+    cancel(req: { runId: string }): Promise<GameInstallationSnapshot>;
+    resume(req: { runId: string }): Promise<GameInstallationSnapshot>;
+    adopt(req: { runId: string }): Promise<{ minecraftRoot: string; versionId: string; gameDir: string; javaPath: string }>;
+    setGameDirectory(req: { minecraftRoot: string; versionId: string; gameDir: string }): Promise<{ gameDir: string }>;
+  };
+  content: {
+    location(req: { minecraftRoot: string; versionId: string }): Promise<{ gameDir: string; minecraftVersion: string; loader: string }>;
+    search(req: ContentSearchRequest): Promise<ContentSearchResult>;
+    versions(req: ContentVersionsRequest): Promise<ContentVersion[]>;
+    plan(req: ContentInstallRequest): Promise<ContentInstallPlan>;
+    install(req: ContentInstallRequest): Promise<ContentTaskSnapshot>;
+    snapshot(): Promise<ContentTaskSnapshot>;
+    cancel(req: { runId: string }): Promise<ContentTaskSnapshot>;
+    retry(req: { runId: string }): Promise<ContentTaskSnapshot>;
+    installed(req: { gameDir: string }): Promise<InstalledContent[]>;
+    updates(req: { gameDir: string }): Promise<Array<{ installed: InstalledContent; available: ContentVersion }>>;
+    remove(req: { gameDir: string; provider: string; projectId: string; kind?: InstalledContent['kind']; worldName?: string }): Promise<InstalledContent[]>;
+    inspectPack(req: { archivePath: string }): Promise<PackInspection>;
+    importPack(req: PackImportRequest): Promise<ContentTaskSnapshot>;
+    installPack(req: Parameters<FullLauncherApi['content']['installPack']>[0]): Promise<ContentTaskSnapshot>;
+    packSnapshot(): Promise<ContentTaskSnapshot>;
+    cancelPack(req: { runId: string }): Promise<ContentTaskSnapshot>;
+    retryPack(req: { runId: string }): Promise<ContentTaskSnapshot>;
+  };
+  launcher: {
+    scanVersions(payload?: { minecraftRoot?: string }): Promise<LauncherVersionInfo[]>;
+    start(payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number }): Promise<{ started: boolean; reason?: string }>;
+    stop(): Promise<{ stopped: boolean; status: MinecraftLauncherSnapshot['status'] }>;
+    status(): Promise<MinecraftLauncherSnapshot>;
+    onState(cb: (snapshot: MinecraftLauncherSnapshot) => void): () => void;
+    scanJava(): Promise<JavaRuntimeInfo[]>;
+    checkJavaVersion(payload: { javaPath: string }): Promise<JavaVersionInfo>;
+    healthCheck(payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string }): Promise<PreLaunchHealthCheckResult>;
+    openInstanceGameDirectory(payload?: { minecraftRoot?: string; versionId?: string }): Promise<string>;
+    openInstanceContentDir(payload?: { minecraftRoot?: string; versionId?: string; kind?: string }): Promise<string>;
+    tailLatestLog(payload: { minecraftRoot: string; versionId: string }): Promise<string[]>;
+    listCrashReports(payload: { minecraftRoot: string; versionId: string }): Promise<Array<{ fileName: string; filePath: string; modifiedAt: string }>>;
+    analyzeCrash(payload?: { minecraftRoot?: string; versionId?: string; kind?: DiagnosticKind; fileName?: string }): Promise<LocalCrashAnalysis>;
+  };
+  instances: {
+    readMetadata(): Promise<{ instances: Record<string, InstanceMetadata> }>;
+    updateMetadata(payload: { versionId: string; patch: InstanceMetadataPatch }): Promise<{ instances: Record<string, InstanceMetadata> }>;
+    copy(payload: { minecraftRoot: string; sourceVersionId: string; newVersionId: string; displayName?: string }): Promise<unknown>;
+    trash(payload: { minecraftRoot: string; versionId: string; confirm: boolean }): Promise<unknown>;
+    backup(payload: { minecraftRoot: string; versionId: string }): Promise<{ backupPath: string }>;
+    restore(payload: { minecraftRoot: string; backupPath: string; restoreVersionId?: string; overwrite?: boolean }): Promise<unknown>;
+    exportMrpack(payload: { minecraftRoot: string; versionId: string; outputPath: string; name?: string; version?: string }): Promise<{ outputPath: string }>;
+    listMods(payload: { minecraftRoot: string; versionId: string }): Promise<{ mods: ModListEntry[]; duplicates: unknown[] }>;
+    toggleMod(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
+    trashMod(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<unknown>;
+    listResourcePacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
+    toggleResourcePack(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
+    listShaderPacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
+    toggleShaderPack(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
+    listSaves(payload: { minecraftRoot: string; versionId: string }): Promise<SaveEntry[]>;
+    backupSave(payload: { minecraftRoot: string; versionId: string; saveName: string }): Promise<{ backupPath: string }>;
+    shortcutSupport(): Promise<{ supported: boolean }>;
+    createShortcut(payload: { instanceId: string; displayName?: string }): Promise<{ ok: boolean; shortcutPath?: string; reason?: string }>;
+  };
+  profiles: {
+    list(): Promise<{ profiles: LaunchProfile[]; defaultProfileId?: string }>;
+    create(payload: LaunchProfileInput): Promise<unknown>;
+    update(payload: { id: string; patch: LaunchProfilePatch }): Promise<unknown>;
+    apply(payload: { id: string }): Promise<unknown>;
+  };
+  repair: {
+    readSources(): Promise<DownloadSourceSettings>;
+    saveSources(payload: DownloadSourceSettings): Promise<DownloadSourceSettings>;
+    plan(payload: { minecraftRoot: string; versionId: string }): Promise<RepairPlan>;
+    start(payload: { minecraftRoot: string; versionId: string; confirm: boolean }): Promise<RepairRunOperationResult>;
+    snapshot(): Promise<DownloadQueueSnapshot>;
+    cancelNow(payload: { runId: string }): Promise<RepairRunOperationResult>;
+    onProgress(cb: (snapshot: DownloadQueueSnapshot) => void): () => void;
+  };
+  multiplayer: UnwrappedMultiplayerApi;
+}
+
+function unwrapMp<T>(res: MultiplayerIpcResult<T>): T {
+  if (!res || typeof res !== 'object' || !res.ok) {
+    const fail = res as { code?: string; message?: string } | undefined;
+    const err = new Error(fail?.message || '联机操作失败') as Error & { code?: string };
+    err.code = fail?.code || 'OPERATION_FAILED';
+    throw err;
+  }
+  return res;
+}
+
+function unwrapIpcEnvelope<T>(res: { ok: true; data: T } | { ok: false; error: { message: string } }): T {
+  if (!res.ok) throw new Error(res.error.message);
+  return res.data;
+}
+
+declare global {
+  interface Window {
+    craftdeckApi?: Record<string, any>;
+  }
+}
+
+let cachedApi: CraftDeckApi | undefined;
+
+export function getCraftDeckApi(): CraftDeckApi {
+  if (cachedApi) return cachedApi;
+  const raw = typeof window !== 'undefined' ? window.craftdeckApi : undefined;
+  if (!raw) {
+    cachedApi = createMockCraftDeckApi();
+    return cachedApi;
+  }
+  cachedApi = {
+    isMock: false,
+    windowControls: raw.windowControls,
+    dialogs: raw.dialogs,
+    openExternalHttps: raw.openExternalHttps,
+    settings: raw.settings,
+    defaults: raw.defaults,
+    configure: raw.configure,
+    accounts: raw.accounts,
+    games: raw.games,
+    content: raw.content,
+    launcher: raw.launcher,
+    instances: raw.instances,
+    profiles: {
+      list: async () => unwrapIpcEnvelope(await raw.profiles.list()),
+      create: async (p) => unwrapIpcEnvelope(await raw.profiles.create(p)),
+      update: async (p) => unwrapIpcEnvelope(await raw.profiles.update(p)),
+      apply: async (p) => unwrapIpcEnvelope(await raw.profiles.apply(p))
+    },
+    repair: raw.repair,
+    multiplayer: {
+      getStatus: async () => unwrapMp(await raw.multiplayer.getStatus()),
+      hostStart: async (p) => unwrapMp(await raw.multiplayer.hostStart(p)),
+      hostContinue: async (p) => unwrapMp(await raw.multiplayer.hostContinue(p)),
+      hostStop: async () => unwrapMp(await raw.multiplayer.hostStop()),
+      joinStart: async (p) => unwrapMp(await raw.multiplayer.joinStart(p)),
+      joinStop: async () => unwrapMp(await raw.multiplayer.joinStop()),
+      inviteCopy: async () => unwrapMp(await raw.multiplayer.inviteCopy()),
+      onEvent: raw.multiplayer.onEvent
+    }
+  };
+  return cachedApi;
+}

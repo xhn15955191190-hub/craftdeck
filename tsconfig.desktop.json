@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist-desktop",
+    "rootDir": ".",
+    "types": ["node"]
+  },
+  "include": [
+    "src/**/*.ts",
+    "apps/desktop/main/**/*.ts",
+    "apps/desktop/preload/**/*.ts"
+  ],
+  "exclude": [
+    "dist",
+    "dist-desktop",
+    "node_modules",
+    "tests"
+  ]
+}

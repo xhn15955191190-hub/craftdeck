@@ -1,0 +1,8 @@
+EasyTier is licensed under LGPL-3.0.
+Upstream: https://github.com/EasyTier/EasyTier
+LICENSE: https://github.com/EasyTier/EasyTier/blob/main/LICENSE
+
+This launcher does not currently link or ship easytier-core directly.
+Terracotta (optional multiplayer kernel) may bundle EasyTier; see Terracotta
+notices. If Track A later spawns easytier-core as an unmodified subprocess,
+attach the full LGPL-3.0 text and Corresponding Source offer for that binary.

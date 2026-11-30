@@ -1,0 +1,74 @@
+/* CraftDeck Design System Tokens — Direction A (Minimalist Desktop, Strictly NO GREEN) */
+
+:root,
+[data-theme='light'] {
+  --bg-canvas: #f7f8fa;
+  --bg-sidebar: #f1f3f6;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f4f6f9;
+  --bg-hover: #eef1f5;
+  --bg-active: #e7ecf4;
+
+  --border-subtle: #e4e7ec;
+  --border-strong: #d0d5dd;
+
+  --ink-primary: #111318;
+  --ink-secondary: #4e5664;
+  --ink-muted: #7a8394;
+
+  /* Steel Cobalt — Primary Accent (No Green) */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-subtle: rgba(37, 99, 235, 0.1);
+  --accent-contrast: #ffffff;
+
+  /* Semantic Status (No Green) */
+  --info: #2563eb;
+  --info-bg: rgba(37, 99, 235, 0.1);
+  --warn: #d97706;
+  --warn-bg: rgba(217, 119, 6, 0.11);
+  --danger: #dc2626;
+  --danger-bg: rgba(220, 38, 38, 0.1);
+
+  --shadow-card: 0 1px 2px rgba(17, 19, 24, 0.04), 0 1px 4px rgba(17, 19, 24, 0.03);
+  --shadow-float: 0 10px 28px rgba(17, 19, 24, 0.12), 0 2px 6px rgba(17, 19, 24, 0.05);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --font-sans: 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+}
+
+[data-theme='dark'] {
+  --bg-canvas: #101216;
+  --bg-sidebar: #14171d;
+  --bg-surface: #181c23;
+  --bg-surface-subtle: #1e232c;
+  --bg-hover: #222834;
+  --bg-active: #273041;
+
+  --border-subtle: #252b36;
+  --border-strong: #323a48;
+
+  --ink-primary: #f3f4f6;
+  --ink-secondary: #a1a9b8;
+  --ink-muted: #727b8c;
+
+  --accent: #4f8bff;
+  --accent-hover: #3b7bff;
+  --accent-subtle: rgba(79, 139, 255, 0.14);
+  --accent-contrast: #ffffff;
+
+  --info: #4f8bff;
+  --info-bg: rgba(79, 139, 255, 0.14);
+  --warn: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.14);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-float: 0 14px 32px rgba(0, 0, 0, 0.45);
+}

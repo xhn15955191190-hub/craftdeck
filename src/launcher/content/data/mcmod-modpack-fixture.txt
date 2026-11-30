@@ -1,0 +1,3 @@
+# verified HMCL/mcmod.cn offline fixtures
+fabulously-optimized;248;;难以置信的优化;Fabulously Optimized;FO
+all-the-mods-9;623;;All the Mods 9;;ATM9
