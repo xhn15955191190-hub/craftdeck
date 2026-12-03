@@ -9,12 +9,14 @@ import type {
   ContentTranslateResult,
   ContentVersion
 } from '../../../../../src/desktop/launcherContentSchemas.js';
+import { pickRecommendedContentVersion } from '../../../../../src/launcher/content/contentVersionPicker.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatBytes, formatCount, formatIsoDate, loaderLabel, sanitizeInstanceId } from '../format.js';
+import type { QueuedContentInstall } from '../hooks/useCraftDeck.js';
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
 type DetailTab = 'overview' | 'versions';
@@ -259,6 +261,9 @@ export function ContentDetailView({
   metadata,
   targetId,
   installed,
+  queuedContentItems = [],
+  activeContentQueueItem = null,
+  onEnqueueContentInstall,
   onTargetChange,
   onBack,
   onInstalled,
@@ -273,6 +278,9 @@ export function ContentDetailView({
   metadata?: Record<string, InstanceMetadata>;
   targetId: string;
   installed: boolean;
+  queuedContentItems?: QueuedContentInstall[];
+  activeContentQueueItem?: QueuedContentInstall | null;
+  onEnqueueContentInstall?: (item: QueuedContentInstall) => 'started' | 'queued' | 'duplicate';
   onTargetChange: (nextId: string) => void;
   onBack: () => void;
   onInstalled: (key: string) => void;
@@ -304,7 +312,10 @@ export function ContentDetailView({
 
   const target = instances.find((i) => i.versionId === targetId) ?? instances[0];
   const isModpack = project.kind === 'modpack';
+  const isCrossVersionKind = project.kind === 'shader' || project.kind === 'resourcepack';
   const isVanillaMod = project.kind === 'mod' && target?.loaderType === 'vanilla';
+  const isInstallingInQueue = activeContentQueueItem?.projectKey === cacheKey;
+  const isQueuedInQueue = queuedContentItems.some((q) => q.projectKey === cacheKey);
 
   useEffect(() => {
     setIconFailed(false);
@@ -404,24 +415,44 @@ export function ContentDetailView({
       && target.loaderType !== 'unknown'
         ? (target.loaderType as Loader)
         : undefined;
-    void api.content.versions({
-      provider: project.provider,
-      projectId: project.id,
-      kind: project.kind,
-      ...(useCompat && target?.minecraftVersion ? { minecraftVersion: target.minecraftVersion } : {}),
-      ...(loaderFilter ? { loader: loaderFilter } : {})
-    }).then((list) => {
-      if (!live) return;
-      setVersions(list);
-    }).catch((error) => {
-      if (!live) return;
-      setVersions([]);
-      setVersionsError(formatErrorMessage(error, '无法读取可下载版本列表'));
-    }).finally(() => {
-      if (live) setLoadingVersions(false);
-    });
+    void (async () => {
+      try {
+        let list = await api.content.versions({
+          provider: project.provider,
+          projectId: project.id,
+          kind: project.kind,
+          ...(useCompat && target?.minecraftVersion ? { minecraftVersion: target.minecraftVersion } : {}),
+          ...(loaderFilter ? { loader: loaderFilter } : {})
+        });
+        // Shaders & resourcepacks work across Minecraft versions; fall back to full list automatically if exact patch has 0 tags
+        if (list.length === 0 && useCompat && isCrossVersionKind) {
+          list = await api.content.versions({
+            provider: project.provider,
+            projectId: project.id,
+            kind: project.kind
+          });
+        }
+        if (!live) return;
+        setVersions(list);
+      } catch (error) {
+        if (!live) return;
+        setVersions([]);
+        setVersionsError(formatErrorMessage(error, '无法读取可下载版本列表'));
+      } finally {
+        if (live) setLoadingVersions(false);
+      }
+    })();
     return () => { live = false; };
-  }, [api, isModpack, project.id, project.kind, project.provider, target, versionScope]);
+  }, [api, isCrossVersionKind, isModpack, project.id, project.kind, project.provider, target, versionScope]);
+
+  const recommendedPick = useMemo(
+    () => pickRecommendedContentVersion(versions, {
+      kind: project.kind,
+      minecraftVersion: !isModpack ? target?.minecraftVersion : undefined,
+      loader: project.kind === 'mod' ? target?.loaderType : undefined
+    }),
+    [versions, project.kind, isModpack, target?.minecraftVersion, target?.loaderType]
+  );
 
   const gallery = detail?.gallery ?? [];
 
@@ -491,22 +522,33 @@ export function ContentDetailView({
     try {
       const location = await api.content.location({ minecraftRoot: settings.minecraftRoot, versionId: target.versionId });
       const loaderKey = location.loader as Loader;
-      let pick = version;
+      let pick = version ?? recommendedPick?.version;
       if (!pick) {
-        const compat = await api.content.versions({
+        let compat = await api.content.versions({
           provider: project.provider,
           projectId: project.id,
           kind: project.kind,
           minecraftVersion: location.minecraftVersion,
           ...(project.kind === 'mod' ? { loader: loaderKey } : {})
         });
-        pick = compat[0];
+        if (compat.length === 0 && isCrossVersionKind) {
+          compat = await api.content.versions({
+            provider: project.provider,
+            projectId: project.id,
+            kind: project.kind
+          });
+        }
+        pick = pickRecommendedContentVersion(compat, {
+          kind: project.kind,
+          minecraftVersion: location.minecraftVersion,
+          loader: loaderKey
+        })?.version;
       }
       if (!pick) {
-        onNotify(`${displayTitle} 没有适配 ${location.minecraftVersion} ${loaderLabel(loaderKey)} 的版本`);
+        onNotify(`${displayTitle} 没有适配 ${location.minecraftVersion} ${project.kind === 'mod' ? loaderLabel(loaderKey) : ''} 的版本`);
         return;
       }
-      const task = await api.content.install({
+      const installRequest = {
         gameDir: location.gameDir,
         provider: project.provider,
         projectId: project.id,
@@ -514,10 +556,29 @@ export function ContentDetailView({
         minecraftVersion: location.minecraftVersion,
         loader: loaderKey,
         kind: project.kind as Exclude<ContentKind, 'modpack'>
-      });
+      };
+      const targetName = instanceLabel(target, metadata);
+      const reqDeps = pick.dependencies.filter((d) => d.type === 'required').length;
+      const depNote = reqDeps > 0 ? `（自动包含 ${reqDeps} 个前置）` : '';
       void onInstalled;
-      onContentInstallStarted?.(task);
-      onNotify(`正在把 ${displayTitle}（${pick.version}）装进 ${instanceLabel(target, metadata)}`);
+      if (onEnqueueContentInstall) {
+        const outcome = onEnqueueContentInstall({
+          key: `${location.gameDir}|${cacheKey}`,
+          projectKey: cacheKey,
+          title: displayTitle,
+          targetLabel: targetName,
+          request: installRequest
+        });
+        if (outcome === 'queued') {
+          onNotify(`已加入安装队列：${displayTitle}（${pick.version}）${depNote}`);
+        } else if (outcome === 'started') {
+          onNotify(`正在把 ${displayTitle}（${pick.version}）装进 ${targetName}${depNote}`);
+        }
+      } else {
+        const task = await api.content.install(installRequest);
+        onContentInstallStarted?.(task);
+        onNotify(`正在把 ${displayTitle}（${pick.version}）装进 ${targetName}${depNote}`);
+      }
     } catch (error) {
       onNotify(formatErrorMessage(error, '安装失败'));
     } finally {
@@ -783,20 +844,24 @@ export function ContentDetailView({
                   const reqDeps = ver.dependencies.filter((d) => d.type === 'required').length;
                   const ch = channelMeta(ver.releaseChannel);
                   const isBusy = installingId === ver.id;
-                  const compatibleWithTarget = isModpack || !target
+                  const compatibleWithTarget = isModpack || !target || isCrossVersionKind
                     ? true
                     : (ver.minecraftVersions.length === 0 || ver.minecraftVersions.includes(target.minecraftVersion))
                       && (project.kind !== 'mod'
                         || ver.loaders.length === 0
                         || (target.loaderType !== 'vanilla' && ver.loaders.includes(target.loaderType)));
+                  const isRecommended = recommendedPick?.version.id === ver.id;
                   return (
                     <tr key={ver.id}>
                       <td>
-                        <div className="cd-cell-title truncate" title={ver.name}>{ver.name}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span className="cd-cell-title truncate" title={ver.name}>{ver.name}</span>
+                          {isRecommended && <Badge tone="accent">推荐</Badge>}
+                        </div>
                         <div className="cd-cell-sub truncate">
                           <span className="num">{ver.version}</span>
                           {primaryFile?.size ? ` · ${formatBytes(primaryFile.size)}` : ''}
-                          {reqDeps > 0 ? ` · 含 ${reqDeps} 项前置依赖` : ''}
+                          {reqDeps > 0 ? ` · 自动安装 ${reqDeps} 项前置` : ''}
                         </div>
                       </td>
                       <td className="num muted truncate" title={ver.minecraftVersions.join(', ')}>
@@ -866,21 +931,52 @@ export function ContentDetailView({
             ) : (
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>请先在「游戏版本」安装一个实例。</p>
             )}
+            {!isModpack && target && !isVanillaMod && (
+              <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                {loadingVersions ? (
+                  <span>正在匹配适配版本…</span>
+                ) : recommendedPick ? (
+                  <>
+                    <span className="truncate" title={recommendedPick.version.name}>
+                      自动匹配：<strong style={{ color: 'var(--text)' }}>{recommendedPick.version.version}</strong>
+                      {' · '}{channelMeta(recommendedPick.version.releaseChannel).label}
+                      {!recommendedPick.exactMatch && isCrossVersionKind ? '（跨版本通用）' : ''}
+                    </span>
+                    {recommendedPick.version.dependencies.filter((d) => d.type === 'required').length > 0 && (
+                      <span>
+                        将自动一并安装 {recommendedPick.version.dependencies.filter((d) => d.type === 'required').length} 个必需前置
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span>暂未找到适配 {target.minecraftVersion} {project.kind === 'mod' ? loaderLabel(target.loaderType) : ''} 的版本</span>
+                )}
+              </div>
+            )}
             <Button
               variant="accent"
               size="lg"
               style={{ width: '100%' }}
-              disabled={installingId !== null || (!isModpack && (!target || isVanillaMod))}
+              disabled={
+                installingId !== null
+                || isInstallingInQueue
+                || isQueuedInQueue
+                || (!isModpack && (!target || isVanillaMod || (!loadingVersions && !recommendedPick)))
+              }
               onClick={() => void installVersion()}
             >
               <DownloadSimple size={15} />
-              {installingId === 'latest'
-                ? '正在提交…'
-                : isModpack
-                  ? '安装为新实例'
-                  : installed
-                    ? '重新安装最新版'
-                    : '安装最新版本'}
+              {isInstallingInQueue
+                ? '正在安装…'
+                : isQueuedInQueue
+                  ? '已在安装队列中'
+                  : installingId === 'latest'
+                    ? '正在提交…'
+                    : isModpack
+                      ? '安装为新实例'
+                      : installed
+                        ? '重新安装最新版'
+                        : '一键安装'}
             </Button>
           </section>
 

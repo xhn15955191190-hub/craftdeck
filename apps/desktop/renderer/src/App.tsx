@@ -92,12 +92,15 @@ export function App() {
             api={state.api}
             gameInstall={state.gameInstall}
             contentInstall={state.contentInstall}
+            queuedContentCount={state.queuedContentInstalls.length}
+            activeContentLabel={state.activeContentQueueItem?.title}
             packInstall={state.packInstall}
             repairInstall={state.repairInstall}
             onRetryGame={(id) => void state.retryGameInstall(id)}
             onRetryContent={(id) => void state.retryContentInstall(id)}
             onRetryPack={(id) => void state.retryPackInstall(id)}
             onRetryRepair={(id) => void state.retryRepairInstall(id)}
+            onCancelContentQueue={state.clearContentQueue}
             onDismissFailed={state.dismissFailedTasks}
           />
         }
@@ -190,6 +193,15 @@ export function App() {
             instances={state.instances}
             metadata={state.metadata}
             contentInstallStatus={state.contentInstall?.status}
+            contentCompletedSeq={state.contentCompletedSeq}
+            queuedContentItems={state.queuedContentInstalls}
+            activeContentQueueItem={state.activeContentQueueItem}
+            onEnqueueContentInstall={state.enqueueContentInstall}
+            onOpenInstanceContent={(versionId) => {
+              setDetailInitialTab('content');
+              state.setSelectedDetailId(versionId);
+              state.setTab('instances');
+            }}
             initialTab={downloadJump?.tab}
             initialKind={downloadJump?.kind}
             onGameInstallStarted={(snap) => state.setGameInstall(snap)}

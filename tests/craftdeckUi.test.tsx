@@ -193,7 +193,7 @@ describe('CraftDeck UI views & design constraints', () => {
     );
     expect(contentDetailHtml).toContain('data-testid="view-content-detail"');
     expect(contentDetailHtml).toContain('返回列表');
-    expect(contentDetailHtml).toContain('安装最新版本');
+    expect(contentDetailHtml).toContain('一键安装');
     expect(contentDetailHtml).toContain('MC百科词条');
     expect(contentDetailHtml).toContain('简介与预览');
     expect(contentDetailHtml).toContain('版本列表');

@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { readBackupArchiveEntries } from '../src/desktop/backupService.js';
 import { resolveStableLauncherPath } from '../src/desktop/launcherShortcutMigration.js';
 import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
+import { ContentCoordinator } from '../src/launcher/content/contentCoordinator.js';
+import { pickRecommendedContentVersion } from '../src/launcher/content/contentVersionPicker.js';
 import { ContentTranslator, isPredominantlyChinese } from '../src/launcher/content/contentTranslator.js';
 import { contentSearchSchema } from '../src/desktop/launcherContentSchemas.js';
 import { formatPlaytime, sanitizeInstanceId } from '../apps/desktop/renderer/src/format.js';
@@ -343,5 +345,97 @@ describe('CraftDeck core architecture & decoupling', () => {
     });
     expect(search.sortBy).toBe('updated');
     expect(search.category).toBe('optimization');
+  });
+
+  it('picks release over beta/alpha for mods and allows cross-version fallback for shaders & resourcepacks', async () => {
+    const modVersions = [
+      {
+        provider: 'modrinth' as const,
+        id: 'v-alpha',
+        projectId: 'sodium',
+        name: 'Sodium 0.6.0-alpha.1',
+        version: '0.6.0-alpha.1',
+        published: '2025-03-01T00:00:00Z',
+        releaseChannel: 'alpha' as const,
+        minecraftVersions: ['1.21.4'],
+        loaders: ['fabric'],
+        files: [],
+        dependencies: []
+      },
+      {
+        provider: 'modrinth' as const,
+        id: 'v-release',
+        projectId: 'sodium',
+        name: 'Sodium 0.5.11',
+        version: '0.5.11',
+        published: '2025-02-01T00:00:00Z',
+        releaseChannel: 'release' as const,
+        minecraftVersions: ['1.21.4'],
+        loaders: ['fabric'],
+        files: [],
+        dependencies: []
+      }
+    ];
+    const modPick = pickRecommendedContentVersion(modVersions, { kind: 'mod', minecraftVersion: '1.21.4', loader: 'fabric' });
+    expect(modPick?.version.id).toBe('v-release');
+    expect(modPick?.exactMatch).toBe(true);
+
+    // Mods still strictly require exact MC version + loader
+    expect(pickRecommendedContentVersion(modVersions, { kind: 'mod', minecraftVersion: '1.21.1', loader: 'fabric' })).toBeNull();
+
+    // Shaders & resourcepacks gracefully fall back to same minor series or cross-version release
+    const shaderVersions = [
+      {
+        provider: 'modrinth' as const,
+        id: 'shader-120',
+        projectId: 'bsl',
+        name: 'BSL v8.2',
+        version: '8.2',
+        published: '2024-06-01T00:00:00Z',
+        releaseChannel: 'release' as const,
+        minecraftVersions: ['1.20.4'],
+        loaders: ['iris'],
+        files: [{ name: 'BSL_v8.2.zip', url: 'https://cdn.modrinth.com/bsl.zip', size: 12, primary: true, hashes: {} }],
+        dependencies: []
+      },
+      {
+        provider: 'modrinth' as const,
+        id: 'shader-1211',
+        projectId: 'bsl',
+        name: 'BSL v8.4',
+        version: '8.4',
+        published: '2025-01-01T00:00:00Z',
+        releaseChannel: 'release' as const,
+        minecraftVersions: ['1.21.1'],
+        loaders: ['iris'],
+        files: [{ name: 'BSL_v8.4.zip', url: 'https://cdn.modrinth.com/bsl84.zip', size: 12, primary: true, hashes: {} }],
+        dependencies: []
+      }
+    ];
+    const shaderPick = pickRecommendedContentVersion(shaderVersions, { kind: 'shader', minecraftVersion: '1.21.4', loader: 'fabric' });
+    expect(shaderPick?.version.id).toBe('shader-1211');
+    expect(shaderPick?.minorMatch).toBe(true);
+
+    // ContentCoordinator emits a warning (not a hard block) for cross-version shader/resourcepack installs
+    const gameDir = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-shader-plan-'));
+    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-shader-state-'));
+    const fakeProvider = {
+      version: vi.fn(async () => shaderVersions[1]!),
+      versions: vi.fn(async () => shaderVersions),
+      projectKind: vi.fn(async () => 'shader' as const)
+    } as unknown as ContentProviderClient;
+    const coord = new ContentCoordinator(fakeProvider, { stateDirectory: stateDir });
+    const plan = await coord.plan({
+      gameDir,
+      provider: 'modrinth',
+      projectId: 'bsl',
+      versionId: 'shader-1211',
+      minecraftVersion: '1.21.4',
+      loader: 'fabric',
+      kind: 'shader'
+    });
+    expect(plan.blocked).toEqual([]);
+    expect(plan.warnings.length).toBeGreaterThan(0);
+    expect(plan.files[0]?.relativePath).toBe('shaderpacks/BSL_v8.4.zip');
   });
 });

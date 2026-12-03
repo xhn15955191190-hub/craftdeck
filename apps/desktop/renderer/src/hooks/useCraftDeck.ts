@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { GameInstallationSnapshot } from '../../../../../src/desktop/gameInstallationSchemas.js';
-import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
+import type { ContentInstallRequest, ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { DownloadQueueSnapshot } from '../../../../../src/launcher/downloadSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
@@ -14,6 +14,14 @@ import type { PreLaunchHealthCheckResult } from '../../../../../src/launcher/pre
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import { getCraftDeckApi, type NavTabId } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
+
+export type QueuedContentInstall = {
+  key: string;
+  projectKey: string;
+  title: string;
+  targetLabel: string;
+  request: ContentInstallRequest;
+};
 
 export type CraftDeckState = {
   ready: boolean;
@@ -57,6 +65,9 @@ export function useCraftDeck() {
   const [healthCheck, setHealthCheck] = useState<PreLaunchHealthCheckResult | null>(null);
   const [gameInstall, setGameInstall] = useState<GameInstallationSnapshot | null>(null);
   const [contentInstall, setContentInstall] = useState<ContentTaskSnapshot | null>(null);
+  const [queuedContentInstalls, setQueuedContentInstalls] = useState<QueuedContentInstall[]>([]);
+  const [activeContentQueueItem, setActiveContentQueueItem] = useState<QueuedContentInstall | null>(null);
+  const [contentCompletedSeq, setContentCompletedSeq] = useState(0);
   const [packInstall, setPackInstall] = useState<ContentTaskSnapshot | null>(null);
   const [repairInstall, setRepairInstall] = useState<DownloadQueueSnapshot | null>(null);
   const [multiplayer, setMultiplayer] = useState<MultiplayerSnapshot | null>(null);
@@ -66,6 +77,9 @@ export function useCraftDeck() {
 
   const startupSelectionAppliedRef = useRef(false);
   const handledTerminalRunsRef = useRef(new Set<string>());
+  const contentQueueRef = useRef<QueuedContentInstall[]>([]);
+  const activeContentQueueItemRef = useRef<QueuedContentInstall | null>(null);
+  const drainingQueueRef = useRef(false);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -209,12 +223,94 @@ export function useCraftDeck() {
     }
   }, [settings, tab]);
 
+  const drainContentQueue = useCallback(async () => {
+    if (drainingQueueRef.current || activeContentQueueItemRef.current) return;
+    const next = contentQueueRef.current[0];
+    if (!next) return;
+    drainingQueueRef.current = true;
+    try {
+      // Check if an external content task (e.g. from InstanceDetailView updater) is still running
+      const currentSnap = await api.content.snapshot().catch(() => undefined);
+      if (currentSnap && ['running', 'canceling'].includes(currentSnap.status)) {
+        setContentInstall(currentSnap);
+        return;
+      }
+      const item = contentQueueRef.current.shift();
+      if (!item) return;
+      setQueuedContentInstalls([...contentQueueRef.current]);
+      activeContentQueueItemRef.current = item;
+      setActiveContentQueueItem(item);
+      try {
+        const snap = await api.content.install(item.request);
+        setContentInstall(snap);
+        if (snap.status !== 'running' && snap.status !== 'canceling') {
+          activeContentQueueItemRef.current = null;
+          setActiveContentQueueItem(null);
+          setContentCompletedSeq((n) => n + 1);
+          if (snap.status === 'ready') {
+            showToast(
+              contentQueueRef.current.length > 0
+                ? `已安装 ${item.title}，继续安装队列中剩余 ${contentQueueRef.current.length} 项`
+                : `已将 ${item.title} 安装到 ${item.targetLabel}`
+            );
+          } else if (snap.status === 'failed') {
+            showToast(snap.message || `安装 ${item.title} 失败`);
+          }
+          await refresh();
+          drainingQueueRef.current = false;
+          if (contentQueueRef.current.length > 0) void drainContentQueue();
+          return;
+        }
+      } catch (error) {
+        activeContentQueueItemRef.current = null;
+        setActiveContentQueueItem(null);
+        showToast(formatErrorMessage(error, `安装 ${item.title} 失败`));
+        drainingQueueRef.current = false;
+        if (contentQueueRef.current.length > 0) void drainContentQueue();
+        return;
+      }
+    } finally {
+      drainingQueueRef.current = false;
+    }
+  }, [api, refresh, showToast]);
+
+  const enqueueContentInstall = useCallback((item: QueuedContentInstall): 'started' | 'queued' | 'duplicate' => {
+    if (
+      activeContentQueueItemRef.current?.key === item.key
+      || contentQueueRef.current.some((q) => q.key === item.key)
+    ) {
+      return 'duplicate';
+    }
+    const alreadyBusy = Boolean(
+      activeContentQueueItemRef.current
+      || drainingQueueRef.current
+      || (contentInstall && ['running', 'canceling'].includes(contentInstall.status))
+    );
+    contentQueueRef.current.push(item);
+    setQueuedContentInstalls([...contentQueueRef.current]);
+    if (!alreadyBusy) {
+      void drainContentQueue();
+      return 'started';
+    }
+    return 'queued';
+  }, [contentInstall, drainContentQueue]);
+
+  const clearContentQueue = useCallback(() => {
+    contentQueueRef.current = [];
+    setQueuedContentInstalls([]);
+  }, []);
+
   // Poll active install / download snapshots while tasks are running, and react on completion/failure
   useEffect(() => {
     const activeGame = Boolean(gameInstall && ['queued', 'running', 'canceling'].includes(gameInstall.status));
     const activeContent = Boolean(contentInstall && ['running', 'canceling'].includes(contentInstall.status));
     const activePack = Boolean(packInstall && ['running', 'canceling'].includes(packInstall.status));
-    if (!activeGame && !activeContent && !activePack) return;
+    if (!activeGame && !activeContent && !activePack) {
+      if (contentQueueRef.current.length > 0 && !activeContentQueueItemRef.current) {
+        void drainContentQueue();
+      }
+      return;
+    }
 
     const timer = setInterval(async () => {
       const [g, c, p] = await Promise.all([
@@ -244,19 +340,30 @@ export function useCraftDeck() {
         setContentInstall(c);
         const key = `content:${c.runId ?? 'x'}:${c.status}`;
         if (!handledTerminalRunsRef.current.has(key)) {
-          if (c.status === 'ready') {
+          if (c.status === 'ready' || c.status === 'failed' || c.status === 'canceled') {
             handledTerminalRunsRef.current.add(key);
+            const finishedItem = activeContentQueueItemRef.current;
+            activeContentQueueItemRef.current = null;
+            setActiveContentQueueItem(null);
+            setContentCompletedSeq((n) => n + 1);
             await refresh();
-            showToast(c.message || '资源安装完成');
-          } else if (c.status === 'failed') {
-            handledTerminalRunsRef.current.add(key);
-            await refresh();
-            showToast(c.manualDownloads?.length
-              ? `有 ${c.manualDownloads.length} 个资源需前往原站手动下载，请点击顶部提示查看`
-              : (c.message || '资源下载失败，可在顶部重试'));
-          } else if (c.status === 'canceled') {
-            handledTerminalRunsRef.current.add(key);
-            await refresh();
+            const remaining = contentQueueRef.current.length;
+            if (c.status === 'ready') {
+              showToast(
+                finishedItem
+                  ? remaining > 0
+                    ? `已安装 ${finishedItem.title}，继续安装队列中剩余 ${remaining} 项`
+                    : `已将 ${finishedItem.title} 安装到 ${finishedItem.targetLabel}`
+                  : (c.message || '资源安装完成')
+              );
+            } else if (c.status === 'failed') {
+              showToast(c.manualDownloads?.length
+                ? `有 ${c.manualDownloads.length} 个资源需前往原站手动下载，请点击顶部提示查看`
+                : (c.message || `${finishedItem?.title ?? '资源'} 下载失败，可在顶部重试`));
+            }
+            if (remaining > 0 && c.status !== 'canceled') {
+              void drainContentQueue();
+            }
           }
         }
       }
@@ -276,9 +383,9 @@ export function useCraftDeck() {
           }
         }
       }
-    }, 800);
+    }, 650);
     return () => clearInterval(timer);
-  }, [api, gameInstall, contentInstall, packInstall, refresh, showToast]);
+  }, [api, gameInstall, contentInstall, packInstall, refresh, showToast, drainContentQueue]);
 
   const updateSettings = useCallback(
     async (patch: Partial<LauncherSettings>) => {
@@ -358,6 +465,11 @@ export function useCraftDeck() {
     setGameInstall,
     contentInstall,
     setContentInstall,
+    queuedContentInstalls,
+    activeContentQueueItem,
+    contentCompletedSeq,
+    enqueueContentInstall,
+    clearContentQueue,
     packInstall,
     setPackInstall,
     repairInstall,

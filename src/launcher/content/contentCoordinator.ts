@@ -38,6 +38,7 @@ export function sameEnvironment(
   return true;
 }
 import { ContentProviderClient } from './contentProviders.js';
+import { pickRecommendedContentVersion } from './contentVersionPicker.js';
 import { assertRegularDirectory, ContentError, downloadContentFile, hashContentFile, resolveContentTarget } from './contentHttp.js';
 import { findManualFile, stageLocalContentFile, type ContentManualDownload } from './contentManualFiles.js';
 import { ContentTaskStore, contentInstallRequestSchema, restoreTaskSnapshot } from './contentTaskStore.js';
@@ -129,15 +130,35 @@ export class ContentCoordinator {
       if (plan.versions.length >= 128) throw new ContentError('content_dependencies_excessive', '资源依赖数量超过检查上限。');
       const version = versionId
         ? await this.provider.version(request.provider, projectId, versionId, signal)
-        : (await this.provider.versions({ provider: request.provider, projectId, minecraftVersion: request.minecraftVersion,
-          loader: request.kind === 'mod' ? request.loader : undefined }, signal))[0];
+        : pickRecommendedContentVersion(
+            await this.provider.versions({
+              provider: request.provider,
+              projectId,
+              kind: request.kind,
+              minecraftVersion: request.minecraftVersion,
+              loader: request.kind === 'mod' ? request.loader : undefined
+            }, signal),
+            {
+              kind: request.kind,
+              minecraftVersion: request.minecraftVersion,
+              loader: request.kind === 'mod' ? request.loader : undefined
+            }
+          )?.version;
       if (!version) { plan.blocked.push(`没有找到依赖 ${projectId} 的兼容版本。`); return; }
       const existing = projects.get(version.projectId);
       if (existing && existing !== version.id) { plan.blocked.push(`项目 ${version.projectId} 存在互不一致的必需版本。`); return; }
       if (existing || visiting.has(version.id)) return;
-      if (!version.minecraftVersions.includes(request.minecraftVersion)
-        || (request.kind === 'mod' && !version.loaders.includes(request.loader))) {
-        plan.blocked.push(`${version.name} 未声明支持当前游戏版本和加载器。`); return;
+      const versionMatchesMc = version.minecraftVersions.length === 0 || version.minecraftVersions.includes(request.minecraftVersion);
+      const loaderMatches = request.kind !== 'mod' || version.loaders.includes(request.loader);
+      if (!loaderMatches) {
+        plan.blocked.push(`${version.name} 未声明支持当前加载器 ${request.loader}。`); return;
+      }
+      if (!versionMatchesMc) {
+        if (request.kind === 'shader' || request.kind === 'resourcepack') {
+          plan.warnings.push(`${version.name} 未显式标注 ${request.minecraftVersion}，但光影/材质包通常可跨版本使用。`);
+        } else {
+          plan.blocked.push(`${version.name} 未声明支持当前游戏版本 ${request.minecraftVersion}。`); return;
+        }
       }
       projects.set(version.projectId, version.id); visiting.add(version.id); plan.versions.push(version);
       for (const dependency of version.dependencies) {
@@ -371,8 +392,17 @@ export class ContentCoordinator {
         await fs.rename(move.from, destination); moved.push({ from: move.from, to: destination });
       }
       for (const promotion of promotions) {
-        if (await exists(promotion.target)) throw new ContentError('content_file_conflict', '实例中已存在同名的非本次管理文件，请先核对，不会自动覆盖。');
-        await fs.rename(promotion.staged, promotion.target); added.push(promotion.target);
+        if (await exists(promotion.target)) {
+          const existingHash = await hashContentFile(promotion.target).catch(() => '');
+          if (existingHash && existingHash === promotion.sha256) {
+            await fs.rm(promotion.staged, { force: true }).catch(() => undefined);
+          } else {
+            throw new ContentError('content_file_conflict', '实例中已存在同名的非本次管理文件，请先核对，不会自动覆盖。');
+          }
+        } else {
+          await fs.rename(promotion.staged, promotion.target);
+          added.push(promotion.target);
+        }
         next.push({ provider: request.provider, projectId: promotion.version.projectId, versionId: promotion.version.id, kind: request.kind,
           name: promotion.version.name, version: promotion.version.version, installedAt: new Date().toISOString(), minecraftVersion: request.minecraftVersion,
           loader: request.loader, dependencies: promotion.version.dependencies, files: [{ path: promotion.relativePath, sha256: promotion.sha256 }],

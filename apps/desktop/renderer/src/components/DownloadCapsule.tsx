@@ -26,23 +26,29 @@ export function DownloadCapsule({
   api,
   gameInstall,
   contentInstall,
+  queuedContentCount = 0,
+  activeContentLabel,
   packInstall,
   repairInstall,
   onRetryGame,
   onRetryContent,
   onRetryPack,
   onRetryRepair,
+  onCancelContentQueue,
   onDismissFailed
 }: {
   api: CraftDeckApi;
   gameInstall: GameInstallationSnapshot | null;
   contentInstall: ContentTaskSnapshot | null;
+  queuedContentCount?: number;
+  activeContentLabel?: string;
   packInstall?: ContentTaskSnapshot | null;
   repairInstall: DownloadQueueSnapshot | null;
   onRetryGame?: (runId: string) => void;
   onRetryContent?: (runId: string) => void;
   onRetryPack?: (runId: string) => void;
   onRetryRepair?: (runId: string) => void;
+  onCancelContentQueue?: () => void;
   onDismissFailed?: () => void;
 }) {
   const activeGame = gameInstall && ['queued', 'running', 'canceling'].includes(gameInstall.status) ? gameInstall : null;
@@ -199,10 +205,18 @@ export function DownloadCapsule({
     const runId = activePack.runId;
     onCancel = runId ? () => void api.content.cancelPack({ runId }) : undefined;
   } else if (activeContent) {
-    label = `下载资源 ${activeContent.completed}/${activeContent.total}`;
+    const baseLabel = activeContentLabel ? `安装 ${activeContentLabel}` : '下载资源';
+    const progressPart = activeContent.total > 1 ? ` ${activeContent.completed}/${activeContent.total}` : '';
+    const queuePart = queuedContentCount > 0 ? ` · 排队 +${queuedContentCount}` : '';
+    label = `${baseLabel}${progressPart}${queuePart}`;
     percent = activeContent.total > 0 ? Math.round((activeContent.completed / activeContent.total) * 100) : 0;
     const runId = activeContent.runId;
-    onCancel = runId ? () => void api.content.cancel({ runId }) : undefined;
+    onCancel = runId
+      ? () => {
+          onCancelContentQueue?.();
+          void api.content.cancel({ runId });
+        }
+      : undefined;
   }
 
   const speedText = formatSpeed(speedBps);

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
+import { CaretRight, Check, MagnifyingGlass, Sparkle } from '@phosphor-icons/react';
 import type { GameInstallationSnapshot, GameVersionCatalog } from '../../../../../src/desktop/gameInstallationSchemas.js';
 import type {
   ContentKind,
@@ -7,12 +7,14 @@ import type {
   ContentSearchProvider,
   ContentTaskSnapshot
 } from '../../../../../src/desktop/launcherContentSchemas.js';
+import { pickRecommendedContentVersion } from '../../../../../src/launcher/content/contentVersionPicker.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatCount, formatIsoDate, loaderLabel, sanitizeInstanceId, shortPath } from '../format.js';
+import type { QueuedContentInstall } from '../hooks/useCraftDeck.js';
 import { ContentDetailView } from './ContentDetailView.js';
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
@@ -64,6 +66,7 @@ const KIND_PLACEHOLDERS: Record<SearchKind, string> = {
 
 // Renderer-side memory cache so switching tabs is instant with zero reload flicker
 let cachedCatalog: GameVersionCatalog | null = null;
+let rememberedDownloadTab: 'game' | 'content' | null = null;
 const cachedLoaders = new Map<string, string[]>();
 const cachedSearches = new Map<string, CachedSearchPage>();
 
@@ -81,6 +84,11 @@ export function DownloadView({
   instances,
   metadata,
   contentInstallStatus,
+  contentCompletedSeq = 0,
+  queuedContentItems = [],
+  activeContentQueueItem = null,
+  onEnqueueContentInstall,
+  onOpenInstanceContent,
   initialTab,
   initialKind,
   onGameInstallStarted,
@@ -93,6 +101,11 @@ export function DownloadView({
   instances: LauncherVersionInfo[];
   metadata?: Record<string, InstanceMetadata>;
   contentInstallStatus?: ContentTaskSnapshot['status'];
+  contentCompletedSeq?: number;
+  queuedContentItems?: QueuedContentInstall[];
+  activeContentQueueItem?: QueuedContentInstall | null;
+  onEnqueueContentInstall?: (item: QueuedContentInstall) => 'started' | 'queued' | 'duplicate';
+  onOpenInstanceContent?: (versionId: string) => void;
   initialTab?: 'game' | 'content';
   initialKind?: SearchKind;
   onGameInstallStarted: (snap: GameInstallationSnapshot) => void;
@@ -100,7 +113,7 @@ export function DownloadView({
   onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onNotify: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState<'game' | 'content'>(initialTab ?? 'game');
+  const [tab, setTab] = useState<'game' | 'content'>(() => initialTab ?? rememberedDownloadTab ?? 'game');
   const [catalog, setCatalog] = useState<GameVersionCatalog | null>(cachedCatalog);
   const [loadingCatalog, setLoadingCatalog] = useState(!cachedCatalog);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -121,16 +134,24 @@ export function DownloadView({
   const [kind, setKind] = useState<SearchKind>(initialKind ?? 'mod');
   const [sortBy, setSortBy] = useState<SearchSort>('downloads');
   const [category, setCategory] = useState('');
+  const [strictVersionFilter, setStrictVersionFilter] = useState(false);
   const [pageState, setPageState] = useState<CachedSearchPage>({ projects: [], total: 0 });
   const [searched, setSearched] = useState(false);
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [installedKeys, setInstalledKeys] = useState<Set<string>>(new Set());
+  const [resolvingKeys, setResolvingKeys] = useState<Set<string>>(new Set());
+  const [hasShaderLoader, setHasShaderLoader] = useState<boolean | null>(null);
+  const [installingShaderLoader, setInstallingShaderLoader] = useState(false);
   const [selectedProject, setSelectedProject] = useState<ContentProject | null>(null);
   const [brokenIcons, setBrokenIcons] = useState<Set<string>>(new Set());
   const searchSeqRef = useRef(0);
   const prevSelectedVersionRef = useRef(settings.selectedVersionId);
+
+  useEffect(() => {
+    rememberedDownloadTab = tab;
+  }, [tab]);
 
   useEffect(() => {
     if (initialTab) setTab(initialTab);
@@ -168,10 +189,11 @@ export function DownloadView({
   const target = instances.find((i) => i.versionId === targetId) ?? instances[0];
   const isVanillaModSearch = kind === 'mod' && target?.loaderType === 'vanilla';
 
-  // Refresh installed content badges for the active target instance (and whenever a content install finishes/fails/cancels)
+  // Refresh installed content badges for the active target instance (and whenever a queued install completes)
   useEffect(() => {
     if (tab !== 'content' || !target || !settings.minecraftRoot) {
       setInstalledKeys(new Set());
+      setHasShaderLoader(null);
       return;
     }
     let live = true;
@@ -184,9 +206,25 @@ export function DownloadView({
       } catch {
         if (live) setInstalledKeys(new Set());
       }
+      if (kind === 'shader' && target.loaderType !== 'vanilla') {
+        try {
+          const { mods } = await api.instances.listMods({ minecraftRoot: settings.minecraftRoot, versionId: target.versionId });
+          if (!live) return;
+          const found = mods.some((m) => {
+            if (!m.enabled) return false;
+            const hay = `${m.fileName} ${m.modId ?? ''} ${m.name ?? ''} ${m.guessedName ?? ''} ${m.metadata?.mods?.[0]?.modId ?? ''}`.toLowerCase();
+            return /\b(iris|oculus|optifine)\b/.test(hay) || hay.includes('iris-') || hay.includes('oculus-') || hay.includes('optifine');
+          });
+          setHasShaderLoader(found);
+        } catch {
+          if (live) setHasShaderLoader(null);
+        }
+      } else {
+        setHasShaderLoader(null);
+      }
     })();
     return () => { live = false; };
-  }, [tab, target, settings.minecraftRoot, api, contentInstallStatus]);
+  }, [tab, kind, target, settings.minecraftRoot, api, contentInstallStatus, contentCompletedSeq]);
 
   const loadCatalog = useCallback((force = false) => {
     if (!force && cachedCatalog) {
@@ -284,7 +322,8 @@ export function DownloadView({
     activeTarget: LauncherVersionInfo | undefined,
     cleanQuery: string,
     activeSort: SearchSort,
-    activeCategory: string
+    activeCategory: string,
+    activeStrictVersion: boolean
   ) => {
     // Never pass loader='vanilla' to mod searches (Modrinth has no `vanilla` mod category -> 0 hits)
     const loaderFilter =
@@ -294,7 +333,9 @@ export function DownloadView({
       && activeTarget.loaderType !== 'vanilla'
         ? activeTarget.loaderType
         : undefined;
-    const mcFilter = activeTarget && activeKind !== 'modpack' ? activeTarget.minecraftVersion : undefined;
+    // Mods strictly filter by MC version; shaders & resourcepacks are cross-version unless user explicitly enables strict filtering
+    const shouldFilterMc = activeKind === 'mod' || ((activeKind === 'shader' || activeKind === 'resourcepack') && activeStrictVersion);
+    const mcFilter = activeTarget && shouldFilterMc ? activeTarget.minecraftVersion : undefined;
     const key = [
       activeProvider,
       activeKind,
@@ -313,6 +354,7 @@ export function DownloadView({
     targetOverride?: LauncherVersionInfo;
     sortOverride?: SearchSort;
     categoryOverride?: string;
+    strictVersionOverride?: boolean;
     force?: boolean;
     append?: boolean;
   }) => {
@@ -321,6 +363,7 @@ export function DownloadView({
     const activeTarget = opts?.targetOverride ?? target;
     const activeSort = opts?.sortOverride ?? sortBy;
     const activeCategory = opts?.categoryOverride !== undefined ? opts.categoryOverride : category;
+    const activeStrictVersion = opts?.strictVersionOverride !== undefined ? opts.strictVersionOverride : strictVersionFilter;
     const cleanQuery = query.trim();
     const { key, mcFilter, loaderFilter } = buildSearchParams(
       activeKind,
@@ -328,7 +371,8 @@ export function DownloadView({
       activeTarget,
       cleanQuery,
       activeSort,
-      activeCategory
+      activeCategory,
+      activeStrictVersion
     );
 
     const seq = ++searchSeqRef.current;
@@ -408,27 +452,32 @@ export function DownloadView({
         setLoadingMore(false);
       }
     }
-  }, [api, kind, provider, query, target, sortBy, category, pageState, buildSearchParams, onNotify]);
+  }, [api, kind, provider, query, target, sortBy, category, strictVersionFilter, pageState, buildSearchParams, onNotify]);
 
   useEffect(() => {
     if (tab === 'content' && !searched && !searching) void runSearch();
   }, [tab, searched, searching, runSearch]);
 
   async function installProject(project: ContentProject) {
+    const projectKey = `${project.provider}:${project.id}`;
+    const displayTitle = project.chineseTitle || project.title;
+    if (resolvingKeys.has(projectKey)) return;
+
     if (project.kind === 'modpack') {
       if (!settings.minecraftRoot) {
         onNotify('请先在设置中选择游戏目录');
         return;
       }
+      setResolvingKeys((prev) => new Set(prev).add(projectKey));
       try {
         const versionsForPack = await api.content.versions({
           provider: project.provider,
           projectId: project.id,
           kind: 'modpack'
         });
-        const pick = versionsForPack[0];
-        if (!pick) {
-          onNotify(`${project.chineseTitle || project.title} 暂无可下载的整合包版本`);
+        const picked = pickRecommendedContentVersion(versionsForPack, { kind: 'modpack' })?.version ?? versionsForPack[0];
+        if (!picked) {
+          onNotify(`${displayTitle} 暂无可下载的整合包版本`);
           return;
         }
         const safeId = sanitizeInstanceId(project.slug, `pack-${project.id}`);
@@ -437,52 +486,150 @@ export function DownloadView({
           instanceId: safeId,
           provider: project.provider,
           projectId: project.id,
-          versionId: pick.id
+          versionId: picked.id
         });
         onPackInstallStarted?.(task);
-        onNotify(`开始安装整合包 ${project.chineseTitle || project.title}，进度显示在顶部`);
+        onNotify(`开始安装整合包 ${displayTitle}，进度显示在顶部`);
       } catch (error) {
         onNotify(formatErrorMessage(error, '整合包安装失败'));
+      } finally {
+        setResolvingKeys((prev) => { const next = new Set(prev); next.delete(projectKey); return next; });
       }
       return;
     }
 
     if (!target) {
-      onNotify('先安装一个游戏实例');
+      onNotify('请先安装一个游戏实例');
       return;
     }
     if (project.kind === 'mod' && target.loaderType === 'vanilla') {
       onNotify('原版实例无法加载模组，请先在上方切换为 Fabric / Forge / NeoForge 实例');
       return;
     }
+
+    setResolvingKeys((prev) => new Set(prev).add(projectKey));
     try {
       const location = await api.content.location({ minecraftRoot: settings.minecraftRoot, versionId: target.versionId });
       const loaderKey = location.loader as Loader;
-      const versionsForTarget = await api.content.versions({
+      const allowCrossVersion = project.kind === 'shader' || project.kind === 'resourcepack';
+
+      let candidates = await api.content.versions({
         provider: project.provider,
         projectId: project.id,
         kind: project.kind,
         minecraftVersion: location.minecraftVersion,
         ...(project.kind === 'mod' ? { loader: loaderKey } : {})
       });
-      const pick = versionsForTarget[0];
-      if (!pick) {
-        onNotify(`${project.chineseTitle || project.title} 没有适配 ${location.minecraftVersion} ${loaderLabel(loaderKey)} 的版本`);
+      if (!candidates.length && allowCrossVersion) {
+        candidates = await api.content.versions({
+          provider: project.provider,
+          projectId: project.id,
+          kind: project.kind
+        });
+      }
+      const picked = pickRecommendedContentVersion(candidates, {
+        kind: project.kind,
+        minecraftVersion: location.minecraftVersion,
+        loader: loaderKey
+      });
+      if (!picked) {
+        onNotify(`${displayTitle} 暂无适配 ${location.minecraftVersion} ${project.kind === 'mod' ? loaderLabel(loaderKey) : ''} 的版本`);
         return;
       }
-      const task = await api.content.install({
+
+      const installRequest = {
         gameDir: location.gameDir,
         provider: project.provider,
         projectId: project.id,
-        versionId: pick.id,
+        versionId: picked.version.id,
         minecraftVersion: location.minecraftVersion,
         loader: loaderKey,
         kind: project.kind as Exclude<ContentKind, 'modpack'>
-      });
-      onContentInstallStarted?.(task);
-      onNotify(`正在把 ${project.chineseTitle || project.title} 装进 ${instanceLabel(target, metadata)}`);
+      };
+      const targetName = instanceLabel(target, metadata);
+      const reqDeps = picked.version.dependencies.filter((d) => d.type === 'required').length;
+      const depNote = reqDeps > 0 ? `（自动包含 ${reqDeps} 个前置）` : '';
+
+      if (onEnqueueContentInstall) {
+        const outcome = onEnqueueContentInstall({
+          key: `${location.gameDir}|${projectKey}`,
+          projectKey,
+          title: displayTitle,
+          targetLabel: targetName,
+          request: installRequest
+        });
+        if (outcome === 'queued') {
+          onNotify(`已加入安装队列：${displayTitle}${depNote}`);
+        } else if (outcome === 'started') {
+          onNotify(`正在把 ${displayTitle}（${picked.version.version}）装进 ${targetName}${depNote}`);
+        }
+      } else {
+        const task = await api.content.install(installRequest);
+        onContentInstallStarted?.(task);
+        onNotify(`正在把 ${displayTitle}（${picked.version.version}）装进 ${targetName}${depNote}`);
+      }
     } catch (error) {
       onNotify(formatErrorMessage(error, '安装失败'));
+    } finally {
+      setResolvingKeys((prev) => { const next = new Set(prev); next.delete(projectKey); return next; });
+    }
+  }
+
+  async function installRecommendedShaderLoader() {
+    if (!target || target.loaderType === 'vanilla' || installingShaderLoader) return;
+    const isForge = target.loaderType === 'forge';
+    const loaderProjectId = isForge ? 'oculus' : 'iris';
+    const loaderTitle = isForge ? 'Oculus（Forge 光影前置）' : 'Iris Shaders（光影前置）';
+    setInstallingShaderLoader(true);
+    try {
+      const location = await api.content.location({ minecraftRoot: settings.minecraftRoot, versionId: target.versionId });
+      const loaderKey = location.loader as Loader;
+      const list = await api.content.versions({
+        provider: 'modrinth',
+        projectId: loaderProjectId,
+        kind: 'mod',
+        minecraftVersion: location.minecraftVersion,
+        loader: loaderKey
+      });
+      const picked = pickRecommendedContentVersion(list, {
+        kind: 'mod',
+        minecraftVersion: location.minecraftVersion,
+        loader: loaderKey
+      });
+      if (!picked) {
+        onNotify(`暂未找到适配 ${location.minecraftVersion} ${loaderLabel(loaderKey)} 的 ${loaderTitle}`);
+        return;
+      }
+      const installRequest = {
+        gameDir: location.gameDir,
+        provider: 'modrinth' as const,
+        projectId: loaderProjectId,
+        versionId: picked.version.id,
+        minecraftVersion: location.minecraftVersion,
+        loader: loaderKey,
+        kind: 'mod' as const
+      };
+      const targetName = instanceLabel(target, metadata);
+      if (onEnqueueContentInstall) {
+        const outcome = onEnqueueContentInstall({
+          key: `${location.gameDir}|modrinth:${loaderProjectId}`,
+          projectKey: `modrinth:${loaderProjectId}`,
+          title: loaderTitle,
+          targetLabel: targetName,
+          request: installRequest
+        });
+        onNotify(outcome === 'queued'
+          ? `已将 ${loaderTitle} 加入安装队列`
+          : `正在自动安装 ${loaderTitle} 及必需前置到 ${targetName}`);
+      } else {
+        const task = await api.content.install(installRequest);
+        onContentInstallStarted?.(task);
+        onNotify(`正在安装 ${loaderTitle} 到 ${targetName}`);
+      }
+    } catch (error) {
+      onNotify(formatErrorMessage(error, `安装 ${loaderTitle} 失败`));
+    } finally {
+      setInstallingShaderLoader(false);
     }
   }
 
@@ -500,6 +647,9 @@ export function DownloadView({
         metadata={metadata}
         targetId={target?.versionId ?? ''}
         installed={installedKeys.has(`${selectedProject.provider}:${selectedProject.id}`)}
+        queuedContentItems={queuedContentItems}
+        activeContentQueueItem={activeContentQueueItem}
+        onEnqueueContentInstall={onEnqueueContentInstall}
         onTargetChange={(nextId) => {
           setTargetId(nextId);
           const nextInst = instances.find((i) => i.versionId === nextId);
@@ -724,30 +874,37 @@ export function DownloadView({
                   <option value="newest">最新发布</option>
                 </select>
                 {kind !== 'modpack' && instances.length > 0 && (
-                  <select
-                    className="cd-select"
-                    style={{ width: 204, height: 34 }}
-                    aria-label="安装目标实例"
-                    value={target?.versionId ?? ''}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setTargetId(nextId);
-                      const nextInst = instances.find((i) => i.versionId === nextId);
-                      if (nextInst) void runSearch({ targetOverride: nextInst });
-                    }}
-                  >
-                    {instances.map((item) => (
-                      <option key={item.versionId} value={item.versionId}>
-                        安装到：{instanceLabel(item, metadata)}
-                      </option>
-                    ))}
-                  </select>
+                  <>
+                    <select
+                      className="cd-select"
+                      style={{ width: 204, height: 34 }}
+                      aria-label="安装目标实例"
+                      value={target?.versionId ?? ''}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setTargetId(nextId);
+                        const nextInst = instances.find((i) => i.versionId === nextId);
+                        if (nextInst) void runSearch({ targetOverride: nextInst });
+                      }}
+                    >
+                      {instances.map((item) => (
+                        <option key={item.versionId} value={item.versionId}>
+                          安装到：{instanceLabel(item, metadata)}
+                        </option>
+                      ))}
+                    </select>
+                    {target && onOpenInstanceContent && (
+                      <Button size="sm" variant="ghost" onClick={() => onOpenInstanceContent(target.versionId)}>
+                        管理已装
+                      </Button>
+                    )}
+                  </>
                 )}
               </div>
             </div>
-            {provider !== 'curseforge' && (
+            {(provider !== 'curseforge' || kind === 'shader' || kind === 'resourcepack') && (
               <div className="cd-chip-row" role="group" aria-label="分类筛选">
-                {(kind === 'mod' || kind === 'modpack' ? MOD_CATEGORIES : VISUAL_CATEGORIES).map((c) => (
+                {provider !== 'curseforge' && (kind === 'mod' || kind === 'modpack' ? MOD_CATEGORIES : VISUAL_CATEGORIES).map((c) => (
                   <button
                     key={c.id || 'all'}
                     type="button"
@@ -761,6 +918,21 @@ export function DownloadView({
                     {c.label}
                   </button>
                 ))}
+                {(kind === 'shader' || kind === 'resourcepack') && target && (
+                  <button
+                    type="button"
+                    className={`cd-chip ${strictVersionFilter ? 'is-active' : ''}`}
+                    aria-pressed={strictVersionFilter}
+                    title="光影和材质包通常可跨版本通用；勾选后仅显示显式标注当前小版本的项目"
+                    onClick={() => {
+                      const next = !strictVersionFilter;
+                      setStrictVersionFilter(next);
+                      void runSearch({ strictVersionOverride: next });
+                    }}
+                  >
+                    仅看 {target.minecraftVersion} 标注
+                  </button>
+                )}
               </div>
             )}
           </form>
@@ -768,6 +940,54 @@ export function DownloadView({
           {isVanillaModSearch && (
             <div className="cd-notice" role="status">
               <span>当前目标实例是原版（不支持模组），结果未按加载器过滤；请先在右侧切换为 Fabric / Forge / NeoForge 实例再安装模组。</span>
+            </div>
+          )}
+
+          {kind === 'shader' && target && target.loaderType === 'vanilla' && (
+            <div className="cd-notice" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span>原版实例无法直接加载光影；可以先安装光影文件，或新建一个 Fabric / NeoForge 实例并安装 Iris 光影加载器。</span>
+              <Button size="sm" onClick={() => { setLoader('fabric'); setTab('game'); }}>
+                新建 Fabric 实例
+              </Button>
+            </div>
+          )}
+
+          {kind === 'shader' && target && target.loaderType !== 'vanilla' && hasShaderLoader === false && (
+            <div className="cd-notice" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <Sparkle size={15} style={{ flex: 'none', color: 'var(--accent)' }} />
+                <span>
+                  {target.loaderType === 'forge'
+                    ? '当前 Forge 实例未检测到 Oculus / OptiFine 光影加载器，装完光影后可能无法在视频设置中开启。'
+                    : '当前实例未检测到 Iris 光影加载器，安装后即可在游戏内直接启用光影（会自动装好必需前置）。'}
+                </span>
+              </span>
+              <Button
+                size="sm"
+                variant="accent"
+                disabled={installingShaderLoader}
+                onClick={() => void installRecommendedShaderLoader()}
+              >
+                {installingShaderLoader
+                  ? '准备中…'
+                  : target.loaderType === 'forge'
+                    ? '一键安装 Oculus'
+                    : '一键安装 Iris 光影前置'}
+              </Button>
+            </div>
+          )}
+
+          {(activeContentQueueItem || queuedContentItems.length > 0) && (
+            <div className="cd-notice" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span>
+                {activeContentQueueItem ? `正在安装 ${activeContentQueueItem.title}` : '资源安装进行中'}
+                {queuedContentItems.length > 0 ? ` · 队列中还有 ${queuedContentItems.length} 项等待自动安装（可继续点击安装更多）` : ' · 可继续点击其他资源的“安装”加入队列'}
+              </span>
+              {target && onOpenInstanceContent && (
+                <button type="button" className="cd-text-action" onClick={() => onOpenInstanceContent(target.versionId)}>
+                  查看已安装
+                </button>
+              )}
             </div>
           )}
 
@@ -787,6 +1007,9 @@ export function DownloadView({
                   const desc = p.chineseDescription || p.description;
                   const projectKey = `${p.provider}:${p.id}`;
                   const installed = installedKeys.has(projectKey);
+                  const isResolving = resolvingKeys.has(projectKey);
+                  const isInstallingNow = activeContentQueueItem?.projectKey === projectKey;
+                  const isQueued = queuedContentItems.some((q) => q.projectKey === projectKey);
                   const showIcon = Boolean(p.iconUrl) && !brokenIcons.has(projectKey);
                   const fallbackChar = (p.chineseTitle || p.title).slice(0, 1).toUpperCase();
                   return (
@@ -836,17 +1059,26 @@ export function DownloadView({
                         </div>
                       </div>
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-                        {installed ? (
-                          <Badge tone="accent">已安装</Badge>
+                        {isInstallingNow ? (
+                          <Badge tone="accent">安装中…</Badge>
+                        ) : isQueued ? (
+                          <Badge>排队中</Badge>
+                        ) : installed ? (
+                          <Badge tone="accent">
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <Check size={12} weight="bold" /> 已安装
+                            </span>
+                          </Badge>
                         ) : (
                           <Button
                             size="sm"
+                            disabled={isResolving}
                             onClick={(e) => {
                               e.stopPropagation();
                               void installProject(p);
                             }}
                           >
-                            安装
+                            {isResolving ? '匹配中…' : '安装'}
                           </Button>
                         )}
                         <CaretRight size={15} className="faint" aria-hidden="true" />
