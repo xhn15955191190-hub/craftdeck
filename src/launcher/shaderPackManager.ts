@@ -100,11 +100,17 @@ export async function setShaderPackEnabled(options: {
   const shaderPath = path.join(getShaderpacksDir(options.minecraftRoot, options.versionId, options.gameDirectory), shaderFileName);
   await assertPackExists(shaderPath);
   const gameDirectory = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
-  const target = await resolveShaderConfigTarget(gameDirectory);
-  if (!target) {
-    throw new Error('optionsshaders.txt / iris.properties / oculus.properties not found; cannot automatically enable shader packs without Iris/OptiFine/Oculus shader options.');
+  let target = await resolveShaderConfigTarget(gameDirectory);
+  let original = '';
+  if (target) {
+    original = await fs.readFile(target.path, 'utf8');
+  } else {
+    target = await detectInstalledShaderLoader(gameDirectory);
+    if (!target) {
+      throw new Error('当前实例尚未安装光影加载器（如 Iris / Oculus / OptiFine），请先在「下载 → 光影」一键安装光影前置后再启用光影。');
+    }
+    await fs.mkdir(path.dirname(target.path), { recursive: true });
   }
-  const original = await fs.readFile(target.path, 'utf8');
   const selectedShader = options.enabled ? shaderFileName : (target.kind === 'optifine' ? 'OFF' : '');
   const nextText = target.kind === 'optifine'
     ? replaceShaderProperty(original, 'shaderPack', selectedShader)
@@ -191,6 +197,33 @@ async function resolveShaderConfigTarget(gameDirectory: string): Promise<ShaderC
     } catch {
       // Try next shader configuration candidate.
     }
+  }
+  return undefined;
+}
+
+/**
+ * When a player has already installed Iris / Oculus / OptiFine in `mods/`
+ * but hasn't launched Minecraft yet (so `iris.properties` doesn't exist yet),
+ * detect the loader jar and synthesize the right config path so toggling a shader works immediately.
+ */
+async function detectInstalledShaderLoader(gameDirectory: string): Promise<ShaderConfigTarget | undefined> {
+  let dirents: Array<import('node:fs').Dirent>;
+  try {
+    dirents = await fs.readdir(path.join(gameDirectory, 'mods'), { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  const jarNames = dirents
+    .filter((d) => d.isFile() && d.name.toLowerCase().endsWith('.jar'))
+    .map((d) => d.name.toLowerCase());
+  if (jarNames.some((n) => /(^|[^a-z])iris([^a-z]|$)|^iris/.test(n))) {
+    return { kind: 'iris', path: path.join(gameDirectory, 'config', 'iris.properties') };
+  }
+  if (jarNames.some((n) => /(^|[^a-z])oculus([^a-z]|$)|^oculus/.test(n))) {
+    return { kind: 'iris', path: path.join(gameDirectory, 'config', 'oculus.properties') };
+  }
+  if (jarNames.some((n) => n.includes('optifine'))) {
+    return { kind: 'optifine', path: path.join(gameDirectory, 'optionsshaders.txt') };
   }
   return undefined;
 }

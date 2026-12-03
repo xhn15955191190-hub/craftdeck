@@ -13,6 +13,8 @@ import { formatPlaytime, sanitizeInstanceId } from '../apps/desktop/renderer/src
 import { analyzeCrashLocally } from '../src/launcher/crashAnalyzer.js';
 import { instanceMetadataSchema } from '../src/launcher/instanceMetadata.js';
 import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
+import { setResourcePackEnabled } from '../src/launcher/resourcePackManager.js';
+import { listShaderPacks, setShaderPackEnabled } from '../src/launcher/shaderPackManager.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
 import { createDefaultMultiplayerKernel } from '../src/multiplayer/kernel/createDefaultKernel.js';
 import { MULTIPLAYER_IPC } from '../src/multiplayer/multiplayerSchemas.js';
@@ -453,5 +455,49 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(localized.get('sodium.jar')?.chineseTitle).toBe('钠');
     expect(localized.get('comp.zip')?.chineseTitle).toContain('互补光影');
     expect(localized.get('fa.zip')?.chineseTitle).toContain('鲜活生物动画');
+  });
+
+  it('auto-creates iris.properties when enabling shaders before first game launch and seeds vanilla in options.txt', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-shader-toggle-'));
+    const gameDir = path.join(root, 'versions', 'Fabric-26.3');
+    const backupDir = path.join(root, 'backups');
+    await fs.mkdir(path.join(gameDir, 'shaderpacks'), { recursive: true });
+    await fs.mkdir(path.join(gameDir, 'resourcepacks'), { recursive: true });
+    await fs.writeFile(path.join(gameDir, 'shaderpacks', 'BSL.zip'), 'zip');
+    await fs.writeFile(path.join(gameDir, 'resourcepacks', 'Faithful.zip'), 'zip');
+
+    // Without any shader loader mod or config, throws a clear Chinese hint
+    await expect(
+      setShaderPackEnabled({ minecraftRoot: root, versionId: 'Fabric-26.3', gameDirectory: gameDir, shaderFileName: 'BSL.zip', enabled: true, backupDir })
+    ).rejects.toThrow('尚未安装光影加载器');
+
+    // Once Iris jar is in mods/, toggling creates config/iris.properties automatically
+    await fs.mkdir(path.join(gameDir, 'mods'), { recursive: true });
+    await fs.writeFile(path.join(gameDir, 'mods', 'iris-fabric-1.11.7+mc26.3.jar'), 'jar');
+    const res = await setShaderPackEnabled({
+      minecraftRoot: root,
+      versionId: 'Fabric-26.3',
+      gameDirectory: gameDir,
+      shaderFileName: 'BSL.zip',
+      enabled: true,
+      backupDir
+    });
+    expect(res.optionsPath).toMatch(/iris\.properties$/);
+    const irisText = await fs.readFile(res.optionsPath, 'utf8');
+    expect(irisText).toContain('shaderPack=BSL.zip');
+    expect(irisText).toContain('enableShaders=true');
+    const listed = await listShaderPacks({ minecraftRoot: root, versionId: 'Fabric-26.3', gameDirectory: gameDir });
+    expect(listed[0]?.enabled).toBe(true);
+
+    // Enabling a resource pack before first launch seeds "vanilla" in options.txt
+    const rpRes = await setResourcePackEnabled({
+      minecraftRoot: root,
+      versionId: 'Fabric-26.3',
+      gameDirectory: gameDir,
+      packFileName: 'Faithful.zip',
+      enabled: true,
+      backupDir
+    });
+    expect(rpRes.enabledPacks).toEqual(['vanilla', 'file/Faithful.zip']);
   });
 });

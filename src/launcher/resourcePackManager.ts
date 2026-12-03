@@ -104,7 +104,8 @@ export async function setResourcePackEnabled(options: {
   const optionsPath = getOptionsPath(options.minecraftRoot, options.versionId, options.gameDirectory);
   const original = await readOptionsText(optionsPath);
   const enabledPacks = parseResourcePacksLine(original);
-  const filtered = enabledPacks.filter((pack) => !isPackEntryMatch(pack, packFileName));
+  const basePacks = enabledPacks.length > 0 ? enabledPacks : (options.enabled ? ['vanilla'] : []);
+  const filtered = basePacks.filter((pack) => !isPackEntryMatch(pack, packFileName));
   const next = options.enabled
     ? [...filtered, `file/${packFileName}`]
     : filtered;
@@ -116,6 +117,7 @@ export async function setResourcePackEnabled(options: {
     prefix: 'options-resourcepacks',
     now: options.now
   });
+  await fs.mkdir(path.dirname(optionsPath), { recursive: true });
   await fs.writeFile(optionsPath, nextText, 'utf8');
   return {
     packFileName,
@@ -205,6 +207,7 @@ function parseResourcePacksLine(text: string): string[] {
 function replaceResourcePacksLine(text: string, packs: string[]): string {
   const line = `resourcePacks:${JSON.stringify(packs)}`;
   if (/^resourcePacks:.*$/m.test(text)) return text.replace(/^resourcePacks:.*$/m, line);
+  if (!text) return `${line}\n`;
   return text.endsWith('\n') ? `${text}${line}\n` : `${text}\n${line}\n`;
 }
 
