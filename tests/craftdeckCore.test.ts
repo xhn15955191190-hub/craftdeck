@@ -438,4 +438,20 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(plan.warnings.length).toBeGreaterThan(0);
     expect(plan.files[0]?.relativePath).toBe('shaderpacks/BSL_v8.4.zip');
   });
+
+  it('localizes installed mods, shaders & resourcepacks to Chinese titles offline and via MCIM cache', async () => {
+    const client = new ContentProviderClient({
+      fetch: vi.fn(async () => new Response('[]', { status: 200 })) as unknown as typeof fetch
+    });
+    const localized = await client.localizeInstalledContent([
+      { key: 'iris.jar', kind: 'mod', fileName: 'iris-fabric-1.11.7+mc26.3.jar', modIds: ['iris'], displayName: 'Iris' },
+      { key: 'sodium.jar', kind: 'mod', fileName: 'sodium-fabric-0.9.2+mc26.3.jar', modIds: ['sodium'], displayName: 'Sodium' },
+      { key: 'comp.zip', kind: 'shader', fileName: 'ComplementaryUnbound_r5.4.zip', displayName: 'ComplementaryUnbound_r5.4' },
+      { key: 'fa.zip', kind: 'resourcepack', fileName: 'FreshAnimations_v1.9.2.zip', displayName: 'FreshAnimations_v1.9.2' }
+    ]);
+    expect(localized.get('iris.jar')?.chineseTitle).toContain('鸢尾花光影');
+    expect(localized.get('sodium.jar')?.chineseTitle).toBe('钠');
+    expect(localized.get('comp.zip')?.chineseTitle).toContain('互补光影');
+    expect(localized.get('fa.zip')?.chineseTitle).toContain('鲜活生物动画');
+  });
 });

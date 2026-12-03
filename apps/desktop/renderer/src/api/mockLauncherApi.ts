@@ -475,11 +475,11 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       }),
       listMods: async () => ({
         mods: [
-          { fileName: 'fabric-api-0.92.3+1.20.1.jar', filePath: 'fabric-api.jar', enabled: true, modId: 'fabric-api', name: 'Fabric API', version: '0.92.3', sizeBytes: 2_180_000 },
-          { fileName: 'sodium-fabric-0.5.11.jar', filePath: 'sodium.jar', enabled: true, modId: 'sodium', name: 'Sodium', version: '0.5.11', sizeBytes: 1_240_000 },
-          { fileName: 'lithium-fabric-0.11.2.jar', filePath: 'lithium.jar', enabled: true, modId: 'lithium', name: 'Lithium', version: '0.11.2', sizeBytes: 740_000 },
-          { fileName: 'modmenu-7.2.2.jar', filePath: 'modmenu.jar', enabled: true, modId: 'modmenu', name: 'Mod Menu', version: '7.2.2', sizeBytes: 610_000 },
-          { fileName: 'iris-1.7.5.jar.disabled', filePath: 'iris.jar.disabled', enabled: false, modId: 'iris', name: 'Iris Shaders', version: '1.7.5', sizeBytes: 2_310_000 }
+          { fileName: 'fabric-api-0.92.3+1.20.1.jar', filePath: 'fabric-api.jar', enabled: true, modId: 'fabric-api', name: 'Fabric API', chineseTitle: 'Fabric API', version: '0.92.3', sizeBytes: 2_180_000 },
+          { fileName: 'sodium-fabric-0.5.11.jar', filePath: 'sodium.jar', enabled: true, modId: 'sodium', name: 'Sodium', chineseTitle: '钠', chineseDescription: '重写渲染引擎，帧数通常能翻倍', version: '0.5.11', sizeBytes: 1_240_000 },
+          { fileName: 'lithium-fabric-0.11.2.jar', filePath: 'lithium.jar', enabled: true, modId: 'lithium', name: 'Lithium', chineseTitle: '锂', version: '0.11.2', sizeBytes: 740_000 },
+          { fileName: 'modmenu-7.2.2.jar', filePath: 'modmenu.jar', enabled: true, modId: 'modmenu', name: 'Mod Menu', chineseTitle: '模组菜单', version: '7.2.2', sizeBytes: 610_000 },
+          { fileName: 'iris-1.7.5.jar.disabled', filePath: 'iris.jar.disabled', enabled: false, modId: 'iris', name: 'Iris Shaders', chineseTitle: '[Iris] 鸢尾花光影', version: '1.7.5', sizeBytes: 2_310_000 }
         ],
         duplicates: []
       }),

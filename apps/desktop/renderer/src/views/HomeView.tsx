@@ -471,20 +471,27 @@ export function HomeView({
                 <div className="cd-rows">
                   {mods.slice(0, 5).map((m) => {
                     const primaryMeta = m.metadata?.mods?.[0];
-                    const name = primaryMeta?.displayName?.trim() || m.name || m.guessedName || m.fileName;
+                    const rawName = primaryMeta?.displayName?.trim() || m.name || m.guessedName || m.fileName;
+                    const zhTitle = m.chineseTitle?.trim();
+                    const showEnglishBeside = Boolean(zhTitle && !zhTitle.toLowerCase().includes(rawName.toLowerCase()));
+                    const displayTitle = zhTitle || rawName;
                     const version = primaryMeta?.version?.trim() || m.version || m.guessedVersion;
                     return (
                       <div key={m.fileName} className="cd-row">
                         <div style={{ minWidth: 0 }}>
-                          <div className="cd-cell-title truncate" style={m.enabled ? undefined : { color: 'var(--muted)' }}>
-                            {name}
+                          <div className="cd-cell-title truncate" style={m.enabled ? undefined : { color: 'var(--muted)' }} title={m.chineseDescription || rawName}>
+                            {displayTitle}
+                            {showEnglishBeside && (
+                              <span className="muted" style={{ fontWeight: 400, fontSize: 12, marginLeft: 6 }}>{rawName}</span>
+                            )}
                           </div>
-                          <div className="cd-cell-sub truncate num">
+                          <div className="cd-cell-sub truncate num" title={m.chineseDescription || undefined}>
                             {version ? `${version} · ` : ''}{formatBytes(m.sizeBytes)}
+                            {m.chineseDescription ? ` · ${m.chineseDescription}` : ''}
                           </div>
                         </div>
                         <ToggleSwitch
-                          label={`${m.enabled ? '停用' : '启用'} ${name}`}
+                          label={`${m.enabled ? '停用' : '启用'} ${displayTitle}`}
                           checked={m.enabled}
                           disabled={togglingMod === m.fileName}
                           onChange={() => void toggleModInline(m)}

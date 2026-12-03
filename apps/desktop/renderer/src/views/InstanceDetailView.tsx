@@ -450,7 +450,7 @@ export function InstanceDetailView({
       if (modFilter === 'updatable' && !modUpdates[m.fileName]) return false;
       if (!q) return true;
       const primaryMeta = m.metadata?.mods?.[0];
-      const text = `${primaryMeta?.displayName ?? ''} ${primaryMeta?.modId ?? ''} ${m.name ?? ''} ${m.guessedName ?? ''} ${m.fileName}`.toLowerCase();
+      const text = `${m.chineseTitle ?? ''} ${m.chineseDescription ?? ''} ${primaryMeta?.displayName ?? ''} ${primaryMeta?.modId ?? ''} ${m.name ?? ''} ${m.guessedName ?? ''} ${m.fileName}`.toLowerCase();
       return text.includes(q);
     });
   }, [mods, modQuery, modFilter, modUpdates]);
@@ -464,6 +464,7 @@ export function InstanceDetailView({
   const contentRows: Array<{
     key: string;
     name: string;
+    englishName?: string;
     sub: string;
     version?: string;
     update?: ModUpdateEntry;
@@ -475,12 +476,16 @@ export function InstanceDetailView({
     contentKind === 'mods'
       ? filteredMods.map((m) => {
           const primaryMeta = m.metadata?.mods?.[0];
-          const display = primaryMeta?.displayName?.trim() || m.name || m.guessedName || m.fileName;
+          const rawName = primaryMeta?.displayName?.trim() || m.name || m.guessedName || m.fileName;
+          const zhTitle = m.chineseTitle?.trim();
+          const display = zhTitle || rawName;
+          const englishName = zhTitle && !zhTitle.toLowerCase().includes(rawName.toLowerCase()) ? rawName : undefined;
           const ver = primaryMeta?.version?.trim() || m.version || m.guessedVersion || undefined;
           return {
             key: m.fileName,
             name: display,
-            sub: m.fileName,
+            englishName,
+            sub: m.chineseDescription ? `${m.chineseDescription} · ${m.fileName}` : m.fileName,
             version: ver,
             update: modUpdates[m.fileName],
             size: m.sizeBytes,
@@ -497,22 +502,30 @@ export function InstanceDetailView({
           };
         })
       : contentKind === 'rp' || contentKind === 'sp'
-        ? (contentKind === 'rp' ? resourcePacks : shaderPacks).map((p) => ({
-            key: p.fileName,
-            name: p.fileName.replace(/\.zip$/i, ''),
-            sub: (p.type === 'folder' || p.isDirectory) ? '文件夹' : p.fileName,
-            size: p.sizeBytes,
-            enabled: p.enabled,
-            toggle: async () => {
-              if (contentKind === 'rp') {
-                await api.instances.toggleResourcePack({ ...req, fileName: p.fileName, enabled: !p.enabled });
-                setResourcePacks(await api.instances.listResourcePacks(req));
-              } else {
-                await api.instances.toggleShaderPack({ ...req, fileName: p.fileName, enabled: !p.enabled });
-                setShaderPacks(await api.instances.listShaderPacks(req));
+        ? (contentKind === 'rp' ? resourcePacks : shaderPacks).map((p) => {
+            const rawName = p.fileName.replace(/\.zip$/i, '');
+            const zhTitle = p.chineseTitle?.trim();
+            const display = zhTitle || rawName;
+            const englishName = zhTitle && !zhTitle.toLowerCase().includes(rawName.toLowerCase()) ? rawName : undefined;
+            const baseSub = (p.type === 'folder' || p.isDirectory) ? '文件夹' : p.fileName;
+            return {
+              key: p.fileName,
+              name: display,
+              englishName,
+              sub: p.chineseDescription ? `${p.chineseDescription} · ${baseSub}` : baseSub,
+              size: p.sizeBytes,
+              enabled: p.enabled,
+              toggle: async () => {
+                if (contentKind === 'rp') {
+                  await api.instances.toggleResourcePack({ ...req, fileName: p.fileName, enabled: !p.enabled });
+                  setResourcePacks(await api.instances.listResourcePacks(req));
+                } else {
+                  await api.instances.toggleShaderPack({ ...req, fileName: p.fileName, enabled: !p.enabled });
+                  setShaderPacks(await api.instances.listShaderPacks(req));
+                }
               }
-            }
-          }))
+            };
+          })
         : [];
 
   const contentFolder = contentKind === 'mods' ? 'mods' : contentKind === 'rp' ? 'resourcepacks' : contentKind === 'sp' ? 'shaderpacks' : 'config';
@@ -1034,10 +1047,15 @@ export function InstanceDetailView({
                     <tr key={row.key}>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <span className="cd-cell-title truncate" style={row.enabled ? undefined : { color: 'var(--muted)' }}>{row.name}</span>
+                          <span className="cd-cell-title truncate" style={row.enabled ? undefined : { color: 'var(--muted)' }}>
+                            {row.name}
+                            {row.englishName && (
+                              <span className="muted" style={{ fontWeight: 400, fontSize: 12, marginLeft: 6 }}>{row.englishName}</span>
+                            )}
+                          </span>
                           {row.update && <Badge tone="accent">可更新 {row.update.latestVersion}</Badge>}
                         </div>
-                        <div className="cd-cell-sub truncate">{row.sub}</div>
+                        <div className="cd-cell-sub truncate" title={row.sub}>{row.sub}</div>
                       </td>
                       <td className="num muted">{row.version ?? '—'}</td>
                       <td className="num muted">{formatBytes(row.size)}</td>

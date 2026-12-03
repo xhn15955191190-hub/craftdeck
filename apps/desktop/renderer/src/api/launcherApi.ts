@@ -49,6 +49,9 @@ export type ModListEntry = {
   enabled: boolean;
   modId?: string;
   name?: string;
+  chineseTitle?: string;
+  chineseDescription?: string;
+  mcmodUrl?: string;
   version?: string;
   guessedName?: string;
   guessedVersion?: string;
@@ -62,6 +65,9 @@ export type PackEntry = {
   fileName: string;
   filePath: string;
   enabled: boolean;
+  chineseTitle?: string;
+  chineseDescription?: string;
+  mcmodUrl?: string;
   type?: 'zip' | 'folder';
   isDirectory?: boolean;
   sizeBytes: number;

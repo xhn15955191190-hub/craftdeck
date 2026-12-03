@@ -172,8 +172,40 @@ export function registerLauncherInstancesIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:mods:list', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const request = await resourceLocation(validateLauncherModListRequest(payload));
-    const mods = await listInstanceMods(request);
-    return { mods, duplicates: detectDuplicateMods(mods) };
+    const [mods, managed] = await Promise.all([
+      listInstanceMods(request),
+      fullLauncher.content.installed(request.gameDirectory).catch(() => [])
+    ]);
+    const managedByFile = new Map<string, { provider: 'modrinth' | 'curseforge'; projectId: string }>();
+    for (const entry of managed) {
+      if (entry.kind !== 'mod') continue;
+      for (const f of entry.files) {
+        const base = path.basename(f.path).replace(/\.disabled$/i, '').toLowerCase();
+        managedByFile.set(base, { provider: entry.provider, projectId: entry.projectId });
+      }
+    }
+    const localized = await fullLauncher.provider.localizeInstalledContent(
+      mods.map((mod) => {
+        const cleanFile = mod.fileName.replace(/\.disabled$/i, '').toLowerCase();
+        const ref = managedByFile.get(cleanFile);
+        const modIds = (mod.metadata?.mods ?? []).map((m) => m.modId).filter((id): id is string => Boolean(id));
+        const primary = mod.metadata?.mods?.[0];
+        return {
+          key: mod.fileName,
+          kind: 'mod' as const,
+          fileName: mod.fileName,
+          modIds,
+          displayName: primary?.displayName?.trim() || mod.guessedName,
+          guessedName: mod.guessedName,
+          ...(ref ? { provider: ref.provider, projectId: ref.projectId } : {})
+        };
+      })
+    ).catch(() => new Map<string, { chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string }>());
+    const enrichedMods = mods.map((mod) => {
+      const zh = localized.get(mod.fileName);
+      return zh ? { ...mod, ...zh } : mod;
+    });
+    return { mods: enrichedMods, duplicates: detectDuplicateMods(mods) };
   });
 
   ipcMain.handle('launcher:mods:toggle', async (event, payload: unknown) => {
@@ -274,7 +306,33 @@ export function registerLauncherInstancesIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:resourcePacks:list', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const request = await resourceLocation(validateLauncherModListRequest(payload));
-    return listResourcePacks(request);
+    const [packs, managed] = await Promise.all([
+      listResourcePacks(request),
+      fullLauncher.content.installed(request.gameDirectory).catch(() => [])
+    ]);
+    const managedByFile = new Map<string, { provider: 'modrinth' | 'curseforge'; projectId: string }>();
+    for (const entry of managed) {
+      if (entry.kind !== 'resourcepack') continue;
+      for (const f of entry.files) {
+        managedByFile.set(path.basename(f.path).toLowerCase(), { provider: entry.provider, projectId: entry.projectId });
+      }
+    }
+    const localized = await fullLauncher.provider.localizeInstalledContent(
+      packs.map((pack) => {
+        const ref = managedByFile.get(pack.fileName.toLowerCase());
+        return {
+          key: pack.fileName,
+          kind: 'resourcepack' as const,
+          fileName: pack.fileName,
+          displayName: pack.fileName.replace(/\.zip$/i, ''),
+          ...(ref ? { provider: ref.provider, projectId: ref.projectId } : {})
+        };
+      })
+    ).catch(() => new Map<string, { chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string }>());
+    return packs.map((pack) => {
+      const zh = localized.get(pack.fileName);
+      return zh ? { ...pack, ...zh } : pack;
+    });
   });
 
   ipcMain.handle('launcher:resourcePacks:toggle', async (event, payload: unknown) => {
@@ -314,7 +372,33 @@ export function registerLauncherInstancesIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:shaderPacks:list', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const request = await resourceLocation(validateLauncherModListRequest(payload));
-    return listShaderPacks(request);
+    const [packs, managed] = await Promise.all([
+      listShaderPacks(request),
+      fullLauncher.content.installed(request.gameDirectory).catch(() => [])
+    ]);
+    const managedByFile = new Map<string, { provider: 'modrinth' | 'curseforge'; projectId: string }>();
+    for (const entry of managed) {
+      if (entry.kind !== 'shader') continue;
+      for (const f of entry.files) {
+        managedByFile.set(path.basename(f.path).toLowerCase(), { provider: entry.provider, projectId: entry.projectId });
+      }
+    }
+    const localized = await fullLauncher.provider.localizeInstalledContent(
+      packs.map((pack) => {
+        const ref = managedByFile.get(pack.fileName.toLowerCase());
+        return {
+          key: pack.fileName,
+          kind: 'shader' as const,
+          fileName: pack.fileName,
+          displayName: pack.fileName.replace(/\.zip$/i, ''),
+          ...(ref ? { provider: ref.provider, projectId: ref.projectId } : {})
+        };
+      })
+    ).catch(() => new Map<string, { chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string }>());
+    return packs.map((pack) => {
+      const zh = localized.get(pack.fileName);
+      return zh ? { ...pack, ...zh } : pack;
+    });
   });
 
   ipcMain.handle('launcher:shaderPacks:toggle', async (event, payload: unknown) => {

@@ -157,10 +157,10 @@ export function lookupMcmodByCurseForge(catalog: McmodCatalog, curseforgeIdOrSlu
   return pools.find(entry => entry.curseforge.toLowerCase() === needle);
 }
 
-/** Multi-key lookup for both CurseForge and Modrinth projects (slug, id, modIds, or English title). */
+/** Multi-key lookup for CurseForge, Modrinth, and locally installed mods/shaders/resourcepacks. */
 export function lookupMcmodProject(
   catalog: McmodCatalog,
-  project: { id?: string; slug?: string; title?: string; kind?: string }
+  project: { id?: string; slug?: string; title?: string; modIds?: string[]; kind?: string }
 ): McmodCatalogEntry | undefined {
   const kind: McmodKind | 'all' =
     project.kind === 'mod' || project.kind === 'modpack' || project.kind === 'shader' || project.kind === 'resourcepack'
@@ -173,19 +173,27 @@ export function lookupMcmodProject(
   const slugLower = (project.slug ?? '').trim().toLowerCase();
   const slugNorm = normalizeNeedle(slugLower);
   const titleNorm = normalizeNeedle(project.title ?? '');
+  const candidateModIds = (project.modIds ?? []).map((m) => m.trim().toLowerCase()).filter(Boolean);
+  const candidateModIdNorms = candidateModIds.map(normalizeNeedle).filter((n) => n.length >= 2);
 
   // 1. Exact curseforge id/slug or modId match
   for (const entry of pools) {
     const cf = entry.curseforge.toLowerCase();
-    if (cf && (cf === idLower || cf === slugLower)) return entry;
+    if (cf && (cf === idLower || cf === slugLower || candidateModIds.includes(cf))) return entry;
     if (slugLower && entry.modIds.some((m) => m.toLowerCase() === slugLower)) return entry;
+    if (candidateModIds.length && entry.modIds.some((m) => candidateModIds.includes(m.toLowerCase()))) return entry;
   }
-  // 2. Normalized slug or exact normalized English title/subname match
-  if (titleNorm.length >= 3 || slugNorm.length >= 3) {
+  // 2. Normalized slug, modId, or exact normalized English title/subname match
+  if (titleNorm.length >= 2 || slugNorm.length >= 2 || candidateModIdNorms.length > 0) {
     for (const entry of pools) {
       const subNorm = normalizeNeedle(entry.subname);
+      const cfNorm = normalizeNeedle(entry.curseforge);
+      const entryModNorms = entry.modIds.map(normalizeNeedle).filter(Boolean);
       if (subNorm && subNorm.length >= 3 && (subNorm === titleNorm || subNorm === slugNorm)) return entry;
-      if (slugNorm && entry.modIds.some((m) => normalizeNeedle(m) === slugNorm)) return entry;
+      if (cfNorm && cfNorm.length >= 3 && (cfNorm === titleNorm || cfNorm === slugNorm || candidateModIdNorms.includes(cfNorm))) return entry;
+      if (slugNorm.length >= 2 && entryModNorms.includes(slugNorm)) return entry;
+      if (titleNorm.length >= 2 && entryModNorms.includes(titleNorm)) return entry;
+      if (candidateModIdNorms.some((n) => entryModNorms.includes(n))) return entry;
     }
   }
   return undefined;

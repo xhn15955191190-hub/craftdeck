@@ -165,6 +165,88 @@ export class ContentProviderClient {
     };
   }
 
+  /**
+   * Localize already-installed mods, resourcepacks, and shaderpacks with Chinese titles & summaries
+   * from MC百科 (bundled + cached live catalog) and MCIM translations. Never blocks on slow network.
+   */
+  async localizeInstalledContent(
+    items: Array<{
+      key: string;
+      kind: 'mod' | 'resourcepack' | 'shader';
+      fileName: string;
+      modIds?: string[];
+      displayName?: string;
+      guessedName?: string;
+      provider?: 'modrinth' | 'curseforge';
+      projectId?: string;
+    }>
+  ): Promise<Map<string, { chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string }>> {
+    const out = new Map<string, { chineseTitle?: string; chineseDescription?: string; mcmodUrl?: string }>();
+    if (!items.length) return out;
+
+    let catalog = this.mcmodCatalog;
+    if (!catalog) {
+      this.bundledFixturePromise ??= loadBundledMcmodFixtures().catch(() => ({ mods: [], modpacks: [], shaders: [], resourcepacks: [] }));
+      catalog = await this.bundledFixturePromise;
+      // Warm full HMCL/MC百科 catalog in background for subsequent refreshes without delaying UI list render
+      void this.getMcmodCatalog().catch(() => undefined);
+    }
+
+    // Best-effort MCIM description fetch for managed items whose provider+projectId are known
+    const managedProjects = items
+      .filter((item): item is typeof item & { provider: 'modrinth' | 'curseforge'; projectId: string } =>
+        Boolean(item.provider && item.projectId && !this.translationCache.has(`${item.provider}:${item.projectId}`)))
+      .map((item) => ({
+        provider: item.provider,
+        id: item.projectId,
+        slug: item.projectId,
+        title: item.displayName || item.guessedName || item.fileName,
+        description: '',
+        kind: item.kind,
+        downloads: 0,
+        website: ''
+      }));
+    if (managedProjects.length > 0) {
+      await this.populateMcimTranslations(managedProjects, AbortSignal.timeout(1_500)).catch(() => undefined);
+    }
+
+    const cleanStem = (raw: string): string =>
+      raw
+        .replace(/\.disabled$/i, '')
+        .replace(/\.(jar|zip)$/i, '')
+        .replace(/[\s+_-]+(?:mc|fabric|forge|neoforge|quilt)?[vr]?\d+(?:\.\d+)*.*$/i, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+
+    for (const item of items) {
+      const cleanedFile = cleanStem(item.fileName);
+      const hit =
+        lookupMcmodProject(catalog, {
+          id: item.projectId,
+          slug: item.modIds?.[0] || item.guessedName || cleanedFile,
+          title: item.displayName || item.guessedName || cleanedFile,
+          modIds: item.modIds,
+          kind: item.kind
+        })
+        ?? (cleanedFile && cleanedFile !== item.displayName
+          ? lookupMcmodProject(catalog, { slug: cleanedFile, title: cleanedFile, kind: item.kind })
+          : undefined);
+
+      const cacheKey = item.provider && item.projectId ? `${item.provider}:${item.projectId}` : '';
+      const chineseDescription = cacheKey ? this.translationCache.get(cacheKey) : undefined;
+      const chineseTitle = hit ? displayMcmodTitle(hit) : undefined;
+      const mcmodUrl = hit?.mcmod ? mcmodPageUrl(hit) : undefined;
+      if (chineseTitle || chineseDescription || mcmodUrl) {
+        out.set(item.key, {
+          ...(chineseTitle ? { chineseTitle } : {}),
+          ...(chineseDescription ? { chineseDescription } : {}),
+          ...(mcmodUrl ? { mcmodUrl } : {})
+        });
+      }
+    }
+    return out;
+  }
+
   /** Batch-translate project descriptions into Chinese via MCIM (supports mods, modpacks, shaders & resourcepacks). */
   private async populateMcimTranslations(
     projects: ContentSearchResult['projects'],
