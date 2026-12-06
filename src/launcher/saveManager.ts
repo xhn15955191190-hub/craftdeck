@@ -4,6 +4,13 @@ import type { Entry } from '@zip.js/zip.js/index-native.js';
 import { z } from 'zod';
 import { getInstanceGameDirectory } from './instanceManager.js';
 import {
+  getNbtCompound,
+  getNbtLongString,
+  getNbtNumber,
+  getNbtString,
+  parseNbtBuffer
+} from './nbtLite.js';
+import {
   collectDirectoryFileSpecs,
   commitStagedDirectory,
   createRestoreStagingPath,
@@ -23,6 +30,12 @@ export type SaveInfo = {
   sizeBytes: number;
   hasLevelDat: boolean;
   hasIcon: boolean;
+  levelName?: string;
+  gameType?: number;
+  hardcore?: boolean;
+  seed?: string;
+  versionName?: string;
+  iconDataUrl?: string;
 };
 
 export type SaveBackupManifest = {
@@ -83,15 +96,25 @@ export async function listSaves(options: {
   for (const dirent of dirents) {
     if (!dirent.isDirectory()) continue;
     const savePath = path.join(savesDir, dirent.name);
-    const summary = await summarizeDirectory(savePath);
+    const [summary, hasLevelDat, hasIcon] = await Promise.all([
+      summarizeDirectory(savePath),
+      exists(path.join(savePath, 'level.dat')),
+      exists(path.join(savePath, 'icon.png'))
+    ]);
+    const [levelMeta, iconDataUrl] = await Promise.all([
+      hasLevelDat ? readLevelDatMetadata(path.join(savePath, 'level.dat')) : Promise.resolve(undefined),
+      hasIcon ? readSaveIconDataUrl(path.join(savePath, 'icon.png')) : Promise.resolve(undefined)
+    ]);
     saves.push({
       saveName: dirent.name,
       folderName: dirent.name,
       savePath,
       lastModified: summary.lastModified,
       sizeBytes: summary.sizeBytes,
-      hasLevelDat: await exists(path.join(savePath, 'level.dat')),
-      hasIcon: await exists(path.join(savePath, 'icon.png'))
+      hasLevelDat,
+      hasIcon,
+      ...(levelMeta ?? {}),
+      ...(iconDataUrl ? { iconDataUrl } : {})
     });
   }
   return saves.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
@@ -338,4 +361,48 @@ function formatTimestamp(value: string): string {
   const pad = (input: number) => String(input).padStart(2, '0');
   if (Number.isNaN(date.getTime())) return value.replace(/[^0-9A-Za-z]/g, '').slice(0, 15).padEnd(15, '0');
   return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}`;
+}
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+async function readSaveIconDataUrl(iconPath: string): Promise<string | undefined> {
+  try {
+    const stat = await fs.stat(iconPath);
+    if (!stat.isFile() || stat.size > 512 * 1024) return undefined;
+    const buf = await fs.readFile(iconPath);
+    if (buf.length < 16 || !buf.subarray(0, 8).equals(PNG_MAGIC)) return undefined;
+    return `data:image/png;base64,${buf.toString('base64')}`;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readLevelDatMetadata(levelDatPath: string): Promise<{
+  levelName?: string;
+  gameType?: number;
+  hardcore?: boolean;
+  seed?: string;
+  versionName?: string;
+} | undefined> {
+  try {
+    const raw = await fs.readFile(levelDatPath);
+    const parsed = parseNbtBuffer(raw);
+    const data = getNbtCompound(parsed.root, 'Data') ?? parsed.root;
+    const levelName = getNbtString(data, 'LevelName')?.trim();
+    const gameType = getNbtNumber(data, 'GameType');
+    const hardcoreNum = getNbtNumber(data, 'hardcore');
+    const worldGen = getNbtCompound(data, 'WorldGenSettings');
+    const seed = getNbtLongString(worldGen, 'seed') ?? getNbtLongString(data, 'RandomSeed');
+    const versionComp = getNbtCompound(data, 'Version');
+    const versionName = getNbtString(versionComp, 'Name')?.trim();
+    return {
+      ...(levelName ? { levelName } : {}),
+      ...(typeof gameType === 'number' ? { gameType } : {}),
+      ...(typeof hardcoreNum === 'number' ? { hardcore: hardcoreNum === 1 } : {}),
+      ...(seed ? { seed } : {}),
+      ...(versionName ? { versionName } : {})
+    };
+  } catch {
+    return undefined;
+  }
 }

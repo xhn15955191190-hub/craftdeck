@@ -168,7 +168,8 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     dialogs: {
       selectDirectory: async () => settings.minecraftRoot,
       selectFile: async () => null,
-      selectSaveMrpack: async (name) => `C:\\Users\\Demo\\Desktop\\${name || 'modpack'}.mrpack`
+      selectSaveMrpack: async (name) => `C:\\Users\\Demo\\Desktop\\${name || 'modpack'}.mrpack`,
+      selectSaveZip: async (name) => `C:\\Users\\Demo\\Desktop\\${name || 'craftdeck-config'}.zip`
     },
     openExternalHttps: async () => ({ ok: true }),
     settings: {
@@ -465,7 +466,15 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         recommendedMinMb: isModpack ? 1024 : 512,
         recommendedMaxMb: !isModpack ? 4096 : modCount >= 150 ? 8192 : 6144,
         notes: ['原版建议 2G-4G，整合包建议 4G-8G。']
-      })
+      }),
+      speedTest: async () => [
+        { id: 'bmclapi', label: 'BMCLAPI 镜像', role: 'game', ok: true, latencyMs: 42, statusCode: 200 },
+        { id: 'mojang', label: 'Mojang 官方', role: 'game', ok: true, latencyMs: 218, statusCode: 200 },
+        { id: 'mcim', label: 'MCIM 模组镜像', role: 'content', ok: true, latencyMs: 56, statusCode: 200 },
+        { id: 'modrinth', label: 'Modrinth 官方', role: 'content', ok: true, latencyMs: 264, statusCode: 200 }
+      ],
+      exportConfigBundle: async ({ outputPath }) => ({ outputPath, includedFiles: ['launcher-settings.json', 'favorite-servers.json'] }),
+      importConfigBundle: async () => ({ restoredFiles: ['launcher-settings.json', 'favorite-servers.json'], exportedAt: new Date().toISOString() })
     },
     instances: {
       readMetadata: async () => ({ instances: { ...metadata } }),
@@ -506,6 +515,9 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       }),
       toggleMod: async () => ({}),
       trashMod: async () => ({}),
+      listModPresets: async () => [],
+      saveModPreset: async ({ name, enabledFiles }) => [{ id: 'p1', name, enabledFiles, updatedAt: new Date().toISOString() }],
+      deleteModPreset: async () => [],
       listResourcePacks: async () => [],
       toggleResourcePack: async () => ({}),
       listShaderPacks: async () => [],
@@ -566,9 +578,9 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       setCoverFromScreenshot: async ({ versionId }) => ({ coverPath: `C:\\covers\\${versionId}.png`, dataUrl: '' }),
       clearCover: async () => ({ cleared: true }),
       listSaves: async () => [
-        { saveName: '生存一周目', savePath: 'C:\\saves\\生存一周目', levelName: '生存一周目', lastPlayed: daysAgo(0, 20), sizeBytes: 182_400_000 },
-        { saveName: '红石实验', savePath: 'C:\\saves\\红石实验', levelName: '红石实验', lastPlayed: daysAgo(6), sizeBytes: 24_100_000 },
-        { saveName: 'New World', savePath: 'C:\\saves\\New World', levelName: 'New World', lastPlayed: daysAgo(30), sizeBytes: 14_500_000 }
+        { saveName: '生存一周目', folderName: '生存一周目', savePath: 'C:\\saves\\生存一周目', levelName: '生存一周目', gameType: 0, hardcore: false, seed: '-418923741029384', versionName: '1.20.1', lastPlayed: daysAgo(0, 20), sizeBytes: 182_400_000 },
+        { saveName: '红石实验', folderName: '红石实验', savePath: 'C:\\saves\\红石实验', levelName: '红石实验', gameType: 1, hardcore: false, seed: '1029384756', versionName: '1.20.1', lastPlayed: daysAgo(6), sizeBytes: 24_100_000 },
+        { saveName: 'New World', folderName: 'New World', savePath: 'C:\\saves\\New World', levelName: 'New World', gameType: 0, hardcore: true, seed: '9988776655', versionName: '1.20.1', lastPlayed: daysAgo(30), sizeBytes: 14_500_000 }
       ],
       copySave: async ({ newSaveName }) => ({ saveName: newSaveName, savePath: `C:\\saves\\${newSaveName}` }),
       trashSave: async ({ saveName }) => ({ saveName, trashPath: `C:\\trash\\${saveName}` }),
@@ -664,7 +676,9 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         playersOnline: 32410,
         playersMax: 200000,
         motd: 'Hypixel Network'
-      })
+      }),
+      importFromInstance: async () => ({ importedCount: 1, foundCount: 2, servers: [{ id: 'demo-1', name: 'Hypixel', host: 'mc.hypixel.net', port: 25565 }] }),
+      syncToInstance: async () => ({ addedCount: 2, totalCount: 2, serversDatPath: 'C:\\Games\\CraftDeck\\.minecraft\\servers.dat' })
     },
     skins: {
       get: async ({ accountId }) => ({ accountId, source: 'none' }),

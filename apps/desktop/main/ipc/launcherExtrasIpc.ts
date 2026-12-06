@@ -29,8 +29,18 @@ import {
   type SyncCategory
 } from '../../../../src/launcher/instanceSync.js';
 import { discoverMinecraftRoots } from '../../../../src/launcher/launcherDiscovery.js';
+import {
+  exportLauncherConfigBundle,
+  importLauncherConfigBundle
+} from '../../../../src/launcher/launcherConfigBackup.js';
 import { readLauncherSettings } from '../../../../src/launcher/launcherSettings.js';
 import { scanInstalledMinecraftVersions } from '../../../../src/launcher/minecraftScanner.js';
+import {
+  deleteModPreset,
+  listModPresets,
+  saveModPreset
+} from '../../../../src/launcher/modPresetManager.js';
+import { testDownloadSourcesLatency } from '../../../../src/launcher/networkSpeedTest.js';
 import {
   applyOfflineSkinResourcePack,
   clearOfflineSkin,
@@ -52,6 +62,10 @@ import {
   removeFavoriteServer,
   upsertFavoriteServer
 } from '../../../../src/launcher/serverListManager.js';
+import {
+  readInstanceServersDat,
+  syncFavoriteServersToInstance
+} from '../../../../src/launcher/serversDatManager.js';
 import {
   analyzeLauncherStorage,
   cleanStorageTarget,
@@ -545,5 +559,93 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
       patch: { iconPath: '' }
     }).catch(() => undefined);
     return { cleared: true };
+  });
+
+  // ---------- servers.dat Bidirectional Sync ----------
+  ipcMain.handle('launcher:servers:importFromInstance', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const req = validateLauncherModListRequest(payload);
+    const gameDir = await resolveGameDir(req.minecraftRoot, req.versionId);
+    const datEntries = await readInstanceServersDat(gameDir);
+    const existing = await readFavoriteServers(serversStorePath);
+    const existingKeys = new Set(existing.map((s) => `${s.host.toLowerCase()}:${s.port}`));
+    let importedCount = 0;
+    let latest = existing;
+    for (const item of datEntries) {
+      const key = `${item.host.toLowerCase()}:${item.port}`;
+      if (existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      latest = await upsertFavoriteServer(serversStorePath, {
+        name: item.name,
+        address: item.port === 25565 ? item.host : `${item.host}:${item.port}`,
+        preferredVersionId: req.versionId
+      });
+      importedCount += 1;
+    }
+    return { importedCount, foundCount: datEntries.length, servers: latest };
+  });
+
+  ipcMain.handle('launcher:servers:syncToInstance', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const req = validateLauncherModListRequest(payload);
+      const gameDir = await resolveGameDir(req.minecraftRoot, req.versionId);
+      const favorites = await readFavoriteServers(serversStorePath);
+      return syncFavoriteServersToInstance({ gameDir, favorites });
+    });
+  });
+
+  // ---------- Mod Toggle Presets ----------
+  ipcMain.handle('launcher:modPresets:list', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const req = validateLauncherModListRequest(payload);
+    const gameDir = await resolveGameDir(req.minecraftRoot, req.versionId);
+    return listModPresets(gameDir);
+  });
+
+  ipcMain.handle('launcher:modPresets:save', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+    const gameDir = await resolveGameDir(req.minecraftRoot, req.versionId);
+    const name = typeof raw.name === 'string' ? raw.name : '';
+    const enabledFiles = Array.isArray(raw.enabledFiles)
+      ? raw.enabledFiles.filter((f): f is string => typeof f === 'string')
+      : [];
+    return saveModPreset({ gameDir, name, enabledFiles });
+  });
+
+  ipcMain.handle('launcher:modPresets:delete', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+    const gameDir = await resolveGameDir(req.minecraftRoot, req.versionId);
+    const presetId = typeof raw.presetId === 'string' ? raw.presetId : '';
+    return deleteModPreset({ gameDir, presetId });
+  });
+
+  // ---------- Download Source Latency Speed Test ----------
+  ipcMain.handle('launcher:network:speedTest', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    return testDownloadSourcesLatency();
+  });
+
+  // ---------- CraftDeck Config Bundle Backup & Migration ----------
+  ipcMain.handle('launcher:configBundle:export', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const outputPath = typeof raw.outputPath === 'string' ? raw.outputPath.trim() : '';
+    if (!outputPath) throw new Error('请选择导出文件路径');
+    return exportLauncherConfigBundle({ dataDir: desktopPaths.dataDir, outputPath });
+  });
+
+  ipcMain.handle('launcher:configBundle:import', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withAccountMutation(async () => {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const bundlePath = typeof raw.bundlePath === 'string' ? raw.bundlePath.trim() : '';
+      if (!bundlePath) throw new Error('请选择要导入的配置备份文件');
+      return importLauncherConfigBundle({ dataDir: desktopPaths.dataDir, bundlePath });
+    });
   });
 }

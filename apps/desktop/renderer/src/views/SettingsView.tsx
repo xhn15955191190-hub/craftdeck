@@ -3,8 +3,10 @@ import { MULTIPLAYER_ABOUT_NOTICES } from '../../../../../src/multiplayer/aboutN
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
+import { checkJvmPresetCompatibility, JVM_OPTIMIZATION_PRESETS, type JvmPresetId } from '../../../../../src/launcher/jvmPresets.js';
 import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
+import type { DownloadSourceProbeResult } from '../../../../../src/launcher/networkSpeedTest.js';
 import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
 import type { LauncherStorageReport, StorageCleanTarget } from '../../../../../src/launcher/storageManager.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
@@ -69,6 +71,7 @@ export function SettingsView({
   onNotify: (msg: string) => void;
 }) {
   const [memory, setMemory] = useState(String(settings.maxMemoryMb));
+  const [extraJvmArgs, setExtraJvmArgs] = useState(settings.extraJvmArgs ?? '');
   const [group, setGroup] = useState<SettingsGroup>('all');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [msClientId, setMsClientId] = useState('');
@@ -86,8 +89,12 @@ export function SettingsView({
   const [storageReport, setStorageReport] = useState<LauncherStorageReport | null>(null);
   const [scanningStorage, setScanningStorage] = useState(false);
   const [cleaningTarget, setCleaningTarget] = useState<StorageCleanTarget | null>(null);
+  const [speedResults, setSpeedResults] = useState<DownloadSourceProbeResult[] | null>(null);
+  const [testingSpeed, setTestingSpeed] = useState(false);
+  const [migratingConfig, setMigratingConfig] = useState(false);
 
   useEffect(() => setMemory(String(settings.maxMemoryMb)), [settings.maxMemoryMb]);
+  useEffect(() => setExtraJvmArgs(settings.extraJvmArgs ?? ''), [settings.extraJvmArgs]);
 
   useEffect(() => {
     let live = true;
@@ -151,6 +158,61 @@ export function SettingsView({
       onNotify(formatErrorMessage(error, `${label}失败`));
     } finally {
       setCleaningTarget(null);
+    }
+  }
+
+  function applyGlobalJvmPreset(presetId: JvmPresetId) {
+    const matchedJava = javaRuntimes.find((j) => j.path === settings.javaPath);
+    const check = checkJvmPresetCompatibility(presetId, matchedJava?.version?.major);
+    if (!check.compatible && check.warning) {
+      onNotify(check.warning);
+      return;
+    }
+    setExtraJvmArgs(check.preset.args);
+    void save({ extraJvmArgs: check.preset.args }, `已应用全局 JVM 预设：${check.preset.label}`);
+  }
+
+  async function runSpeedTest() {
+    if (!api.launcher.speedTest) return;
+    setTestingSpeed(true);
+    try {
+      const results = await api.launcher.speedTest();
+      setSpeedResults(results);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '下载源测速失败'));
+    } finally {
+      setTestingSpeed(false);
+    }
+  }
+
+  async function exportConfigBundle() {
+    if (!api.launcher.exportConfigBundle || !api.dialogs.selectSaveZip) return;
+    const outputPath = await api.dialogs.selectSaveZip('craftdeck-config-backup');
+    if (!outputPath) return;
+    setMigratingConfig(true);
+    try {
+      const res = await api.launcher.exportConfigBundle({ outputPath });
+      onNotify(`已导出启动器配置备份（共 ${res.includedFiles.length} 项）到 ${shortPath(res.outputPath, 2)}`);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '导出启动器配置失败'));
+    } finally {
+      setMigratingConfig(false);
+    }
+  }
+
+  async function importConfigBundle() {
+    if (!api.launcher.importConfigBundle) return;
+    const bundlePath = await api.dialogs.selectFile([{ name: 'CraftDeck 配置备份 (.zip)', extensions: ['zip'] }]);
+    if (!bundlePath) return;
+    setMigratingConfig(true);
+    try {
+      const res = await api.launcher.importConfigBundle({ bundlePath });
+      await onRefresh?.();
+      onNotify(`已恢复 ${res.restoredFiles.length} 项启动器配置，立即生效`);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '导入启动器配置失败'));
+    } finally {
+      setMigratingConfig(false);
     }
   }
 
@@ -418,6 +480,48 @@ export function SettingsView({
               </span>
             )}
           </div>
+          <div className="cd-field">
+            <span>全局额外 JVM 参数（可选）</span>
+            <div className="cd-chip-row" style={{ marginBottom: 4 }}>
+              {JVM_OPTIMIZATION_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`cd-chip ${extraJvmArgs.trim() === preset.args ? 'is-active' : ''}`}
+                  title={preset.summary}
+                  onClick={() => applyGlobalJvmPreset(preset.id)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+              {extraJvmArgs.trim() && (
+                <button
+                  type="button"
+                  className="cd-chip"
+                  onClick={() => {
+                    setExtraJvmArgs('');
+                    void save({ extraJvmArgs: '' }, '已清空全局额外 JVM 参数');
+                  }}
+                >
+                  清空
+                </button>
+              )}
+            </div>
+            <input
+              className="cd-input code"
+              placeholder="点击上方预设一键填入，或输入自定义 JVM 参数"
+              value={extraJvmArgs}
+              onChange={(e) => setExtraJvmArgs(e.target.value)}
+              onBlur={() => {
+                if (extraJvmArgs.trim() !== (settings.extraJvmArgs ?? '').trim()) {
+                  void save({ extraJvmArgs: extraJvmArgs.trim() }, '已更新全局额外 JVM 参数');
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </div>
         </Section>
 
         {api.storage && (
@@ -498,17 +602,52 @@ export function SettingsView({
         )}
 
         <Section title="下载源" description="国内网络建议保持自动，失败时会换另一个源重试。">
-          <Segment
-            label="下载源"
-            value={settings.downloadSourceMode ?? 'auto'}
-            onChange={(downloadSourceMode) => void save({ downloadSourceMode }, '下载源已更新')}
-            items={[
-              { id: 'auto', label: '自动' },
-              { id: 'bmclapi', label: 'BMCLAPI 镜像' },
-              { id: 'official', label: '官方' }
-            ]}
-          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <Segment
+              label="下载源"
+              value={settings.downloadSourceMode ?? 'auto'}
+              onChange={(downloadSourceMode) => void save({ downloadSourceMode }, '下载源已更新')}
+              items={[
+                { id: 'auto', label: '自动' },
+                { id: 'bmclapi', label: 'BMCLAPI 镜像' },
+                { id: 'official', label: '官方' }
+              ]}
+            />
+            {api.launcher.speedTest && (
+              <Button size="sm" variant="ghost" disabled={testingSpeed} onClick={() => void runSpeedTest()}>
+                {testingSpeed ? '测速中…' : '一键测速'}
+              </Button>
+            )}
+          </div>
+          {speedResults && (
+            <div className="cd-strip" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+              {speedResults.map((item) => (
+                <div key={item.id}>
+                  <div className="cd-strip-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span>{item.label}</span>
+                    <Badge tone={item.ok ? ((item.latencyMs ?? 999) < 250 ? 'accent' : 'neutral') : 'negative'}>
+                      {item.ok ? `${item.latencyMs} ms` : (item.error || '不可达')}
+                    </Badge>
+                  </div>
+                  <div className="cd-strip-note">{item.role === 'game' ? '游戏本体与依赖库源' : '模组 / 光影资源源'}</div>
+                </div>
+              ))}
+            </div>
+          )}
         </Section>
+
+        {api.launcher.exportConfigBundle && api.launcher.importConfigBundle && (
+          <Section title="启动器配置迁移" description="一键备份全局设置、收藏服务器、实例备注/标签/星标与默认 options.txt 模板（不含账号登录凭据），换电脑秒恢复。">
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button size="sm" disabled={migratingConfig} onClick={() => void exportConfigBundle()}>
+                {migratingConfig ? '处理中…' : '导出配置备份 (.zip)'}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={migratingConfig} onClick={() => void importConfigBundle()}>
+                从备份导入恢复
+              </Button>
+            </div>
+          </Section>
+        )}
         </>
         )}
 

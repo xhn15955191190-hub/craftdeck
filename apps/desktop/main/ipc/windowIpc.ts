@@ -96,6 +96,21 @@ export function registerWindowIpc(ctx: MainIpcContext): void {
     return res.canceled ? null : (res.filePath ?? null);
   });
 
+  ipcMain.handle('dialog:selectSaveZip', async (event, suggestedName?: string) => {
+    requireTrustedMainWindowFrame(event);
+    const win = ctx.mainWindow;
+    if (!win || win.isDestroyed()) return null;
+    const base = typeof suggestedName === 'string' && suggestedName.trim()
+      ? suggestedName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 80)
+      : 'craftdeck-config-backup';
+    const defaultPath = base.endsWith('.zip') ? base : `${base}.zip`;
+    const res = await dialog.showSaveDialog(win, {
+      defaultPath,
+      filters: [{ name: 'ZIP 压缩包 (.zip)', extensions: ['zip'] }]
+    });
+    return res.canceled ? null : (res.filePath ?? null);
+  });
+
   ipcMain.handle('desktop:external-link:open', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const parsed = openExternalSchema.safeParse(payload);

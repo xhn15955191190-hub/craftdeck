@@ -22,12 +22,13 @@ import type {
   PreLaunchHealthCheckItem,
   PreLaunchHealthCheckResult
 } from '../../../../../src/launcher/preLaunchHealthCheck.js';
+import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
 import type { FavoriteServer, ServerPingResult } from '../../../../../src/launcher/serverListManager.js';
 import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
 import type { CraftDeckApi, ModListEntry, NavTabId, SaveEntry } from '../api/launcherApi.js';
 import { Badge, Button, Dot, EmptyState, Segment, ToggleSwitch, type Tone } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatBytes, formatClock, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath } from '../format.js';
+import { formatBytes, formatClock, formatGameMode, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath, supportsQuickPlayWorld } from '../format.js';
 import type { DetailTab } from './InstanceDetailView.js';
 
 type ReadinessCell = {
@@ -101,8 +102,23 @@ export function HomeView({
   const [newServerName, setNewServerName] = useState('');
   const [newServerAddr, setNewServerAddr] = useState('');
   const [discoveredRoots, setDiscoveredRoots] = useState<DiscoveredMinecraftRoot[]>([]);
+  const [crashHint, setCrashHint] = useState<LocalCrashAnalysis | null>(null);
+  const [disablingSuspect, setDisablingSuspect] = useState(false);
 
   const selected = instances.find((item) => item.versionId === settings.selectedVersionId) ?? instances[0];
+
+  useEffect(() => {
+    if (launchStatus.status !== 'error' || !selected || !settings.minecraftRoot) {
+      setCrashHint(null);
+      return;
+    }
+    let live = true;
+    const versionId = launchStatus.versionId || selected.versionId;
+    void api.launcher.analyzeCrash({ minecraftRoot: settings.minecraftRoot, versionId, kind: 'latest-log' })
+      .then((res) => { if (live) setCrashHint(res); })
+      .catch(() => { if (live) setCrashHint(null); });
+    return () => { live = false; };
+  }, [api, launchStatus.status, launchStatus.versionId, selected, settings.minecraftRoot]);
 
   useEffect(() => {
     if (selected || !api.launcher.discoverRoots) {
@@ -343,15 +359,19 @@ export function HomeView({
   const warningCount = cells.filter((c) => c.tone === 'warning').length;
   void onSelectInstance;
 
-  async function handleLaunch(server?: FavoriteServer) {
-    if (!server && isRunning) {
+  async function handleLaunch(target?: FavoriteServer | { worldName: string; worldLabel: string }) {
+    const isWorld = Boolean(target && 'worldName' in target);
+    const server = target && !('worldName' in target) ? target : undefined;
+    const world = isWorld ? (target as { worldName: string; worldLabel: string }) : undefined;
+
+    if (!target && isRunning) {
       await api.launcher.stop();
       onNotify('已请求结束游戏进程');
       await onRefresh();
       return;
     }
     if (isRunning) {
-      onNotify('游戏正在运行，请先结束当前游戏进程再直连服务器');
+      onNotify('游戏正在运行，请先结束当前游戏进程再直连启动');
       return;
     }
     setStarting(true);
@@ -363,13 +383,16 @@ export function HomeView({
         minecraftRoot: settings.minecraftRoot,
         javaPath: settings.javaPath,
         versionId: targetVersionId,
-        ...(server ? { serverHost: server.host, serverPort: server.port } : {})
+        ...(server ? { serverHost: server.host, serverPort: server.port } : {}),
+        ...(world ? { worldName: world.worldName } : {})
       });
       onNotify(
         res.started
           ? server
             ? `正在启动 ${selectedName} 并直连 ${server.name}`
-            : `正在启动 ${selectedName}`
+            : world
+              ? `正在启动 ${selectedName} 并直接进入世界「${world.worldLabel}」`
+              : `正在启动 ${selectedName}`
           : res.reason || '没有启动成功，请检查 Java 和游戏文件'
       );
       await onRefresh();
@@ -377,6 +400,60 @@ export function HomeView({
       onNotify(formatErrorMessage(error, '启动失败'));
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function importServersFromCurrent() {
+    if (!api.servers?.importFromInstance) return;
+    try {
+      const res = await api.servers.importFromInstance({ minecraftRoot: settings.minecraftRoot, versionId: selected.versionId });
+      setServers(res.servers);
+      if (res.importedCount > 0) {
+        onNotify(`已从当前实例 servers.dat 导入 ${res.importedCount} 个服务器`);
+        void pingAllServers(res.servers);
+      } else if (res.foundCount > 0) {
+        onNotify('当前实例 servers.dat 中的服务器已在收藏列表中');
+      } else {
+        onNotify('当前实例尚未在游戏内添加服务器（未找到 servers.dat）');
+      }
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '读取 servers.dat 失败'));
+    }
+  }
+
+  async function syncServersToCurrent() {
+    if (!api.servers?.syncToInstance) return;
+    try {
+      const res = await api.servers.syncToInstance({ minecraftRoot: settings.minecraftRoot, versionId: selected.versionId });
+      onNotify(
+        res.addedCount > 0
+          ? `已将 ${res.addedCount} 个收藏服务器写入当前实例 servers.dat`
+          : `当前实例 servers.dat 已包含全部收藏服务器（共 ${res.totalCount} 个）`
+      );
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '写入 servers.dat 失败'));
+    }
+  }
+
+  async function disableSuspectedMod(fileName: string) {
+    setDisablingSuspect(true);
+    try {
+      const targetVersionId = launchStatus.versionId || selected.versionId;
+      await api.instances.toggleMod({
+        minecraftRoot: settings.minecraftRoot,
+        versionId: targetVersionId,
+        fileName,
+        enabled: false
+      });
+      setCrashHint((prev) => prev
+        ? { ...prev, suspectedMods: prev.suspectedMods?.filter((m) => m.fileName !== fileName) }
+        : prev);
+      onNotify(`已停用嫌疑模组 ${fileName}，现在可尝试重新启动游戏`);
+      await onRefresh();
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '停用模组失败'));
+    } finally {
+      setDisablingSuspect(false);
     }
   }
 
@@ -514,24 +591,41 @@ export function HomeView({
         </div>
 
         {(isRunning || launchStatus.status === 'error') && (
-          <div className={`cd-status-banner ${launchStatus.status === 'error' ? 'cd-status-banner--error' : ''}`} role="status">
-            <div style={{ minWidth: 0 }}>
+          <div className={`cd-status-banner ${launchStatus.status === 'error' ? 'cd-status-banner--error' : ''}`} role="status" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ minWidth: 0, flex: '1 1 260px' }}>
               <strong>{isRunning ? '游戏正在运行' : '上次游戏异常退出'}</strong>
               <span style={{ marginLeft: 10, fontSize: 13 }}>
                 {isRunning
                   ? `实例 ${launchStatus.versionId ?? selectedName} · 启动于 ${formatClock(launchStatus.startedAt)} · PID ${launchStatus.pid ?? '—'}`
-                  : (launchStatus.lastError ?? (launchStatus.exitCode != null ? `退出代码 ${launchStatus.exitCode}` : '请查看崩溃日志'))}
+                  : (crashHint?.summary || launchStatus.lastError || (launchStatus.exitCode != null ? `退出代码 ${launchStatus.exitCode}` : '请查看崩溃日志'))}
               </span>
+              {!isRunning && crashHint?.suspectedMods?.[0] && (
+                <div style={{ fontSize: 12, marginTop: 4 }}>
+                  嫌疑模组：<strong className="code">{crashHint.suspectedMods[0].fileName}</strong>（{crashHint.suspectedMods[0].reason}）
+                </div>
+              )}
             </div>
-            <Button
-              size="sm"
-              variant={launchStatus.status === 'error' ? 'primary' : 'secondary'}
-              onClick={() => (launchStatus.status === 'error'
-                ? onOpenInstanceDetail(selected.versionId, 'diagnostics')
-                : onOpenLiveLogs ? onOpenLiveLogs() : onOpenInstanceDetail(selected.versionId, 'diagnostics'))}
-            >
-              {launchStatus.status === 'error' ? '分析崩溃原因' : '查看实时日志'}
-            </Button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+              {!isRunning && crashHint?.suspectedMods?.[0] && (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={disablingSuspect}
+                  onClick={() => void disableSuspectedMod(crashHint.suspectedMods![0]!.fileName)}
+                >
+                  {disablingSuspect ? '停用中…' : '一键停用该模组'}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant={launchStatus.status === 'error' ? 'primary' : 'secondary'}
+                onClick={() => (launchStatus.status === 'error'
+                  ? onOpenInstanceDetail(selected.versionId, 'diagnostics')
+                  : onOpenLiveLogs ? onOpenLiveLogs() : onOpenInstanceDetail(selected.versionId, 'diagnostics'))}
+              >
+                {launchStatus.status === 'error' ? '分析崩溃原因' : '查看实时日志'}
+              </Button>
+            </div>
           </div>
         )}
 
@@ -656,23 +750,48 @@ export function HomeView({
             </p>
           ) : (
             <div className="cd-rows">
-              {saves.slice(0, 5).map((s) => (
-                <div key={s.saveName} className="cd-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="cd-cell-title truncate">{s.levelName || s.saveName}</div>
-                    <div className="cd-cell-sub num">
-                      上次游玩 {formatLastPlayed(s.lastModified || s.lastPlayed)} · {formatBytes(s.sizeBytes)}
+              {saves.slice(0, 5).map((s) => {
+                const mode = formatGameMode(s.gameType, s.hardcore);
+                const canQuickPlay = supportsQuickPlayWorld(selected.minecraftVersion);
+                return (
+                  <div key={s.saveName} className="cd-row">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      {s.iconDataUrl && (
+                        <img src={s.iconDataUrl} alt="" className="cd-cover-avatar cd-cover-avatar--sm" />
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span className="cd-cell-title truncate">{s.levelName || s.saveName}</span>
+                          {mode && <Badge tone={s.hardcore ? 'negative' : 'neutral'}>{mode}</Badge>}
+                        </div>
+                        <div className="cd-cell-sub num">
+                          上次游玩 {formatLastPlayed(s.lastModified || s.lastPlayed)} · {formatBytes(s.sizeBytes)}
+                          {s.versionName ? ` · ${s.versionName}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flex: 'none' }}>
+                      {canQuickPlay && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={starting || isRunning || blocked}
+                          onClick={() => void handleLaunch({ worldName: s.folderName || s.saveName, worldLabel: s.levelName || s.saveName })}
+                        >
+                          进世界
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        className="cd-text-action"
+                        onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
+                      >
+                        管理
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="cd-text-action"
-                    onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
-                  >
-                    管理
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -721,9 +840,31 @@ export function HomeView({
 
           {api.servers && (
             <section className="cd-panel" aria-labelledby="quick-servers-title">
-              <div className="cd-panel-head">
+              <div className="cd-panel-head" style={{ flexWrap: 'wrap', gap: 6 }}>
                 <h2 className="cd-section-title" id="quick-servers-title">服务器直连</h2>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  {api.servers.importFromInstance && (
+                    <button
+                      type="button"
+                      className="cd-text-action"
+                      style={{ color: 'var(--muted)', fontSize: 12 }}
+                      title="从当前实例的 servers.dat 导入游戏内服务器列表"
+                      onClick={() => void importServersFromCurrent()}
+                    >
+                      导入
+                    </button>
+                  )}
+                  {api.servers.syncToInstance && servers.length > 0 && (
+                    <button
+                      type="button"
+                      className="cd-text-action"
+                      style={{ color: 'var(--muted)', fontSize: 12 }}
+                      title="将收藏的服务器同步写入当前实例的 servers.dat"
+                      onClick={() => void syncServersToCurrent()}
+                    >
+                      同步到实例
+                    </button>
+                  )}
                   {servers.length > 0 && (
                     <button
                       type="button"
@@ -839,23 +980,47 @@ export function HomeView({
               <p className="cd-empty" style={{ margin: 0 }}>还没有本地存档，进入游戏创建世界后会显示在这里。</p>
             ) : (
               <div className="cd-rows">
-                {saves.slice(0, 3).map((s) => (
-                  <div className="cd-row" key={s.saveName}>
-                    <div style={{ minWidth: 0 }}>
-                      <div className="cd-cell-title truncate">{s.levelName || s.saveName}</div>
-                      <div className="cd-cell-sub num">
-                        {formatLastPlayed(s.lastModified || s.lastPlayed)} · {formatBytes(s.sizeBytes)}
+                {saves.slice(0, 3).map((s) => {
+                  const mode = formatGameMode(s.gameType, s.hardcore);
+                  const canQuickPlay = supportsQuickPlayWorld(selected.minecraftVersion);
+                  return (
+                    <div className="cd-row" key={s.saveName}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        {s.iconDataUrl && (
+                          <img src={s.iconDataUrl} alt="" className="cd-cover-avatar cd-cover-avatar--sm" />
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <span className="cd-cell-title truncate">{s.levelName || s.saveName}</span>
+                            {mode && <Badge tone={s.hardcore ? 'negative' : 'neutral'}>{mode}</Badge>}
+                          </div>
+                          <div className="cd-cell-sub num">
+                            {formatLastPlayed(s.lastModified || s.lastPlayed)} · {formatBytes(s.sizeBytes)}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+                        {canQuickPlay && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={starting || isRunning || blocked}
+                            onClick={() => void handleLaunch({ worldName: s.folderName || s.saveName, worldLabel: s.levelName || s.saveName })}
+                          >
+                            进世界
+                          </Button>
+                        )}
+                        <button
+                          type="button"
+                          className="cd-text-action"
+                          onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
+                        >
+                          管理
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="cd-text-action"
-                      onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
-                    >
-                      管理
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

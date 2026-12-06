@@ -24,7 +24,8 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
   dialogs: {
     selectDirectory: () => invoke('dialog:selectDirectory'),
     selectFile: (filters?: Array<{ name: string; extensions: string[] }>) => invoke('dialog:selectFile', filters),
-    selectSaveMrpack: (suggestedName?: string) => invoke('dialog:selectSaveMrpack', suggestedName)
+    selectSaveMrpack: (suggestedName?: string) => invoke('dialog:selectSaveMrpack', suggestedName),
+    selectSaveZip: (suggestedName?: string) => invoke('dialog:selectSaveZip', suggestedName)
   },
   openExternalHttps: (url: string) => invoke('desktop:external-link:open', { url }),
   getPathForFile: (file: File) => {
@@ -112,7 +113,10 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     analyzeCrash: (payload?: unknown) => invoke('launcher:diagnostics:analyze', payload),
     exportDiagnostics: (payload: unknown) => invoke('launcher:diagnostics:exportGame', payload),
     discoverRoots: (payload?: unknown) => invoke('launcher:roots:discover', payload),
-    recommendMemory: (payload?: unknown) => invoke('launcher:memory:recommend', payload)
+    recommendMemory: (payload?: unknown) => invoke('launcher:memory:recommend', payload),
+    speedTest: () => invoke('launcher:network:speedTest'),
+    exportConfigBundle: (payload: unknown) => invoke('launcher:configBundle:export', payload),
+    importConfigBundle: (payload: unknown) => invoke('launcher:configBundle:import', payload)
   },
   storage: {
     analyze: (payload?: unknown) => invoke('launcher:storage:analyze', payload),
@@ -137,6 +141,9 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     restoreMod: (payload: unknown) => invoke('launcher:mods:restore', payload),
     listTrashedMods: (payload: unknown) => invoke('launcher:mods:trashList', payload),
     checkModUpdates: (payload: unknown) => invoke('launcher:mods:checkUpdates', payload),
+    listModPresets: (payload: unknown) => invoke('launcher:modPresets:list', payload),
+    saveModPreset: (payload: unknown) => invoke('launcher:modPresets:save', payload),
+    deleteModPreset: (payload: unknown) => invoke('launcher:modPresets:delete', payload),
     listResourcePacks: (payload: unknown) => invoke('launcher:resourcePacks:list', payload),
     toggleResourcePack: (payload: unknown) => invoke('launcher:resourcePacks:toggle', payload),
     backupResourcePack: (payload: unknown) => invoke('launcher:resourcePacks:backup', payload),
@@ -216,7 +223,9 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     list: () => invoke('launcher:servers:list'),
     upsert: (payload: unknown) => invoke('launcher:servers:upsert', payload),
     remove: (payload: unknown) => invoke('launcher:servers:remove', payload),
-    ping: (payload: unknown) => invoke('launcher:servers:ping', payload)
+    ping: (payload: unknown) => invoke('launcher:servers:ping', payload),
+    importFromInstance: (payload: unknown) => invoke('launcher:servers:importFromInstance', payload),
+    syncToInstance: (payload: unknown) => invoke('launcher:servers:syncToInstance', payload)
   },
   skins: {
     get: (payload: unknown) => invoke('launcher:skins:get', payload),

@@ -93,3 +93,30 @@ export function sanitizeInstanceId(raw: string, fallback = 'modpack'): string {
     ? safeFallback
     : `modpack-${Date.now().toString(36).slice(-4)}`;
 }
+
+export function formatGameMode(gameType?: number, hardcore?: boolean): string {
+  if (hardcore) return '极限';
+  if (gameType === 0) return '生存';
+  if (gameType === 1) return '创造';
+  if (gameType === 2) return '冒险';
+  if (gameType === 3) return '旁观';
+  return '';
+}
+
+export function supportsQuickPlayWorld(minecraftVersion?: string): boolean {
+  if (!minecraftVersion) return false;
+  const id = minecraftVersion.trim();
+  const rel = /^(\d+)\.(\d+)/.exec(id);
+  if (rel) {
+    const major = Number(rel[1]);
+    const minor = Number(rel[2]);
+    return major > 1 || (major === 1 && minor >= 20);
+  }
+  const snap = /^(\d{2})w(\d{2})[a-z]?$/i.exec(id);
+  if (snap) {
+    const year = Number(snap[1]);
+    const week = Number(snap[2]);
+    return year > 23 || (year === 23 && week >= 14);
+  }
+  return false;
+}

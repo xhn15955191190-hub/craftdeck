@@ -205,7 +205,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     return scanInstalledMinecraftVersions({ minecraftRoot, gameDirectories });
   });
 
-  ipcMain.handle('launcher:start', async (event, payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number }) => {
+  ipcMain.handle('launcher:start', async (event, payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number; worldName?: string }) => {
     requireTrustedMainWindowFrame(event);
     try {
       const settings = await readHydratedSettings();
@@ -353,9 +353,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     const latestLog = await readGameLogFile({ ...request, gameDirectory, logName: 'latest.log', maxChars: 80_000 });
     const crashReport = payload?.fileName
       ? (await readCrashReport({ ...request, gameDirectory, fileName: payload.fileName, maxChars: 80_000 })).content
-      : kind === 'crash-report'
-        ? await readLatestCrashReportText(request.minecraftRoot, request.versionId, gameDirectory)
-        : '';
+      : await readLatestCrashReportText(request.minecraftRoot, request.versionId, gameDirectory);
     const mods = await listInstanceMods({ ...request, gameDirectory });
     return analyzeCrashLocally({
       kind,

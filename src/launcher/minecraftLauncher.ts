@@ -20,6 +20,7 @@ export type MinecraftLauncherStartOptions = {
   minecraftRoot: string; version: ParsedMinecraftVersion; settings: LauncherSettings;
   identity?: LaunchIdentity; gameDirectory?: string; signal?: AbortSignal;
   serverAddress?: LaunchServerAddress;
+  worldName?: string;
 };
 export type MinecraftLauncherStartResult =
   | { started: true; pid?: number; versionId: string; command: string; args: string[]; missing: string[]; persistenceWarning?: 'launcher_launch_metadata_not_saved' }

@@ -6,8 +6,11 @@ import type { CommonGameOptions } from '../../../../../src/launcher/gameOptionsM
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { SyncCategory } from '../../../../../src/launcher/instanceSync.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
+import { checkJvmPresetCompatibility, JVM_OPTIMIZATION_PRESETS, type JvmPresetId } from '../../../../../src/launcher/jvmPresets.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import { createBisectSession, recordBisectOutcome, type ModBisectState } from '../../../../../src/launcher/modBisect.js';
+import { formatModManifestText } from '../../../../../src/launcher/modManifestFormat.js';
+import type { ModTogglePreset } from '../../../../../src/launcher/modPresetManager.js';
 import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
 import type { ScreenshotEntry } from '../../../../../src/launcher/screenshotManager.js';
 import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
@@ -25,7 +28,7 @@ import type {
 } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
-import { formatBytes, formatIsoDate, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath } from '../format.js';
+import { formatBytes, formatGameMode, formatIsoDate, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath, supportsQuickPlayWorld } from '../format.js';
 
 export type DetailTab = 'overview' | 'content' | 'saves' | 'screenshots' | 'diagnostics';
 type ContentKind = 'mods' | 'rp' | 'sp' | 'config';
@@ -132,6 +135,10 @@ export function InstanceDetailView({
   const [updatingMods, setUpdatingMods] = useState(false);
   const [modQuery, setModQuery] = useState('');
   const [modFilter, setModFilter] = useState<ModFilter>('all');
+  const [selectedModFiles, setSelectedModFiles] = useState<Set<string>>(new Set());
+  const [modPresets, setModPresets] = useState<ModTogglePreset[]>([]);
+  const [presetNameInput, setPresetNameInput] = useState('');
+  const [presetBarOpen, setPresetBarOpen] = useState(false);
 
   const [resourcePacks, setResourcePacks] = useState<PackEntry[]>([]);
   const [shaderPacks, setShaderPacks] = useState<PackEntry[]>([]);
@@ -195,6 +202,9 @@ export function InstanceDetailView({
     setModUpdates({});
     setModQuery('');
     setModFilter('all');
+    setSelectedModFiles(new Set());
+    setPresetBarOpen(false);
+    setPresetNameInput('');
     setSelectedConfigPath(null);
     setConfigPreview(null);
     setEditingConfig(false);
@@ -262,8 +272,9 @@ export function InstanceDetailView({
         api.instances.listResourcePacks(req).catch(() => [] as PackEntry[]),
         api.instances.listShaderPacks(req).catch(() => [] as PackEntry[]),
         api.instances.listConfigs?.(req).catch(() => [] as ConfigFileEntry[]) ?? Promise.resolve([] as ConfigFileEntry[]),
-        api.content.location(req).then((loc) => api.content.installed({ gameDir: loc.gameDir })).catch(() => [] as InstalledContent[])
-      ]).then(([modRes, t, rp, sp, cfgs, instContent]) => {
+        api.content.location(req).then((loc) => api.content.installed({ gameDir: loc.gameDir })).catch(() => [] as InstalledContent[]),
+        api.instances.listModPresets?.(req).catch(() => [] as ModTogglePreset[]) ?? Promise.resolve([] as ModTogglePreset[])
+      ]).then(([modRes, t, rp, sp, cfgs, instContent, presets]) => {
         if (!live) return;
         setMods(modRes.mods);
         setDuplicateMods(modRes.duplicates ?? []);
@@ -272,6 +283,7 @@ export function InstanceDetailView({
         setShaderPacks(sp);
         setConfigs(cfgs);
         setInstalledContent(instContent);
+        setModPresets(presets);
         if (modRes.mods.length > 0) {
           void api.launcher.recommendMemory?.({
             isModpack: instance.isModpack || modRes.mods.length > 0,
@@ -374,6 +386,109 @@ export function InstanceDetailView({
     await onRefresh();
     onNotify('已保存实例启动设置');
   });
+
+  function applyJvmPreset(presetId: JvmPresetId) {
+    const activeJavaPath = customJavaPath.trim() || settings.javaPath;
+    const matchedJava = javaRuntimes.find((j) => j.path === activeJavaPath);
+    const check = checkJvmPresetCompatibility(presetId, matchedJava?.version?.major);
+    if (!check.compatible && check.warning) {
+      onNotify(check.warning);
+      return;
+    }
+    setCustomJvmArgs(check.preset.args);
+    onNotify(`已填入「${check.preset.label}」参数，点击下方保存生效`);
+  }
+
+  async function batchToggleSelectedMods(enable: boolean) {
+    const targets = mods.filter((m) => selectedModFiles.has(m.fileName) && m.enabled !== enable);
+    if (!targets.length) {
+      setSelectedModFiles(new Set());
+      return;
+    }
+    await run(async () => {
+      for (const m of targets) {
+        await api.instances.toggleMod({ ...req, fileName: m.fileName, enabled: enable });
+      }
+      setSelectedModFiles(new Set());
+      await reloadMods();
+      onNotify(`已批量${enable ? '启用' : '停用'} ${targets.length} 个模组`);
+    });
+  }
+
+  async function batchTrashSelectedMods() {
+    const targets = mods.filter((m) => selectedModFiles.has(m.fileName));
+    if (!targets.length) return;
+    await run(async () => {
+      for (const m of targets) {
+        await api.instances.trashMod({ ...req, fileName: m.fileName });
+      }
+      setSelectedModFiles(new Set());
+      await reloadMods();
+      onNotify(`已将 ${targets.length} 个模组移入回收站`);
+    });
+  }
+
+  async function saveCurrentModPreset() {
+    if (!api.instances.saveModPreset) return;
+    const clean = presetNameInput.trim();
+    if (!clean) {
+      onNotify('请输入预设方案名称（如：日常光影、极速生电）');
+      return;
+    }
+    await run(async () => {
+      const enabledFiles = mods.filter((m) => m.enabled).map((m) => m.fileName.replace(/\.disabled$/i, ''));
+      const next = await api.instances.saveModPreset!({ ...req, name: clean, enabledFiles });
+      setModPresets(next);
+      setPresetNameInput('');
+      onNotify(`已保存模组预设「${clean}」（含 ${enabledFiles.length} 个启用模组）`);
+    });
+  }
+
+  async function applyModPreset(preset: ModTogglePreset) {
+    await run(async () => {
+      const allBases = mods.map((m) => m.fileName.replace(/\.disabled$/i, ''));
+      await applyModEnabledMask(new Set(preset.enabledFiles), allBases);
+      onNotify(`已切换到模组预设「${preset.name}」`);
+    });
+  }
+
+  async function copyModManifest() {
+    const text = formatModManifestText({
+      instanceTitle: shownTitle,
+      minecraftVersion: instance.minecraftVersion,
+      loaderLabel: loaderLabel(instance.loaderType),
+      mods: mods.map((m) => ({
+        name: m.chineseTitle?.trim() || m.metadata?.mods?.[0]?.displayName?.trim() || m.name || m.guessedName || m.fileName,
+        version: m.metadata?.mods?.[0]?.version?.trim() || m.version || m.guessedVersion,
+        fileName: m.fileName,
+        enabled: m.enabled
+      }))
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(`已复制 ${mods.length} 个模组的清单到剪贴板`);
+    } catch {
+      onNotify('复制失败，请检查剪贴板权限');
+    }
+  }
+
+  async function launchIntoWorld(save: SaveEntry) {
+    await run(async () => {
+      const folder = save.folderName || save.saveName;
+      const res = await api.launcher.start({
+        minecraftRoot: settings.minecraftRoot,
+        javaPath: settings.javaPath,
+        versionId: instance.versionId,
+        worldName: folder
+      });
+      onNotify(
+        res.started
+          ? `正在启动 ${shownTitle} 并直接进入世界「${save.levelName || save.saveName}」`
+          : res.reason || '未能启动，请检查 Java 与游戏文件'
+      );
+      await onRefresh();
+    });
+  }
 
   function addTag() {
     const clean = tagInput.trim().slice(0, 24);
@@ -1086,6 +1201,19 @@ export function InstanceDetailView({
               </div>
               <label className="cd-field">
                 <span>额外 JVM 参数（可选）</span>
+                <div className="cd-chip-row" style={{ marginBottom: 4 }}>
+                  {JVM_OPTIMIZATION_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`cd-chip ${customJvmArgs.trim() === preset.args ? 'is-active' : ''}`}
+                      title={preset.summary}
+                      onClick={() => applyJvmPreset(preset.id)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
                 <input
                   className="cd-input code"
                   placeholder="例如 -XX:+UseG1GC"
@@ -1501,6 +1629,18 @@ export function InstanceDetailView({
                       冲突排查
                     </Button>
                   )}
+                  {mods.length > 0 && (
+                    <>
+                      {api.instances.listModPresets && (
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPresetBarOpen((v) => !v)}>
+                          {presetBarOpen ? '收起预设' : `模组预设${modPresets.length ? ` (${modPresets.length})` : ''}`}
+                        </Button>
+                      )}
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void copyModManifest()}>
+                        复制清单
+                      </Button>
+                    </>
+                  )}
                 </>
               )}
               <Button size="sm" onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: contentFolder }), '无法打开目录')}>
@@ -1596,6 +1736,73 @@ export function InstanceDetailView({
                 <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
                   {duplicateMods.map((d) => `${d.normalizedName}（${d.files.join(' / ')}）`).join('；')}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {contentKind === 'mods' && presetBarOpen && api.instances.saveModPreset && (
+            <section className="cd-panel cd-panel--well" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <input
+                  className="cd-input"
+                  style={{ width: 220, height: 30 }}
+                  placeholder="输入方案名（如：日常光影、极速生电）"
+                  value={presetNameInput}
+                  onChange={(e) => setPresetNameInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void saveCurrentModPreset();
+                    }
+                  }}
+                />
+                <Button size="sm" variant="primary" disabled={busy || !presetNameInput.trim()} onClick={() => void saveCurrentModPreset()}>
+                  保存当前开关组合
+                </Button>
+                <span className="muted" style={{ fontSize: 12 }}>仅记录启停状态，不重复占用磁盘空间</span>
+              </div>
+              {modPresets.length > 0 && (
+                <div className="cd-chip-row">
+                  {modPresets.map((p) => (
+                    <span key={p.id} className="cd-tag-chip" style={{ gap: 6, paddingRight: 6 }}>
+                      <button
+                        type="button"
+                        style={{ color: 'var(--ink)', fontWeight: 500 }}
+                        disabled={busy}
+                        onClick={() => void applyModPreset(p)}
+                        title={`点击切换为「${p.name}」（启用 ${p.enabledFiles.length} 个模组）`}
+                      >
+                        {p.name}（{p.enabledFiles.length}）
+                      </button>
+                      {api.instances.deleteModPreset && (
+                        <button
+                          type="button"
+                          aria-label={`删除预设 ${p.name}`}
+                          disabled={busy}
+                          onClick={() => void run(async () => {
+                            const next = await api.instances.deleteModPreset!({ ...req, presetId: p.id });
+                            setModPresets(next);
+                            onNotify(`已删除预设「${p.name}」`);
+                          })}
+                        >
+                          <X size={11} />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {contentKind === 'mods' && selectedModFiles.size > 0 && (
+            <div className="cd-panel cd-panel--well" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 12px', flexWrap: 'wrap' }}>
+              <span className="num" style={{ fontSize: 13, fontWeight: 500 }}>已选中 {selectedModFiles.size} 个模组</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <Button size="sm" disabled={busy} onClick={() => void batchToggleSelectedMods(true)}>批量启用</Button>
+                <Button size="sm" disabled={busy} onClick={() => void batchToggleSelectedMods(false)}>批量停用</Button>
+                <Button size="sm" variant="danger" disabled={busy} onClick={() => void batchTrashSelectedMods()}>批量移入回收站</Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelectedModFiles(new Set())}>取消选择</Button>
               </div>
             </div>
           )}
@@ -1746,7 +1953,25 @@ export function InstanceDetailView({
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>名称</th>
+                    <th>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        {contentKind === 'mods' && filteredMods.length > 0 && (
+                          <input
+                            type="checkbox"
+                            aria-label="全选当前筛选模组"
+                            checked={filteredMods.length > 0 && filteredMods.every((m) => selectedModFiles.has(m.fileName))}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedModFiles(new Set(filteredMods.map((m) => m.fileName)));
+                              } else {
+                                setSelectedModFiles(new Set());
+                              }
+                            }}
+                          />
+                        )}
+                        <span>名称</span>
+                      </div>
+                    </th>
                     <th>版本</th>
                     <th className="num">大小</th>
                     <th className="num">启用</th>
@@ -1758,6 +1983,21 @@ export function InstanceDetailView({
                     <tr key={row.key}>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          {contentKind === 'mods' && (
+                            <input
+                              type="checkbox"
+                              aria-label={`选择 ${row.name}`}
+                              checked={selectedModFiles.has(row.key)}
+                              onChange={(e) => {
+                                setSelectedModFiles((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(row.key);
+                                  else next.delete(row.key);
+                                  return next;
+                                });
+                              }}
+                            />
+                          )}
                           <span className="cd-cell-title truncate" style={row.enabled ? undefined : { color: 'var(--muted)' }}>
                             {row.name}
                             {row.englishName && (
@@ -1911,11 +2151,42 @@ export function InstanceDetailView({
                 </tr>
               </thead>
               <tbody>
-                {saves.map((s) => (
+                {saves.map((s) => {
+                  const mode = formatGameMode(s.gameType, s.hardcore);
+                  const canQuickPlay = supportsQuickPlayWorld(instance.minecraftVersion);
+                  return (
                   <tr key={s.saveName}>
                     <td>
-                      <div className="cd-cell-title truncate">{s.levelName || s.saveName}</div>
-                      <div className="cd-cell-sub truncate">saves/{s.folderName || s.saveName}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                        {s.iconDataUrl && (
+                          <img src={s.iconDataUrl} alt="" className="cd-cover-avatar cd-cover-avatar--sm" />
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span className="cd-cell-title truncate">{s.levelName || s.saveName}</span>
+                            {mode && <Badge tone={s.hardcore ? 'negative' : 'neutral'}>{mode}</Badge>}
+                            {s.versionName && <Badge>{s.versionName}</Badge>}
+                          </div>
+                          <div className="cd-cell-sub truncate" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span>saves/{s.folderName || s.saveName}</span>
+                            {s.seed && (
+                              <button
+                                type="button"
+                                className="cd-text-action code"
+                                style={{ fontSize: 11, color: 'var(--muted)' }}
+                                title="点击复制世界种子"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(s.seed!)
+                                    .then(() => onNotify(`已复制世界种子：${s.seed}`))
+                                    .catch(() => onNotify('复制种子失败'));
+                                }}
+                              >
+                                种子: {s.seed}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
                       {copySaveTarget === s.saveName && (
                         <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
                           <input
@@ -2009,7 +2280,17 @@ export function InstanceDetailView({
                           </button>
                         </div>
                       ) : (
-                        <div style={{ display: 'inline-flex', gap: 12, alignItems: 'center' }}>
+                        <div style={{ display: 'inline-flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                          {canQuickPlay && (
+                            <Button
+                              size="sm"
+                              variant="accent"
+                              disabled={busy || instance.missing.length > 0}
+                              onClick={() => void launchIntoWorld(s)}
+                            >
+                              进世界
+                            </Button>
+                          )}
                           {api.instances.listDatapacks && (
                             <button type="button" className="cd-text-action" disabled={busy} onClick={() => void openSaveDatapacks(s.saveName)}>
                               {datapacksSave === s.saveName ? '收起数据包' : '数据包'}
@@ -2036,7 +2317,8 @@ export function InstanceDetailView({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -2229,6 +2511,34 @@ export function InstanceDetailView({
               {analysis ? (
                 <div style={{ marginBottom: 12 }}>
                   <div className="cd-cell-title">{analysis.summary}</div>
+                  {analysis.suspectedMods && analysis.suspectedMods.length > 0 && (
+                    <div className="cd-panel cd-panel--well" style={{ marginTop: 10, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600 }}>定位到的嫌疑模组</div>
+                      {analysis.suspectedMods.map((sm) => (
+                        <div key={sm.fileName} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="code truncate" style={{ fontSize: 12 }}>{sm.fileName}</div>
+                            <div className="muted" style={{ fontSize: 11 }}>{sm.reason}</div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={busy}
+                            onClick={() => void run(async () => {
+                              await api.instances.toggleMod({ ...req, fileName: sm.fileName, enabled: false });
+                              await reloadMods();
+                              setAnalysis((prev) => prev
+                                ? { ...prev, suspectedMods: prev.suspectedMods?.filter((x) => x.fileName !== sm.fileName) }
+                                : prev);
+                              onNotify(`已停用嫌疑模组 ${sm.fileName}`);
+                            })}
+                          >
+                            一键停用
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <ul style={{ margin: '8px 0 0', paddingLeft: 18, color: 'var(--muted)' }}>
                     {analysis.suggestions.map((s) => <li key={s}>{s}</li>)}
                   </ul>

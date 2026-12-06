@@ -75,6 +75,22 @@ export function buildServerConnectArgs(
   return ['--server', validated.host, '--port', String(validated.port)];
 }
 
+export function validateLaunchWorldName(worldName: string): string {
+  const clean = worldName.trim();
+  if (!clean || clean.length > 200 || clean === '.' || clean === '..' || /[\\/\0\r\n]/.test(clean)) {
+    throw new Error('LAUNCH_WORLD_NAME_INVALID');
+  }
+  return clean;
+}
+
+export function buildWorldConnectArgs(minecraftVersion: string, worldName: string): string[] {
+  const validated = validateLaunchWorldName(worldName);
+  if (!supportsQuickPlayMultiplayer(minecraftVersion)) {
+    return [];
+  }
+  return ['--quickPlaySingleplayer', validated];
+}
+
 export function buildVersionClasspath(
   minecraftRoot: string,
   version: ParsedMinecraftVersion
@@ -116,6 +132,7 @@ export function buildLaunchCommand(options: {
   identity?: LaunchIdentity;
   gameDirectory?: string;
   serverAddress?: LaunchServerAddress;
+  worldName?: string;
 }): LaunchCommand {
   const minecraftRoot = validateMinecraftRoot(options.minecraftRoot);
   const javaPath = validateJavaPath(options.settings.javaPath);
@@ -126,6 +143,9 @@ export function buildLaunchCommand(options: {
   const serverAddress = options.serverAddress
     ? validateLaunchServerAddress(options.serverAddress)
     : undefined;
+  const worldName = !serverAddress && options.worldName?.trim()
+    ? validateLaunchWorldName(options.worldName)
+    : undefined;
   const variables = buildVariables({
     minecraftRoot,
     version: options.version,
@@ -134,13 +154,15 @@ export function buildLaunchCommand(options: {
     identity,
     gameDirectory,
     classpath: classpath.entries,
-    quickPlayMultiplayer: serverAddress ? formatQuickPlayMultiplayerAddress(serverAddress) : ''
+    quickPlayMultiplayer: serverAddress ? formatQuickPlayMultiplayerAddress(serverAddress) : '',
+    quickPlaySingleplayer: worldName ?? ''
   });
 
   const jvmArgs = buildJvmArgs(options.version, options.settings, variables);
   const gameArgs = [
     ...normalizeNeoForgeFancyModLoaderArgs(buildGameArgs(options.version, variables), options.version.loaderType, options.version.minecraftVersion || options.version.id),
-    ...(serverAddress ? buildServerConnectArgs(options.version.minecraftVersion || options.version.id, serverAddress) : [])
+    ...(serverAddress ? buildServerConnectArgs(options.version.minecraftVersion || options.version.id, serverAddress) : []),
+    ...(worldName ? buildWorldConnectArgs(options.version.minecraftVersion || options.version.id, worldName) : [])
   ];
   const missing = [...classpath.missing];
   if (options.version.assetIndexId && !fs.existsSync(path.join(minecraftRoot, 'assets', 'indexes', `${options.version.assetIndexId}.json`))) {
@@ -177,6 +199,7 @@ function buildVariables(options: {
   gameDirectory: string;
   classpath: string[];
   quickPlayMultiplayer?: string;
+  quickPlaySingleplayer?: string;
 }): Record<string, string> {
   const identity = options.identity;
   return {
@@ -203,7 +226,7 @@ function buildVariables(options: {
     auth_xuid: identity.xuid ?? '0',
     game_assets: path.join(options.minecraftRoot, 'assets', 'virtual', options.version.assetIndexId),
     quickPlayPath: '',
-    quickPlaySingleplayer: '',
+    quickPlaySingleplayer: options.quickPlaySingleplayer ?? '',
     quickPlayMultiplayer: options.quickPlayMultiplayer ?? '',
     quickPlayRealms: ''
   };

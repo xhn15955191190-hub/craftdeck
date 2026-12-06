@@ -42,6 +42,9 @@ import type { DatapackEntry } from '../../../../../src/launcher/datapackManager.
 import type { CommonGameOptions, CommonGameOptionsPatch } from '../../../../../src/launcher/gameOptionsManager.js';
 import type { SyncCategory, SyncInstanceResult } from '../../../../../src/launcher/instanceSync.js';
 import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
+import type { LauncherConfigExportResult, LauncherConfigImportResult } from '../../../../../src/launcher/launcherConfigBackup.js';
+import type { ModTogglePreset } from '../../../../../src/launcher/modPresetManager.js';
+import type { DownloadSourceProbeResult } from '../../../../../src/launcher/networkSpeedTest.js';
 import type { AccountSkinInfo } from '../../../../../src/launcher/playerSkinManager.js';
 import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
 import type { ScreenshotEntry } from '../../../../../src/launcher/screenshotManager.js';
@@ -89,6 +92,11 @@ export type SaveEntry = {
   folderName?: string;
   savePath: string;
   levelName?: string;
+  gameType?: number;
+  hardcore?: boolean;
+  seed?: string;
+  versionName?: string;
+  iconDataUrl?: string;
   lastModified?: string;
   lastPlayed?: string;
   sizeBytes: number;
@@ -174,6 +182,7 @@ export interface CraftDeckApi {
     selectDirectory(): Promise<string | null>;
     selectFile(filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
     selectSaveMrpack(suggestedName?: string): Promise<string | null>;
+    selectSaveZip?(suggestedName?: string): Promise<string | null>;
   };
   openExternalHttps(url: string): Promise<{ ok: boolean }>;
   getPathForFile?(file: File): string;
@@ -234,7 +243,7 @@ export interface CraftDeckApi {
   };
   launcher: {
     scanVersions(payload?: { minecraftRoot?: string }): Promise<LauncherVersionInfo[]>;
-    start(payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number }): Promise<{ started: boolean; reason?: string }>;
+    start(payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number; worldName?: string }): Promise<{ started: boolean; reason?: string }>;
     stop(): Promise<{ stopped: boolean; status: MinecraftLauncherSnapshot['status'] }>;
     status(): Promise<MinecraftLauncherSnapshot>;
     onState(cb: (snapshot: MinecraftLauncherSnapshot) => void): () => void;
@@ -252,6 +261,9 @@ export interface CraftDeckApi {
     exportDiagnostics?(payload: { minecraftRoot: string; versionId: string }): Promise<{ packagePath: string; fileName: string; includedFiles: string[] }>;
     discoverRoots?(payload?: { currentRoot?: string }): Promise<DiscoveredMinecraftRoot[]>;
     recommendMemory?(payload?: { isModpack?: boolean; modCount?: number }): Promise<MemorySuggestion>;
+    speedTest?(): Promise<DownloadSourceProbeResult[]>;
+    exportConfigBundle?(payload: { outputPath: string }): Promise<LauncherConfigExportResult>;
+    importConfigBundle?(payload: { bundlePath: string }): Promise<LauncherConfigImportResult>;
   };
   instances: {
     readMetadata(): Promise<{ instances: Record<string, InstanceMetadata> }>;
@@ -286,6 +298,9 @@ export interface CraftDeckApi {
     restoreMod?(payload: { minecraftRoot: string; versionId: string; trashFileName: string; fileName: string }): Promise<unknown>;
     listTrashedMods?(payload: { minecraftRoot: string; versionId: string }): Promise<TrashedModEntry[]>;
     checkModUpdates?(payload: { minecraftRoot: string; versionId: string }): Promise<ModUpdateCheckResponse>;
+    listModPresets?(payload: { minecraftRoot: string; versionId: string }): Promise<ModTogglePreset[]>;
+    saveModPreset?(payload: { minecraftRoot: string; versionId: string; name: string; enabledFiles: string[] }): Promise<ModTogglePreset[]>;
+    deleteModPreset?(payload: { minecraftRoot: string; versionId: string; presetId: string }): Promise<ModTogglePreset[]>;
     listResourcePacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
     toggleResourcePack(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
     listShaderPacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
@@ -344,6 +359,8 @@ export interface CraftDeckApi {
     upsert(payload: { id?: string; name: string; address: string; preferredVersionId?: string }): Promise<FavoriteServer[]>;
     remove(payload: { id: string }): Promise<FavoriteServer[]>;
     ping(payload: { host: string; port?: number }): Promise<ServerPingResult>;
+    importFromInstance?(payload: { minecraftRoot: string; versionId: string }): Promise<{ importedCount: number; foundCount: number; servers: FavoriteServer[] }>;
+    syncToInstance?(payload: { minecraftRoot: string; versionId: string }): Promise<{ addedCount: number; totalCount: number; serversDatPath: string }>;
   };
   skins?: {
     get(payload: { accountId: string }): Promise<AccountSkinInfo>;

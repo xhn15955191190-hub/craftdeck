@@ -22,10 +22,17 @@ import { ensureDefaultChineseLanguage, readGameOptions, saveGameOptions } from '
 import { clearInstanceCover, readAllInstanceCoverDataUrls, saveInstanceCover } from '../src/launcher/instanceCoverManager.js';
 import { applyGlobalOptionsTemplate, saveGlobalOptionsTemplate, syncInstanceAssets } from '../src/launcher/instanceSync.js';
 import { discoverMinecraftRoots } from '../src/launcher/launcherDiscovery.js';
+import { exportLauncherConfigBundle, importLauncherConfigBundle } from '../src/launcher/launcherConfigBackup.js';
+import { buildWorldConnectArgs } from '../src/launcher/launchCommandBuilder.js';
+import { checkJvmPresetCompatibility } from '../src/launcher/jvmPresets.js';
 import { createBisectSession, recordBisectOutcome } from '../src/launcher/modBisect.js';
-import { autoBackupLatestSaveOnLaunch } from '../src/launcher/saveManager.js';
+import { deleteModPreset, formatModManifestText, listModPresets, saveModPreset } from '../src/launcher/modPresetManager.js';
+import { NBT_TAG, parseNbtBuffer, serializeNbtCompound } from '../src/launcher/nbtLite.js';
+import { testDownloadSourcesLatency } from '../src/launcher/networkSpeedTest.js';
+import { autoBackupLatestSaveOnLaunch, listSaves } from '../src/launcher/saveManager.js';
 import { listScreenshots, readScreenshotDataUrl, trashScreenshot } from '../src/launcher/screenshotManager.js';
 import { parseServerAddressInput, removeFavoriteServer, upsertFavoriteServer } from '../src/launcher/serverListManager.js';
+import { readInstanceServersDat, syncFavoriteServersToInstance } from '../src/launcher/serversDatManager.js';
 import { analyzeLauncherStorage, cleanStorageTarget } from '../src/launcher/storageManager.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
 import { createDefaultMultiplayerKernel } from '../src/multiplayer/kernel/createDefaultKernel.js';
@@ -725,5 +732,116 @@ describe('CraftDeck core architecture & decoupling', () => {
     const matchedRoot = foundRoots.find((r) => path.resolve(r.path).toLowerCase() === path.resolve(tmp).toLowerCase());
     expect(matchedRoot?.versionCount).toBe(1);
     expect(matchedRoot?.isCurrent).toBe(false);
+  });
+
+  it('handles NBT level.dat & servers.dat, Quick Play Singleplayer, crash suspect mods, mod presets, JVM presets, speed test, and config migration', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-pro-'));
+    const gameDir = path.join(tmp, 'versions', 'Fabric-1.21.4');
+    const saveDir = path.join(gameDir, 'saves', 'SkyblockWorld');
+    await fs.mkdir(saveDir, { recursive: true });
+
+    // 1. Gzipped NBT level.dat round-trip + listSaves enrichment + icon.png
+    const levelDatBuf = serializeNbtCompound({
+      Data: {
+        type: NBT_TAG.Compound,
+        value: {
+          LevelName: { type: NBT_TAG.String, value: '空岛生存' },
+          GameType: { type: NBT_TAG.Int, value: 0 },
+          hardcore: { type: NBT_TAG.Byte, value: 1 },
+          WorldGenSettings: {
+            type: NBT_TAG.Compound,
+            value: {
+              seed: { type: NBT_TAG.Long, value: -123456789012345n }
+            }
+          },
+          Version: {
+            type: NBT_TAG.Compound,
+            value: {
+              Name: { type: NBT_TAG.String, value: '1.21.4' }
+            }
+          }
+        }
+      }
+    }, { gzip: true });
+    await fs.writeFile(path.join(saveDir, 'level.dat'), levelDatBuf);
+    await fs.writeFile(path.join(saveDir, 'icon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]));
+    const parsedNbt = parseNbtBuffer(levelDatBuf);
+    expect(parsedNbt.root.Data?.type).toBe(NBT_TAG.Compound);
+
+    const saves = await listSaves({ minecraftRoot: tmp, versionId: 'Fabric-1.21.4', gameDirectory: gameDir });
+    expect(saves[0]?.levelName).toBe('空岛生存');
+    expect(saves[0]?.hardcore).toBe(true);
+    expect(saves[0]?.seed).toBe('-123456789012345');
+    expect(saves[0]?.versionName).toBe('1.21.4');
+    expect(saves[0]?.iconDataUrl?.startsWith('data:image/png;base64,')).toBe(true);
+
+    // 2. Quick Play Singleplayer args
+    expect(buildWorldConnectArgs('1.21.4', 'SkyblockWorld')).toEqual(['--quickPlaySingleplayer', 'SkyblockWorld']);
+    expect(buildWorldConnectArgs('1.19.4', 'SkyblockWorld')).toEqual([]);
+
+    // 3. servers.dat bidirectional sync
+    const syncRes = await syncFavoriteServersToInstance({
+      gameDir,
+      favorites: [
+        { id: '1', name: 'Hypixel', host: 'mc.hypixel.net', port: 25565 },
+        { id: '2', name: '好友服', host: '127.0.0.1', port: 25566 }
+      ]
+    });
+    expect(syncRes.addedCount).toBe(2);
+    const readBack = await readInstanceServersDat(gameDir);
+    expect(readBack).toHaveLength(2);
+    expect(readBack[1]).toMatchObject({ name: '好友服', host: '127.0.0.1', port: 25566 });
+
+    // 4. Crash analyzer detects suspected mods from stack & mixin lines
+    const crash = analyzeCrashLocally({
+      kind: 'crash-report',
+      crashReport: 'org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError: Mixin apply for mod sodium failed\nMod File: iris-1.7.5.jar',
+      modFiles: ['fabric-api-0.92.jar', 'sodium-fabric-0.5.11.jar', 'iris-1.7.5.jar']
+    });
+    expect(crash.suspectedMods?.map((m) => m.fileName)).toContain('sodium-fabric-0.5.11.jar');
+    expect(crash.suspectedMods?.map((m) => m.fileName)).toContain('iris-1.7.5.jar');
+
+    // 5. Mod presets & manifest export
+    const savedPresets = await saveModPreset({
+      gameDir,
+      name: '日常光影',
+      enabledFiles: ['sodium.jar', 'iris.jar.disabled']
+    });
+    expect(savedPresets).toHaveLength(1);
+    expect(savedPresets[0]?.enabledFiles).toEqual(['iris.jar', 'sodium.jar']);
+    expect(await listModPresets(gameDir)).toHaveLength(1);
+    expect(await deleteModPreset({ gameDir, presetId: savedPresets[0]!.id })).toHaveLength(0);
+    const manifest = formatModManifestText({
+      instanceTitle: 'Fabric 1.21.4',
+      minecraftVersion: '1.21.4',
+      loaderLabel: 'Fabric',
+      mods: [{ name: 'Sodium', version: '0.6.0', fileName: 'sodium.jar', enabled: true }]
+    });
+    expect(manifest).toContain('Sodium (0.6.0)');
+
+    // 6. JVM preset Java compatibility check
+    expect(checkJvmPresetCompatibility('generational-zgc', 17).compatible).toBe(false);
+    expect(checkJvmPresetCompatibility('generational-zgc', 21).compatible).toBe(true);
+
+    // 7. Download source speed test
+    const probes = await testDownloadSourcesLatency({
+      fetcher: vi.fn(async () => new Response('', { status: 200 })) as unknown as typeof fetch
+    });
+    expect(probes).toHaveLength(4);
+    expect(probes.every((p) => p.ok && (p.latencyMs ?? 0) >= 1)).toBe(true);
+
+    // 8. Launcher config bundle export & import migration
+    const dataSrc = path.join(tmp, 'data-src');
+    const dataDst = path.join(tmp, 'data-dst');
+    await fs.mkdir(dataSrc, { recursive: true });
+    await fs.writeFile(path.join(dataSrc, 'launcher-settings.json'), JSON.stringify({ playerName: 'SteveCN', maxMemoryMb: 6144 }));
+    await fs.writeFile(path.join(dataSrc, 'favorite-servers.json'), JSON.stringify([{ id: 's1', name: 'Hypixel', host: 'mc.hypixel.net', port: 25565 }]));
+    const bundlePath = path.join(tmp, 'backup.zip');
+    const exp = await exportLauncherConfigBundle({ dataDir: dataSrc, outputPath: bundlePath });
+    expect(exp.includedFiles).toContain('launcher-settings.json');
+    const imp = await importLauncherConfigBundle({ dataDir: dataDst, bundlePath });
+    expect(imp.restoredFiles).toContain('favorite-servers.json');
+    const restoredSettings = JSON.parse(await fs.readFile(path.join(dataDst, 'launcher-settings.json'), 'utf8')) as { playerName: string };
+    expect(restoredSettings.playerName).toBe('SteveCN');
   });
 });

@@ -266,13 +266,14 @@ export class FullLauncherService {
   }
 
   /** Central start path used by the existing launcher button and workflows. No token leaves this method. */
-  async startGame(payload: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number } = {}): Promise<MinecraftLauncherStartResult> {
+  async startGame(payload: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number; worldName?: string } = {}): Promise<MinecraftLauncherStartResult> {
     payload = z.object({
       minecraftRoot: z.string().max(2048).optional(),
       javaPath: z.string().max(2048).optional(),
       versionId: z.string().max(200).optional(),
       serverHost: z.string().min(1).max(253).optional(),
-      serverPort: z.number().int().min(1).max(65535).optional()
+      serverPort: z.number().int().min(1).max(65535).optional(),
+      worldName: z.string().min(1).max(200).optional()
     }).strict().parse(payload);
     if ((payload.serverHost == null) !== (payload.serverPort == null)) {
       throw new ContentError('launcher_server_address_incomplete', '启动直连地址需要同时提供主机与端口。');
@@ -327,8 +328,9 @@ export class FullLauncherService {
       const serverAddress: LaunchServerAddress | undefined = payload.serverHost != null && payload.serverPort != null
         ? { host: payload.serverHost, port: payload.serverPort }
         : undefined;
+      const worldName = typeof payload.worldName === 'string' && payload.worldName.trim() ? payload.worldName.trim() : undefined;
       const result = await this.options.minecraftLauncher.start({ minecraftRoot: root, version,
-        settings: { ...launchSettings, playerName: identity.playerName, authMode: identity.kind }, identity, gameDirectory: gameDir, serverAddress });
+        settings: { ...launchSettings, playerName: identity.playerName, authMode: identity.kind }, identity, gameDirectory: gameDir, serverAddress, worldName });
       if (result.started) {
         try {
           await saveLauncherSettings({ ...settings, minecraftRoot: root, selectedVersionId: id,
