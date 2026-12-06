@@ -1,6 +1,7 @@
 import React, { useEffect, useState, type ReactNode } from 'react';
 import { MULTIPLAYER_ABOUT_NOTICES } from '../../../../../src/multiplayer/aboutNotices.js';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
+import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
@@ -45,6 +46,8 @@ export function SettingsView({
   settings,
   javaRuntimes,
   accounts,
+  updateInfo,
+  onCheckUpdates,
   onUpdateSettings,
   onOpenAccountDrawer,
   onRefresh,
@@ -54,6 +57,8 @@ export function SettingsView({
   settings: LauncherSettings;
   javaRuntimes: JavaRuntimeInfo[];
   accounts?: LauncherAccountCatalog | null;
+  updateInfo?: LauncherUpdateCheckResult | null;
+  onCheckUpdates?: () => Promise<LauncherUpdateCheckResult | null>;
   onUpdateSettings: (patch: Partial<LauncherSettings>) => Promise<unknown>;
   onOpenAccountDrawer: () => void;
   onRefresh?: () => Promise<void>;
@@ -61,6 +66,7 @@ export function SettingsView({
 }) {
   const [memory, setMemory] = useState(String(settings.maxMemoryMb));
   const [group, setGroup] = useState<SettingsGroup>('all');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [msClientId, setMsClientId] = useState('');
   const [savedMsClientId, setSavedMsClientId] = useState('');
   const [cfKey, setCfKey] = useState('');
@@ -232,6 +238,17 @@ export function SettingsView({
               全部隔离（推荐）：每个实例独立使用 versions/实例名 目录，互不冲突；仅模组隔离：原版共享根目录，模组实例独立；关闭隔离：默认共享 .minecraft 根目录。实例详情页可为单个实例单独覆写。
             </span>
           </div>
+          <div className="cd-switch-row" style={{ alignItems: 'center' }}>
+            <div>
+              <div className="cd-switch-row-title">新建实例自动套用全局设置模板</div>
+              <p className="cd-subline">在任意实例详情页将 options.txt 存为全局默认模板后，以后新建版本自动同步你的键位与视频设置。</p>
+            </div>
+            <ToggleSwitch
+              label="新建实例自动套用全局设置模板"
+              checked={settings.autoApplyOptionsTemplate === true}
+              onChange={(next) => void save({ autoApplyOptionsTemplate: next }, next ? '已开启新建实例自动套用默认设置模板' : '已关闭自动套用默认设置模板')}
+            />
+          </div>
         </Section>
 
         <Section title="Java 与内存" description="实例没有单独设置时使用这里的值。">
@@ -381,6 +398,47 @@ export function SettingsView({
           description="CraftDeck 0.1.0，MIT 协议。第三方组件的完整许可证随程序放在 licenses 目录。"
           testId="settings-open-source-notices"
         >
+          <div className="cd-switch-row" style={{ alignItems: 'center', paddingBottom: 10, borderBottom: '1px solid var(--border)' }}>
+            <div style={{ minWidth: 0 }}>
+              <div className="cd-switch-row-title">
+                启动器版本检查
+                {updateInfo?.hasUpdate ? (
+                  <Badge tone="accent">新版本 v{updateInfo.latestVersion}</Badge>
+                ) : (
+                  <Badge>v{updateInfo?.currentVersion ?? '0.1.0'}</Badge>
+                )}
+              </div>
+              <p className="cd-subline">
+                {updateInfo?.hasUpdate
+                  ? `发现新版 ${updateInfo.releaseName || `v${updateInfo.latestVersion}`}，点击右侧前往下载。`
+                  : '启动时自动静默检查 GitHub Releases 新版本。'}
+              </p>
+            </div>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flex: 'none' }}>
+              {updateInfo?.hasUpdate && updateInfo.downloadUrl && (
+                <Button size="sm" variant="accent" onClick={() => void api.openExternalHttps(updateInfo.downloadUrl!)}>
+                  下载新版
+                </Button>
+              )}
+              {onCheckUpdates && (
+                <Button
+                  size="sm"
+                  disabled={checkingUpdate}
+                  onClick={async () => {
+                    setCheckingUpdate(true);
+                    try { await onCheckUpdates(); } finally { setCheckingUpdate(false); }
+                  }}
+                >
+                  {checkingUpdate ? '检查中…' : '检查更新'}
+                </Button>
+              )}
+              <ToggleSwitch
+                label="启动时自动检查更新"
+                checked={settings.autoCheckUpdates !== false}
+                onChange={(next) => void save({ autoCheckUpdates: next }, next ? '已开启自动检查更新' : '已关闭自动检查更新')}
+              />
+            </div>
+          </div>
           <div className="cd-rows">
             {MULTIPLAYER_ABOUT_NOTICES.components.map((c) => (
               <div key={c.id} className="cd-row">

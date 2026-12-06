@@ -10,12 +10,16 @@ export function TitleBar({
   minecraftRoot,
   onPickRoot,
   onOpenCommandPalette,
+  updateVersion,
+  onOpenUpdate,
   task
 }: {
   api: CraftDeckApi;
   minecraftRoot?: string;
   onPickRoot?: () => void;
   onOpenCommandPalette?: () => void;
+  updateVersion?: string;
+  onOpenUpdate?: () => void;
   task?: ReactNode;
 }) {
   const [maximized, setMaximized] = useState(false);
@@ -47,6 +51,17 @@ export function TitleBar({
       </div>
       <div className="cd-topbar-right">
         {task}
+        {updateVersion && onOpenUpdate && (
+          <button
+            type="button"
+            className="cd-cmd-trigger"
+            style={{ color: 'var(--accent)', borderColor: 'var(--accent)' }}
+            title={`发现新版本 v${updateVersion}，点击查看更新`}
+            onClick={onOpenUpdate}
+          >
+            <span>新版 v{updateVersion}</span>
+          </button>
+        )}
         {onOpenCommandPalette && (
           <button
             type="button"

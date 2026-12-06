@@ -32,6 +32,7 @@ export function InstancesView({
   launching = false,
   onContentInstallStarted,
   onPackInstallStarted,
+  onOpenLiveLogs,
   onNavigate,
   onRefresh,
   onNotify
@@ -50,6 +51,7 @@ export function InstancesView({
   launching?: boolean;
   onContentInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onPackInstallStarted?: (snap: ContentTaskSnapshot) => void;
+  onOpenLiveLogs?: () => void;
   onNavigate: (tab: NavTabId) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -91,11 +93,15 @@ export function InstancesView({
         api={api}
         settings={settings}
         instance={activeDetail}
+        allInstances={instances}
+        allMetadata={metadata}
         metadata={metadata[activeDetail.versionId]}
         javaRuntimes={javaRuntimes}
         isCurrent={activeDetail.versionId === settings.selectedVersionId}
         initialTab={detailInitialTab}
         onActivate={() => onActivateInstance(activeDetail.versionId)}
+        onLaunch={onLaunchInstance ? () => onLaunchInstance(activeDetail.versionId) : undefined}
+        onOpenLiveLogs={onOpenLiveLogs}
         onContentInstallStarted={onContentInstallStarted}
         onBack={() => onSelectDetailId(null)}
         onRefresh={onRefresh}

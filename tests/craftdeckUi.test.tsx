@@ -7,6 +7,7 @@ import { createMockCraftDeckApi } from '../apps/desktop/renderer/src/api/mockLau
 import { AccountDrawer } from '../apps/desktop/renderer/src/components/AccountDrawer.js';
 import { CommandPalette } from '../apps/desktop/renderer/src/components/CommandPalette.js';
 import { DownloadCapsule } from '../apps/desktop/renderer/src/components/DownloadCapsule.js';
+import { LiveLogModal } from '../apps/desktop/renderer/src/components/LiveLogModal.js';
 import { Sidebar } from '../apps/desktop/renderer/src/components/Sidebar.js';
 import { ContentDetailView } from '../apps/desktop/renderer/src/views/ContentDetailView.js';
 import { DownloadView } from '../apps/desktop/renderer/src/views/DownloadView.js';
@@ -248,7 +249,21 @@ describe('CraftDeck UI views & design constraints', () => {
     );
     expect(paletteHtml).toContain('data-testid="command-palette"');
     expect(paletteHtml).toContain('搜索并下载模组');
+    expect(paletteHtml).toContain('搜索并下载数据包');
     expect(paletteHtml).toContain('打开设置');
+
+    const liveLogHtml = renderToStaticMarkup(
+      <LiveLogModal
+        open
+        onClose={() => undefined}
+        api={api}
+        launchStatus={{ status: 'running', versionId: 'Fabric 1.20.1' }}
+        onNotify={() => undefined}
+      />
+    );
+    expect(liveLogHtml).toContain('data-testid="live-log-modal"');
+    expect(liveLogHtml).toContain('实时运行日志');
+    expect(liveLogHtml).toContain('复制报错');
     expect(settingsHtml).toContain('data-testid="settings-lab-section"');
     expect(settingsHtml).toContain('data-testid="settings-open-source-notices"');
     expect(settingsHtml).toContain('Terracotta');

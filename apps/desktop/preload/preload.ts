@@ -101,6 +101,11 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     openLatestLog: (payload?: unknown) => invoke('launcher:openLatestLog', payload),
     openCrashReports: (payload?: unknown) => invoke('launcher:openCrashReports', payload),
     tailLatestLog: (payload: unknown) => invoke('launcher:logs:tailLatest', payload),
+    getLiveLogs: () => invoke('launcher:logs:liveBuffer'),
+    onLogLine: (listener: (line: string) => void) =>
+      subscribe('launcher:log:line', (line) => {
+        if (typeof line === 'string') listener(line);
+      }),
     searchLogs: (payload: unknown) => invoke('launcher:logs:search', payload),
     listCrashReports: (payload: unknown) => invoke('launcher:crashReports:list', payload),
     readCrashReport: (payload: unknown) => invoke('launcher:crashReports:read', payload),
@@ -116,6 +121,10 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     restore: (payload: unknown) => invoke('launcher:instances:restore', payload),
     exportMrpack: (payload: unknown) => invoke('launcher:instances:exportMrpack', payload),
     importLocalFiles: (payload: unknown) => invoke('launcher:instances:importLocalFiles', payload),
+    syncAssets: (payload: unknown) => invoke('launcher:instances:syncAssets', payload),
+    optionsTemplateStatus: () => invoke('launcher:optionsTemplate:status'),
+    saveOptionsTemplate: (payload: unknown) => invoke('launcher:optionsTemplate:save', payload),
+    applyOptionsTemplate: (payload: unknown) => invoke('launcher:optionsTemplate:apply', payload),
     listMods: (payload: unknown) => invoke('launcher:mods:list', payload),
     toggleMod: (payload: unknown) => invoke('launcher:mods:toggle', payload),
     trashMod: (payload: unknown) => invoke('launcher:mods:trash', payload),
@@ -136,6 +145,14 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     trashSave: (payload: unknown) => invoke('launcher:saves:trash', payload),
     backupSave: (payload: unknown) => invoke('launcher:saves:backup', payload),
     restoreSave: (payload: unknown) => invoke('launcher:saves:restore', payload),
+    listDatapacks: (payload: unknown) => invoke('launcher:datapacks:list', payload),
+    toggleDatapack: (payload: unknown) => invoke('launcher:datapacks:toggle', payload),
+    trashDatapack: (payload: unknown) => invoke('launcher:datapacks:trash', payload),
+    listScreenshots: (payload: unknown) => invoke('launcher:screenshots:list', payload),
+    readScreenshot: (payload: unknown) => invoke('launcher:screenshots:read', payload),
+    copyScreenshot: (payload: unknown) => invoke('launcher:screenshots:copy', payload),
+    revealScreenshot: (payload: unknown) => invoke('launcher:screenshots:reveal', payload),
+    trashScreenshot: (payload: unknown) => invoke('launcher:screenshots:trash', payload),
     shortcutSupport: () => invoke('launcher:instances:shortcut:support'),
     createShortcut: (payload: unknown) => invoke('launcher:instances:shortcut:create', payload),
     startupSelection: () => invoke('launcher:instances:startupSelection'),
@@ -179,6 +196,21 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     inviteCopy: () => invoke(MULTIPLAYER_IPC.inviteCopy),
     feedLogLine: (payload: unknown) => invoke(MULTIPLAYER_IPC.feedLogLine, payload),
     onEvent: (listener: (snapshot: unknown) => void) => subscribe(MULTIPLAYER_IPC.event, listener)
+  },
+  servers: {
+    list: () => invoke('launcher:servers:list'),
+    upsert: (payload: unknown) => invoke('launcher:servers:upsert', payload),
+    remove: (payload: unknown) => invoke('launcher:servers:remove', payload),
+    ping: (payload: unknown) => invoke('launcher:servers:ping', payload)
+  },
+  skins: {
+    get: (payload: unknown) => invoke('launcher:skins:get', payload),
+    setOffline: (payload: unknown) => invoke('launcher:skins:setOffline', payload),
+    clearOffline: (payload: unknown) => invoke('launcher:skins:clearOffline', payload),
+    applyOfflinePack: (payload: unknown) => invoke('launcher:skins:applyOfflinePack', payload)
+  },
+  updater: {
+    check: (payload?: unknown) => invoke('launcher:updater:check', payload)
   },
   reportRendererCrash: (payload: unknown) => invoke('renderer:crash', payload)
 });

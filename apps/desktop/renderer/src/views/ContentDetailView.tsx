@@ -260,6 +260,7 @@ export function ContentDetailView({
   instances,
   metadata,
   targetId,
+  worldName,
   installed,
   queuedContentItems = [],
   activeContentQueueItem = null,
@@ -277,6 +278,7 @@ export function ContentDetailView({
   instances: LauncherVersionInfo[];
   metadata?: Record<string, InstanceMetadata>;
   targetId: string;
+  worldName?: string;
   installed: boolean;
   queuedContentItems?: QueuedContentInstall[];
   activeContentQueueItem?: QueuedContentInstall | null;
@@ -555,7 +557,8 @@ export function ContentDetailView({
         versionId: pick.id,
         minecraftVersion: location.minecraftVersion,
         loader: loaderKey,
-        kind: project.kind as Exclude<ContentKind, 'modpack'>
+        kind: project.kind as Exclude<ContentKind, 'modpack'>,
+        ...(project.kind === 'datapack' && worldName ? { worldName } : {})
       };
       const targetName = instanceLabel(target, metadata);
       const reqDeps = pick.dependencies.filter((d) => d.type === 'required').length;

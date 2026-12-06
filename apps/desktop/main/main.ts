@@ -39,6 +39,7 @@ import { inspectVersionDirectory } from '../../../src/launcher/minecraftScanner.
 import { runPreLaunchHealthCheck } from '../../../src/launcher/preLaunchHealthCheck.js';
 import { applyDesktopContentSecurityPolicyHeader } from './ipc/cspPolicy.js';
 import { registerFullLauncherIpc } from './ipc/fullLauncherIpc.js';
+import { registerLauncherExtrasIpc } from './ipc/launcherExtrasIpc.js';
 import { registerLauncherInstancesIpc } from './ipc/launcherInstancesIpc.js';
 import { registerLauncherIpc } from './ipc/launcherIpc.js';
 import { registerLauncherProfilesIpc } from './ipc/launcherProfilesIpc.js';
@@ -173,13 +174,23 @@ const safeStorageAdapter: AsyncSafeStorageAdapter = {
 
 const minecraftLauncher = new MinecraftLauncher();
 let activePlaySession: { versionId: string; startedAtMs: number } | null = null;
+const MAX_LIVE_LOG_LINES = 1_500;
+const liveLogLines: string[] = [];
 minecraftLauncher.on('output', (line: unknown) => {
   if (typeof line === 'string' && line) {
+    liveLogLines.push(line);
+    if (liveLogLines.length > MAX_LIVE_LOG_LINES) {
+      liveLogLines.splice(0, liveLogLines.length - MAX_LIVE_LOG_LINES);
+    }
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('launcher:log:line', line);
+    }
     void feedMultiplayerLogLineIfActive(line);
   }
 });
 minecraftLauncher.on('status', (snapshot) => {
   if (snapshot.status === 'running' && snapshot.versionId) {
+    liveLogLines.length = 0;
     const startedAtMs = snapshot.startedAt ? Date.parse(snapshot.startedAt) : Date.now();
     activePlaySession = {
       versionId: snapshot.versionId,
@@ -376,6 +387,7 @@ function createMainIpcContext() {
     countInstanceMods,
     readJavaVersionIfAvailable,
     readLatestCrashReportText,
+    getLiveLogs: () => [...liveLogLines],
     requireTrustedMainWindowFrame: senderHelpers.requireTrustedMainWindowFrame,
     withTrustedMainWindowIpcResult: senderHelpers.withTrustedMainWindowIpcResult,
     isMultiplayerEnabled: async (): Promise<boolean> => {
@@ -415,6 +427,7 @@ function registerIpc(): void {
   registerFullLauncherIpc(ctx);
   registerLauncherIpc(ctx);
   registerLauncherInstancesIpc(ctx);
+  registerLauncherExtrasIpc(ctx);
   registerLauncherProfilesIpc(ctx);
   registerLauncherRepairIpc(ctx);
   registerMultiplayerIpc(ctx);

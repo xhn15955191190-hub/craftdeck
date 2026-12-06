@@ -15,6 +15,12 @@ import { instanceMetadataSchema } from '../src/launcher/instanceMetadata.js';
 import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
 import { setResourcePackEnabled } from '../src/launcher/resourcePackManager.js';
 import { listShaderPacks, setShaderPackEnabled } from '../src/launcher/shaderPackManager.js';
+import { checkLauncherUpdate, compareSemver } from '../src/launcher/appUpdater.js';
+import { listSaveDatapacks, toggleSaveDatapack, trashSaveDatapack } from '../src/launcher/datapackManager.js';
+import { applyGlobalOptionsTemplate, saveGlobalOptionsTemplate, syncInstanceAssets } from '../src/launcher/instanceSync.js';
+import { createBisectSession, recordBisectOutcome } from '../src/launcher/modBisect.js';
+import { listScreenshots, readScreenshotDataUrl, trashScreenshot } from '../src/launcher/screenshotManager.js';
+import { parseServerAddressInput, removeFavoriteServer, upsertFavoriteServer } from '../src/launcher/serverListManager.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
 import { createDefaultMultiplayerKernel } from '../src/multiplayer/kernel/createDefaultKernel.js';
 import { MULTIPLAYER_IPC } from '../src/multiplayer/multiplayerSchemas.js';
@@ -499,5 +505,86 @@ describe('CraftDeck core architecture & decoupling', () => {
       backupDir
     });
     expect(rpRes.enabledPacks).toEqual(['vanilla', 'file/Faithful.zip']);
+  });
+
+  it('supports favorite servers, screenshots, datapacks, cross-instance sync, mod bisect, and semver update checks', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-extras-'));
+
+    // 1. Server address parser & store
+    expect(parseServerAddressInput('mc.hypixel.net')).toEqual({ host: 'mc.hypixel.net', port: 25565 });
+    expect(parseServerAddressInput('play.example.com:25570')).toEqual({ host: 'play.example.com', port: 25570 });
+    const serversFile = path.join(tmp, 'servers.json');
+    const added = await upsertFavoriteServer(serversFile, { name: '好友服', address: '127.0.0.1:25566' });
+    expect(added).toHaveLength(1);
+    expect(added[0]?.port).toBe(25566);
+    const afterDel = await removeFavoriteServer(serversFile, added[0]!.id);
+    expect(afterDel).toHaveLength(0);
+
+    // 2. Cross-instance sync & global options.txt template
+    const srcGame = path.join(tmp, 'instA');
+    const dstGame = path.join(tmp, 'instB');
+    await fs.mkdir(path.join(srcGame, 'shaderpacks'), { recursive: true });
+    await fs.writeFile(path.join(srcGame, 'options.txt'), 'fov:90\n');
+    await fs.writeFile(path.join(srcGame, 'shaderpacks', 'BSL.zip'), 'shader');
+    const synced = await syncInstanceAssets({
+      sourceGameDir: srcGame,
+      targetGameDir: dstGame,
+      categories: ['options', 'shaderpacks']
+    });
+    expect(synced.copiedFiles).toBe(2);
+    expect(await fs.readFile(path.join(dstGame, 'options.txt'), 'utf8')).toBe('fov:90\n');
+
+    const tplPath = path.join(tmp, 'default-options.txt');
+    await saveGlobalOptionsTemplate({ gameDir: srcGame, templatePath: tplPath });
+    const dstGame2 = path.join(tmp, 'instC');
+    const applied = await applyGlobalOptionsTemplate({ gameDir: dstGame2, templatePath: tplPath });
+    expect(applied.applied).toBe(true);
+    expect(await fs.readFile(path.join(dstGame2, 'options.txt'), 'utf8')).toBe('fov:90\n');
+
+    // 3. Datapack list / toggle / trash
+    const dpDir = path.join(srcGame, 'saves', 'World1', 'datapacks');
+    await fs.mkdir(dpDir, { recursive: true });
+    await fs.writeFile(path.join(dpDir, 'terralith.zip'), 'dp');
+    expect(await listSaveDatapacks({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame, saveName: 'World1' })).toHaveLength(1);
+    await toggleSaveDatapack({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame, saveName: 'World1', fileName: 'terralith.zip', enabled: false });
+    const disabledList = await listSaveDatapacks({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame, saveName: 'World1' });
+    expect(disabledList[0]?.enabled).toBe(false);
+    await trashSaveDatapack({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame, saveName: 'World1', fileName: 'terralith.zip.disabled' });
+    expect(await listSaveDatapacks({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame, saveName: 'World1' })).toHaveLength(0);
+
+    // 4. Screenshot list / preview / trash
+    const shotsDir = path.join(srcGame, 'screenshots');
+    await fs.mkdir(shotsDir, { recursive: true });
+    await fs.writeFile(path.join(shotsDir, '2026-12-07.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    expect(await listScreenshots({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame })).toHaveLength(1);
+    const shotData = await readScreenshotDataUrl({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame, fileName: '2026-12-07.png' });
+    expect(shotData.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+    await trashScreenshot({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame, fileName: '2026-12-07.png' });
+    expect(await listScreenshots({ minecraftRoot: tmp, versionId: 'a', gameDirectory: srcGame })).toHaveLength(0);
+
+    // 5. Mod binary search bisect finds culprit #6 in 3 steps
+    let bisect = createBisectSession(['m1.jar', 'm2.jar', 'm3.jar', 'm4.jar', 'm5.jar', 'm6.jar', 'm7.jar', 'm8.jar']);
+    expect(bisect.maxSteps).toBe(3);
+    bisect = recordBisectOutcome(bisect, false); // culprit in m5..m8
+    bisect = recordBisectOutcome(bisect, true);  // culprit in m5..m6
+    bisect = recordBisectOutcome(bisect, false); // culprit is m6
+    expect(bisect.status).toBe('found');
+    expect(bisect.culprit).toBe('m6.jar');
+
+    // 6. Semver comparison & GitHub update check
+    expect(compareSemver('0.2.0', '0.1.0')).toBeGreaterThan(0);
+    expect(compareSemver('0.1.0', '0.1.0')).toBe(0);
+    const update = await checkLauncherUpdate({
+      currentVersion: '0.1.0',
+      repoSlug: 'demo/craftdeck',
+      fetcher: vi.fn(async () => new Response(JSON.stringify({
+        tag_name: 'v0.2.0',
+        name: 'CraftDeck 0.2.0',
+        html_url: 'https://github.com/demo/craftdeck/releases/tag/v0.2.0',
+        assets: [{ name: 'CraftDeck Setup 0.2.0.exe', browser_download_url: 'https://github.com/demo/craftdeck/releases/download/v0.2.0/CraftDeck.exe' }]
+      }), { status: 200 })) as unknown as typeof fetch
+    });
+    expect(update.hasUpdate).toBe(true);
+    expect(update.latestVersion).toBe('0.2.0');
   });
 });

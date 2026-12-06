@@ -10,7 +10,7 @@ import type {
 import { pickRecommendedContentVersion } from '../../../../../src/launcher/content/contentVersionPicker.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
-import type { CraftDeckApi } from '../api/launcherApi.js';
+import type { CraftDeckApi, SaveEntry } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatCount, formatIsoDate, loaderLabel, sanitizeInstanceId, shortPath } from '../format.js';
@@ -18,8 +18,29 @@ import type { QueuedContentInstall } from '../hooks/useCraftDeck.js';
 import { ContentDetailView } from './ContentDetailView.js';
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
-export type SearchKind = 'mod' | 'modpack' | 'shader' | 'resourcepack';
+export type SearchKind = 'mod' | 'modpack' | 'shader' | 'resourcepack' | 'datapack';
 type SearchSort = 'downloads' | 'updated' | 'newest';
+
+type OptimizationPresetMod = {
+  projectId: string;
+  label: string;
+  desc: string;
+  loaders: Array<'fabric' | 'neoforge' | 'quilt' | 'forge'>;
+  defaultChecked?: boolean;
+};
+
+const OPTIMIZATION_PRESETS: OptimizationPresetMod[] = [
+  { projectId: 'sodium', label: '钠 (Sodium)', desc: '渲染引擎重构，帧率翻倍', loaders: ['fabric', 'neoforge', 'quilt'], defaultChecked: true },
+  { projectId: 'lithium', label: '锂 (Lithium)', desc: '游戏逻辑与服务端性能优化', loaders: ['fabric', 'neoforge', 'quilt'], defaultChecked: true },
+  { projectId: 'embeddium', label: 'Embeddium', desc: 'Forge 平台钠移植渲染优化', loaders: ['forge'], defaultChecked: true },
+  { projectId: 'ferrite-core', label: '铁氧体核心 (FerriteCore)', desc: '显著降低内存占用', loaders: ['fabric', 'neoforge', 'quilt', 'forge'], defaultChecked: true },
+  { projectId: 'entityculling', label: '实体剔除 (EntityCulling)', desc: '跳过被遮挡的实体渲染', loaders: ['fabric', 'neoforge', 'quilt', 'forge'], defaultChecked: true },
+  { projectId: 'immediatelyfast', label: '立即加速 (ImmediatelyFast)', desc: '优化文字、方块实体与界面渲染', loaders: ['fabric', 'neoforge', 'quilt'], defaultChecked: true },
+  { projectId: 'modernfix', label: '现代修复 (ModernFix)', desc: '大幅加快启动并减少内存消耗', loaders: ['forge'], defaultChecked: true },
+  { projectId: 'iris', label: '鸢尾花 (Iris Shaders)', desc: '光影加载器（兼容钠）', loaders: ['fabric', 'neoforge', 'quilt'], defaultChecked: false },
+  { projectId: 'oculus', label: 'Oculus', desc: 'Forge 平台光影加载器', loaders: ['forge'], defaultChecked: false },
+  { projectId: 'modmenu', label: '模组菜单 (Mod Menu)', desc: '在游戏内查看与配置模组', loaders: ['fabric', 'quilt'], defaultChecked: true }
+];
 
 const MOD_CATEGORIES: Array<{ id: string; label: string }> = [
   { id: '', label: '全部' },
@@ -54,14 +75,16 @@ const KIND_LABELS: Record<SearchKind, string> = {
   mod: '模组',
   modpack: '整合包',
   shader: '光影',
-  resourcepack: '材质包'
+  resourcepack: '材质包',
+  datapack: '数据包'
 };
 
 const KIND_PLACEHOLDERS: Record<SearchKind, string> = {
   mod: '搜索模组（支持中文，如 钠、机械动力）',
   modpack: '搜索整合包（支持中文，如 优化、冒险）',
   shader: '搜索光影（支持中文，如 互补、BSL、低配）',
-  resourcepack: '搜索材质包（支持中文，如 动画、高清、暗黑）'
+  resourcepack: '搜索材质包（支持中文，如 动画、高清、暗黑）',
+  datapack: '搜索数据包（如 Terralith、Tectonic、世界生成）'
 };
 
 // Renderer-side memory cache so switching tabs is instant with zero reload flicker
@@ -144,6 +167,13 @@ export function DownloadView({
   const [resolvingKeys, setResolvingKeys] = useState<Set<string>>(new Set());
   const [hasShaderLoader, setHasShaderLoader] = useState<boolean | null>(null);
   const [installingShaderLoader, setInstallingShaderLoader] = useState(false);
+  const [targetSaves, setTargetSaves] = useState<SaveEntry[]>([]);
+  const [targetWorldName, setTargetWorldName] = useState('');
+  const [presetOpen, setPresetOpen] = useState(false);
+  const [selectedPresets, setSelectedPresets] = useState<string[]>(() =>
+    OPTIMIZATION_PRESETS.filter((p) => p.defaultChecked).map((p) => p.projectId)
+  );
+  const [installingPresets, setInstallingPresets] = useState(false);
   const [selectedProject, setSelectedProject] = useState<ContentProject | null>(null);
   const [brokenIcons, setBrokenIcons] = useState<Set<string>>(new Set());
   const searchSeqRef = useRef(0);
@@ -221,6 +251,19 @@ export function DownloadView({
         }
       } else {
         setHasShaderLoader(null);
+      }
+      if (kind === 'datapack') {
+        try {
+          const savesList = await api.instances.listSaves({ minecraftRoot: settings.minecraftRoot, versionId: target.versionId });
+          if (!live) return;
+          setTargetSaves(savesList);
+          setTargetWorldName((prev) => (savesList.some((s) => s.saveName === prev) ? prev : (savesList[0]?.saveName ?? '')));
+        } catch {
+          if (live) {
+            setTargetSaves([]);
+            setTargetWorldName('');
+          }
+        }
       }
     })();
     return () => { live = false; };
@@ -333,8 +376,8 @@ export function DownloadView({
       && activeTarget.loaderType !== 'vanilla'
         ? activeTarget.loaderType
         : undefined;
-    // Mods strictly filter by MC version; shaders & resourcepacks are cross-version unless user explicitly enables strict filtering
-    const shouldFilterMc = activeKind === 'mod' || ((activeKind === 'shader' || activeKind === 'resourcepack') && activeStrictVersion);
+    // Mods & datapacks filter by MC version; shaders & resourcepacks are cross-version unless user explicitly enables strict filtering
+    const shouldFilterMc = activeKind === 'mod' || activeKind === 'datapack' || ((activeKind === 'shader' || activeKind === 'resourcepack') && activeStrictVersion);
     const mcFilter = activeTarget && shouldFilterMc ? activeTarget.minecraftVersion : undefined;
     const key = [
       activeProvider,
@@ -506,6 +549,10 @@ export function DownloadView({
       onNotify('原版实例无法加载模组，请先在上方切换为 Fabric / Forge / NeoForge 实例');
       return;
     }
+    if (project.kind === 'datapack' && !targetWorldName) {
+      onNotify('数据包需安装到已有世界存档中，请先进入游戏创建一个世界或选择目标存档');
+      return;
+    }
 
     setResolvingKeys((prev) => new Set(prev).add(projectKey));
     try {
@@ -544,7 +591,8 @@ export function DownloadView({
         versionId: picked.version.id,
         minecraftVersion: location.minecraftVersion,
         loader: loaderKey,
-        kind: project.kind as Exclude<ContentKind, 'modpack'>
+        kind: project.kind as Exclude<ContentKind, 'modpack'>,
+        ...(project.kind === 'datapack' && targetWorldName ? { worldName: targetWorldName } : {})
       };
       const targetName = instanceLabel(target, metadata);
       const reqDeps = picked.version.dependencies.filter((d) => d.type === 'required').length;
@@ -633,6 +681,89 @@ export function DownloadView({
     }
   }
 
+  const availablePresets = useMemo(() => {
+    if (!target || target.loaderType === 'vanilla' || target.loaderType === 'unknown') return [];
+    const loaderName = target.loaderType as 'fabric' | 'neoforge' | 'quilt' | 'forge';
+    return OPTIMIZATION_PRESETS.filter((p) => p.loaders.includes(loaderName));
+  }, [target]);
+
+  async function installOptimizationPresets() {
+    if (!target || !availablePresets.length || installingPresets) return;
+    const chosen = availablePresets.filter((p) => selectedPresets.includes(p.projectId));
+    if (!chosen.length) {
+      onNotify('请至少勾选一个优化模组');
+      return;
+    }
+    setInstallingPresets(true);
+    try {
+      const location = await api.content.location({ minecraftRoot: settings.minecraftRoot, versionId: target.versionId });
+      const loaderKey = location.loader as Loader;
+      const targetName = instanceLabel(target, metadata);
+      let queuedCount = 0;
+      let skippedCount = 0;
+      for (const preset of chosen) {
+        const key = `modrinth:${preset.projectId}`;
+        if (installedKeys.has(key)) {
+          skippedCount += 1;
+          continue;
+        }
+        try {
+          const versionsList = await api.content.versions({
+            provider: 'modrinth',
+            projectId: preset.projectId,
+            kind: 'mod',
+            minecraftVersion: location.minecraftVersion,
+            loader: loaderKey
+          });
+          const picked = pickRecommendedContentVersion(versionsList, {
+            kind: 'mod',
+            minecraftVersion: location.minecraftVersion,
+            loader: loaderKey
+          });
+          if (!picked) {
+            skippedCount += 1;
+            continue;
+          }
+          const installRequest = {
+            gameDir: location.gameDir,
+            provider: 'modrinth' as const,
+            projectId: preset.projectId,
+            versionId: picked.version.id,
+            minecraftVersion: location.minecraftVersion,
+            loader: loaderKey,
+            kind: 'mod' as const
+          };
+          if (onEnqueueContentInstall) {
+            const outcome = onEnqueueContentInstall({
+              key: `${location.gameDir}|${key}`,
+              projectKey: key,
+              title: preset.label,
+              targetLabel: targetName,
+              request: installRequest
+            });
+            if (outcome !== 'duplicate') queuedCount += 1;
+          } else {
+            const task = await api.content.install(installRequest);
+            onContentInstallStarted?.(task);
+            queuedCount += 1;
+          }
+        } catch {
+          skippedCount += 1;
+        }
+      }
+      setPresetOpen(false);
+      onNotify(
+        queuedCount > 0
+          ? `已将 ${queuedCount} 个优化模组加入安装队列${skippedCount > 0 ? `（跳过 ${skippedCount} 个已安装或暂未适配）` : ''}`
+          : '所选优化模组已安装或暂未适配当前版本'
+      );
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '批量安装优化包失败'));
+    } finally {
+      setInstallingPresets(false);
+    }
+  }
+
   const results = pageState.projects;
   const mergedExhausted = provider === 'all' && pageState.modrinthExhausted === true && pageState.curseforgeExhausted === true;
   const hasMore = results.length > 0 && results.length < pageState.total && !mergedExhausted;
@@ -646,6 +777,7 @@ export function DownloadView({
         instances={instances}
         metadata={metadata}
         targetId={target?.versionId ?? ''}
+        worldName={selectedProject.kind === 'datapack' ? targetWorldName : undefined}
         installed={installedKeys.has(`${selectedProject.provider}:${selectedProject.id}`)}
         queuedContentItems={queuedContentItems}
         activeContentQueueItem={activeContentQueueItem}
@@ -893,6 +1025,26 @@ export function DownloadView({
                         </option>
                       ))}
                     </select>
+                    {kind === 'datapack' && (
+                      <select
+                        className="cd-select"
+                        style={{ width: 170, height: 34 }}
+                        aria-label="目标存档"
+                        value={targetWorldName}
+                        onChange={(e) => setTargetWorldName(e.target.value)}
+                        disabled={targetSaves.length === 0}
+                      >
+                        {targetSaves.length === 0 ? (
+                          <option value="">暂无存档（先建世界）</option>
+                        ) : (
+                          targetSaves.map((s) => (
+                            <option key={s.saveName} value={s.saveName}>
+                              存档：{s.levelName || s.saveName}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    )}
                     {target && onOpenInstanceContent && (
                       <Button size="sm" variant="ghost" onClick={() => onOpenInstanceContent(target.versionId)}>
                         管理已装
@@ -904,7 +1056,7 @@ export function DownloadView({
             </div>
             {(provider !== 'curseforge' || kind === 'shader' || kind === 'resourcepack') && (
               <div className="cd-chip-row" role="group" aria-label="分类筛选">
-                {provider !== 'curseforge' && (kind === 'mod' || kind === 'modpack' ? MOD_CATEGORIES : VISUAL_CATEGORIES).map((c) => (
+                {provider !== 'curseforge' && (kind === 'mod' || kind === 'modpack' || kind === 'datapack' ? MOD_CATEGORIES : VISUAL_CATEGORIES).map((c) => (
                   <button
                     key={c.id || 'all'}
                     type="button"
@@ -941,6 +1093,58 @@ export function DownloadView({
             <div className="cd-notice" role="status">
               <span>当前目标实例是原版（不支持模组），结果未按加载器过滤；请先在右侧切换为 Fabric / Forge / NeoForge 实例再安装模组。</span>
             </div>
+          )}
+
+          {kind === 'mod' && target && availablePresets.length > 0 && (
+            <section className="cd-panel cd-panel--well" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <Sparkle size={15} style={{ flex: 'none', color: 'var(--accent)' }} />
+                  <span className="truncate" style={{ fontSize: 13 }}>
+                    <strong>性能优化一键包</strong>
+                    <span className="muted" style={{ marginLeft: 8 }}>一键安装适配 {loaderLabel(target.loaderType)} {target.minecraftVersion} 的经典优化组合</span>
+                  </span>
+                </div>
+                <Button size="sm" variant={presetOpen ? 'ghost' : 'secondary'} onClick={() => setPresetOpen((v) => !v)}>
+                  {presetOpen ? '收起' : '展开勾选'}
+                </Button>
+              </div>
+              {presetOpen && (
+                <>
+                  <div className="cd-chip-row">
+                    {availablePresets.map((p) => {
+                      const already = installedKeys.has(`modrinth:${p.projectId}`);
+                      const checked = selectedPresets.includes(p.projectId);
+                      return (
+                        <button
+                          key={p.projectId}
+                          type="button"
+                          className={`cd-chip ${checked || already ? 'is-active' : ''}`}
+                          disabled={already}
+                          title={p.desc}
+                          onClick={() => setSelectedPresets((prev) => (checked ? prev.filter((id) => id !== p.projectId) : [...prev, p.projectId]))}
+                        >
+                          {p.label}{already ? '（已装）' : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span className="muted" style={{ fontSize: 12 }}>支持后台排队连续安装，已安装的模组会自动跳过。</span>
+                    <Button
+                      size="sm"
+                      variant="accent"
+                      disabled={installingPresets || availablePresets.filter((p) => selectedPresets.includes(p.projectId) && !installedKeys.has(`modrinth:${p.projectId}`)).length === 0}
+                      onClick={() => void installOptimizationPresets()}
+                    >
+                      {installingPresets
+                        ? '正在匹配版本…'
+                        : `一键安装所选 (${availablePresets.filter((p) => selectedPresets.includes(p.projectId) && !installedKeys.has(`modrinth:${p.projectId}`)).length})`}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </section>
           )}
 
           {kind === 'shader' && target && target.loaderType === 'vanilla' && (

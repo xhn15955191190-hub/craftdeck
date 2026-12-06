@@ -11,6 +11,7 @@ import type {
   MinecraftLauncherSnapshot
 } from '../../../../../src/launcher/launcherSchemas.js';
 import type { PreLaunchHealthCheckResult } from '../../../../../src/launcher/preLaunchHealthCheck.js';
+import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import { getCraftDeckApi, type NavTabId } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
@@ -72,10 +73,13 @@ export function useCraftDeck() {
   const [repairInstall, setRepairInstall] = useState<DownloadQueueSnapshot | null>(null);
   const [multiplayer, setMultiplayer] = useState<MultiplayerSnapshot | null>(null);
   const [serverAddress, setServerAddress] = useState<{ host: string; port: number } | null>(null);
+  const [activeSkinDataUrl, setActiveSkinDataUrl] = useState<string | undefined>(undefined);
+  const [updateInfo, setUpdateInfo] = useState<LauncherUpdateCheckResult | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
 
   const startupSelectionAppliedRef = useRef(false);
+  const updateCheckedRef = useRef(false);
   const handledTerminalRunsRef = useRef(new Set<string>());
   const contentQueueRef = useRef<QueuedContentInstall[]>([]);
   const activeContentQueueItemRef = useRef<QueuedContentInstall | null>(null);
@@ -151,6 +155,49 @@ export function useCraftDeck() {
     }
     setReady(true);
   }, [api]);
+
+  const refreshSkin = useCallback(async (accountId?: string) => {
+    const id = accountId ?? accounts?.activeAccountId;
+    if (!id || !api.skins) {
+      setActiveSkinDataUrl(undefined);
+      return;
+    }
+    try {
+      const res = await api.skins.get({ accountId: id });
+      setActiveSkinDataUrl(res.skinDataUrl);
+    } catch {
+      setActiveSkinDataUrl(undefined);
+    }
+  }, [api, accounts?.activeAccountId]);
+
+  useEffect(() => {
+    void refreshSkin(accounts?.activeAccountId);
+  }, [accounts?.activeAccountId, refreshSkin]);
+
+  const checkForUpdates = useCallback(async (silent = false) => {
+    if (!api.updater) return null;
+    try {
+      const res = await api.updater.check();
+      setUpdateInfo(res);
+      if (!silent) {
+        if (res.error) showToast(res.error);
+        else if (res.hasUpdate) showToast(`发现新版本 CraftDeck v${res.latestVersion}`);
+        else showToast(`当前已是最新版本（v${res.currentVersion}）`);
+      }
+      return res;
+    } catch {
+      if (!silent) showToast('检查更新失败，请稍后重试');
+      return null;
+    }
+  }, [api, showToast]);
+
+  useEffect(() => {
+    if (!ready || !settings || updateCheckedRef.current) return;
+    updateCheckedRef.current = true;
+    if (settings.autoCheckUpdates !== false) {
+      void checkForUpdates(true);
+    }
+  }, [ready, settings, checkForUpdates]);
 
   useEffect(() => {
     void refresh();
@@ -324,7 +371,14 @@ export function useCraftDeck() {
         if (!handledTerminalRunsRef.current.has(key)) {
           if (g.status === 'ready') {
             handledTerminalRunsRef.current.add(key);
-            await api.games.adopt({ runId: g.runId }).catch(() => undefined);
+            const adopted = await api.games.adopt({ runId: g.runId }).catch(() => undefined);
+            if (adopted && settings?.autoApplyOptionsTemplate) {
+              await api.instances.applyOptionsTemplate?.({
+                minecraftRoot: adopted.minecraftRoot,
+                versionId: adopted.versionId,
+                overwrite: false
+              }).catch(() => undefined);
+            }
             await refresh();
             showToast(`已安装并切换到 ${g.request.instanceId}`);
           } else if (g.status === 'failed') {
@@ -476,6 +530,10 @@ export function useCraftDeck() {
     setRepairInstall,
     multiplayer,
     serverAddress,
+    activeSkinDataUrl,
+    refreshSkin,
+    updateInfo,
+    checkForUpdates,
     toast,
     showToast,
     refresh,

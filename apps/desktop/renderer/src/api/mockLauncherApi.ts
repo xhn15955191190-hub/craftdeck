@@ -432,6 +432,11 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       openInstanceGameDirectory: async () => '',
       openInstanceContentDir: async () => '',
       tailLatestLog: async () => ['[12:00:00] [main/INFO]: Environment initialized.'],
+      getLiveLogs: async () => [
+        '[12:00:00] [main/INFO]: Loading Minecraft 1.20.1 with Fabric Loader 0.16.10',
+        '[12:00:02] [Render thread/INFO]: Loaded Sodium 0.5.11 & Iris 1.7.5'
+      ],
+      onLogLine: () => () => undefined,
       searchLogs: async ({ query }) =>
         query.trim()
           ? [{ source: 'latest.log', lineNumber: 42, line: `[12:00:05] [main/INFO]: Matched "${query.trim()}" in preview log.` }]
@@ -468,11 +473,15 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       },
       backup: async () => ({ backupPath: 'C:\\Games\\CraftDeck\\backups\\sample.zip' }),
       restore: async () => ({ restored: true }),
-      exportMrpack: async ({ outputPath }) => ({ outputPath }),
+      exportMrpack: async ({ outputPath }) => ({ outputPath, downloadFiles: 3, overrideFiles: 12 }),
       importLocalFiles: async ({ filePaths }) => ({
         imported: filePaths.map((p) => p.split(/[\\/]/).pop() || p),
         skipped: []
       }),
+      syncAssets: async ({ categories }) => ({ copiedFiles: categories.length * 2, skippedFiles: 0, categories }),
+      optionsTemplateStatus: async () => ({ exists: false }),
+      saveOptionsTemplate: async () => ({ saved: true, templatePath: 'C:\\CraftDeck\\default-options.txt', sizeBytes: 1024 }),
+      applyOptionsTemplate: async () => ({ applied: true }),
       listMods: async () => ({
         mods: [
           { fileName: 'fabric-api-0.92.3+1.20.1.jar', filePath: 'fabric-api.jar', enabled: true, modId: 'fabric-api', name: 'Fabric API', chineseTitle: 'Fabric API', version: '0.92.3', sizeBytes: 2_180_000 },
@@ -513,6 +522,14 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       trashSave: async ({ saveName }) => ({ saveName, trashPath: `C:\\trash\\${saveName}` }),
       backupSave: async () => ({ backupPath: 'C:\\backups\\world.zip' }),
       restoreSave: async ({ restoreSaveName }) => ({ saveName: restoreSaveName || 'Restored World', savePath: 'C:\\saves\\Restored World' }),
+      listDatapacks: async () => [],
+      toggleDatapack: async () => ({}),
+      trashDatapack: async () => ({}),
+      listScreenshots: async () => [],
+      readScreenshot: async ({ fileName }) => ({ fileName, dataUrl: '', sizeBytes: 0 }),
+      copyScreenshot: async () => ({ copied: true }),
+      revealScreenshot: async () => ({ revealed: true }),
+      trashScreenshot: async ({ fileName }) => ({ fileName, trashPath: '' }),
       shortcutSupport: async () => ({ supported: true }),
       createShortcut: async () => ({ ok: true, shortcutPath: 'C:\\Users\\Demo\\Desktop\\CraftDeck.lnk' }),
       startupSelection: async () => ({ instanceId: null })
@@ -579,6 +596,37 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         return { snapshot: mpSnapshot };
       },
       inviteCopy: async () => ({ inviteCode: mpSnapshot.inviteCode ?? 'U/YNZE-U61D-2206-HXRG' })
+    },
+    servers: {
+      list: async () => [
+        { id: 'demo-1', name: 'Hypixel', host: 'mc.hypixel.net', port: 25565 },
+        { id: 'demo-2', name: '好友生存服', host: '127.0.0.1', port: 25565 }
+      ],
+      upsert: async () => [],
+      remove: async () => [],
+      ping: async ({ host, port = 25565 }) => ({
+        online: host === 'mc.hypixel.net',
+        host,
+        port,
+        latencyMs: 128,
+        playersOnline: 32410,
+        playersMax: 200000,
+        motd: 'Hypixel Network'
+      })
+    },
+    skins: {
+      get: async ({ accountId }) => ({ accountId, source: 'none' }),
+      setOffline: async ({ accountId }) => ({ accountId, source: 'offline-custom' }),
+      clearOffline: async () => ({ cleared: true }),
+      applyOfflinePack: async () => ({ packFileName: 'CraftDeck-OfflineSkin.zip', packPath: 'C:\\resourcepacks\\CraftDeck-OfflineSkin.zip' })
+    },
+    updater: {
+      check: async () => ({
+        currentVersion: '0.1.0',
+        latestVersion: '0.1.0',
+        hasUpdate: false,
+        checkedAt: new Date().toISOString()
+      })
     }
   };
 }

@@ -10,6 +10,8 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   // P2: only boolean true enables proxies / multiplayer; malformed values fall back safely.
   obj.allowTemurinGithubProxies = obj.allowTemurinGithubProxies === true;
   obj.enableMultiplayer = obj.enableMultiplayer === true;
+  obj.autoApplyOptionsTemplate = obj.autoApplyOptionsTemplate === true;
+  obj.autoCheckUpdates = obj.autoCheckUpdates !== false;
   if (obj.theme !== 'light' && obj.theme !== 'dark' && obj.theme !== 'system') {
     obj.theme = 'light';
   }
@@ -26,6 +28,8 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   allowTemurinGithubProxies: z.boolean().default(false),
   /** Opt-in only: Built-in Terracotta multiplayer workspace. Default off. */
   enableMultiplayer: z.boolean().default(false),
+  autoApplyOptionsTemplate: z.boolean().default(false),
+  autoCheckUpdates: z.boolean().default(true),
   theme: z.enum(['system', 'light', 'dark']).default('light'),
   afterLaunchAction: z.enum(['keep', 'minimize', 'tray']).default('keep'),
   versionIsolationMode: z.enum(['all', 'modded', 'off']).default('all'),
@@ -43,11 +47,20 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
 
 export type LauncherSettings = Omit<
   z.infer<typeof launcherSettingsSchema>,
-  'downloadSourceMode' | 'allowTemurinGithubProxies' | 'enableMultiplayer' | 'theme' | 'afterLaunchAction' | 'versionIsolationMode'
+  | 'downloadSourceMode'
+  | 'allowTemurinGithubProxies'
+  | 'enableMultiplayer'
+  | 'autoApplyOptionsTemplate'
+  | 'autoCheckUpdates'
+  | 'theme'
+  | 'afterLaunchAction'
+  | 'versionIsolationMode'
 > & {
   downloadSourceMode?: 'auto' | 'bmclapi' | 'official';
   allowTemurinGithubProxies?: boolean;
   enableMultiplayer?: boolean;
+  autoApplyOptionsTemplate?: boolean;
+  autoCheckUpdates?: boolean;
   theme?: 'system' | 'light' | 'dark';
   afterLaunchAction?: 'keep' | 'minimize' | 'tray';
   versionIsolationMode?: 'all' | 'modded' | 'off';

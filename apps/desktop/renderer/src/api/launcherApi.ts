@@ -36,6 +36,12 @@ import type { InstanceMetadata, InstanceMetadataPatch } from '../../../../../src
 import type { LocalCrashAnalysis, DiagnosticKind } from '../../../../../src/launcher/crashAnalyzer.js';
 import type { PreLaunchHealthCheckResult } from '../../../../../src/launcher/preLaunchHealthCheck.js';
 import type { LaunchProfile, LaunchProfileInput, LaunchProfilePatch } from '../../../../../src/launcher/launchProfileManager.js';
+import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
+import type { DatapackEntry } from '../../../../../src/launcher/datapackManager.js';
+import type { SyncCategory, SyncInstanceResult } from '../../../../../src/launcher/instanceSync.js';
+import type { AccountSkinInfo } from '../../../../../src/launcher/playerSkinManager.js';
+import type { ScreenshotEntry } from '../../../../../src/launcher/screenshotManager.js';
+import type { FavoriteServer, ServerPingResult } from '../../../../../src/launcher/serverListManager.js';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import type { MultiplayerIpcResult } from '../../../../../src/multiplayer/multiplayerSchemas.js';
 import type { ServerAddress } from '../../../../../src/multiplayer/launchAddressAdapter.js';
@@ -233,6 +239,8 @@ export interface CraftDeckApi {
     openInstanceGameDirectory(payload?: { minecraftRoot?: string; versionId?: string }): Promise<string>;
     openInstanceContentDir(payload?: { minecraftRoot?: string; versionId?: string; kind?: string }): Promise<string>;
     tailLatestLog(payload: { minecraftRoot: string; versionId: string }): Promise<string[]>;
+    getLiveLogs?(): Promise<string[]>;
+    onLogLine?(cb: (line: string) => void): () => void;
     searchLogs?(payload: { minecraftRoot: string; versionId: string; query: string; limit?: number }): Promise<LogSearchMatchEntry[]>;
     listCrashReports(payload: { minecraftRoot: string; versionId: string }): Promise<Array<{ fileName: string; filePath: string; modifiedAt: string }>>;
     analyzeCrash(payload?: { minecraftRoot?: string; versionId?: string; kind?: DiagnosticKind; fileName?: string }): Promise<LocalCrashAnalysis>;
@@ -245,8 +253,26 @@ export interface CraftDeckApi {
     trash(payload: { minecraftRoot: string; versionId: string; confirm: boolean }): Promise<unknown>;
     backup(payload: { minecraftRoot: string; versionId: string }): Promise<{ backupPath: string }>;
     restore(payload: { minecraftRoot: string; backupPath: string; restoreVersionId?: string; overwrite?: boolean }): Promise<unknown>;
-    exportMrpack(payload: { minecraftRoot: string; versionId: string; outputPath: string; name?: string; version?: string }): Promise<{ outputPath: string }>;
+    exportMrpack(payload: {
+      minecraftRoot: string;
+      versionId: string;
+      outputPath: string;
+      name?: string;
+      version?: string;
+      bundleAllOverrides?: boolean;
+      includeOptions?: boolean;
+    }): Promise<{ outputPath: string; downloadFiles?: number; overrideFiles?: number }>;
     importLocalFiles?(payload: { minecraftRoot: string; versionId: string; kind: 'mods' | 'resourcepacks' | 'shaderpacks'; filePaths: string[] }): Promise<LocalFileImportResult>;
+    syncAssets?(payload: {
+      minecraftRoot: string;
+      sourceVersionId: string;
+      targetVersionId: string;
+      categories: SyncCategory[];
+      overwriteExisting?: boolean;
+    }): Promise<SyncInstanceResult>;
+    optionsTemplateStatus?(): Promise<{ exists: boolean; updatedAt?: string; sizeBytes?: number }>;
+    saveOptionsTemplate?(payload: { minecraftRoot: string; versionId: string }): Promise<{ saved: boolean; templatePath: string; sizeBytes: number }>;
+    applyOptionsTemplate?(payload: { minecraftRoot: string; versionId: string; overwrite?: boolean }): Promise<{ applied: boolean; reason?: string }>;
     listMods(payload: { minecraftRoot: string; versionId: string }): Promise<{ mods: ModListEntry[]; duplicates: DuplicateModGroupEntry[] }>;
     toggleMod(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
     trashMod(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<unknown>;
@@ -265,6 +291,14 @@ export interface CraftDeckApi {
     trashSave?(payload: { minecraftRoot: string; versionId: string; saveName: string; confirm: boolean }): Promise<{ saveName: string; trashPath: string }>;
     backupSave(payload: { minecraftRoot: string; versionId: string; saveName: string }): Promise<{ backupPath: string }>;
     restoreSave?(payload: { minecraftRoot: string; versionId: string; backupPath: string; restoreSaveName?: string; overwrite?: boolean }): Promise<{ saveName: string; savePath: string }>;
+    listDatapacks?(payload: { minecraftRoot: string; versionId: string; saveName: string }): Promise<DatapackEntry[]>;
+    toggleDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; fileName: string; enabled: boolean }): Promise<unknown>;
+    trashDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; fileName: string }): Promise<unknown>;
+    listScreenshots?(payload: { minecraftRoot: string; versionId: string }): Promise<ScreenshotEntry[]>;
+    readScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ fileName: string; dataUrl: string; sizeBytes: number }>;
+    copyScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ copied: boolean }>;
+    revealScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ revealed: boolean }>;
+    trashScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ fileName: string; trashPath: string }>;
     shortcutSupport(): Promise<{ supported: boolean }>;
     createShortcut(payload: { instanceId: string; displayName?: string }): Promise<{ ok: boolean; shortcutPath?: string; reason?: string }>;
     startupSelection?(): Promise<{ instanceId: string | null }>;
@@ -289,6 +323,21 @@ export interface CraftDeckApi {
     onProgress(cb: (snapshot: DownloadQueueSnapshot) => void): () => void;
   };
   multiplayer: UnwrappedMultiplayerApi;
+  servers?: {
+    list(): Promise<FavoriteServer[]>;
+    upsert(payload: { id?: string; name: string; address: string; preferredVersionId?: string }): Promise<FavoriteServer[]>;
+    remove(payload: { id: string }): Promise<FavoriteServer[]>;
+    ping(payload: { host: string; port?: number }): Promise<ServerPingResult>;
+  };
+  skins?: {
+    get(payload: { accountId: string }): Promise<AccountSkinInfo>;
+    setOffline(payload: { accountId: string; sourcePngPath: string }): Promise<AccountSkinInfo>;
+    clearOffline(payload: { accountId: string }): Promise<{ cleared: boolean }>;
+    applyOfflinePack(payload: { minecraftRoot: string; versionId: string; accountId: string; playerName: string }): Promise<{ packFileName: string; packPath: string }>;
+  };
+  updater?: {
+    check(payload?: { repoSlug?: string }): Promise<LauncherUpdateCheckResult>;
+  };
 }
 
 function unwrapMp<T>(res: MultiplayerIpcResult<T>): T {
@@ -351,7 +400,10 @@ export function getCraftDeckApi(): CraftDeckApi {
       joinStop: async () => unwrapMp(await raw.multiplayer.joinStop()),
       inviteCopy: async () => unwrapMp(await raw.multiplayer.inviteCopy()),
       onEvent: raw.multiplayer.onEvent
-    }
+    },
+    servers: raw.servers,
+    skins: raw.skins,
+    updater: raw.updater
   };
   return cachedApi;
 }

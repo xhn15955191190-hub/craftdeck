@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AccountDrawer } from './components/AccountDrawer.js';
 import { CommandPalette } from './components/CommandPalette.js';
 import { DownloadCapsule } from './components/DownloadCapsule.js';
+import { LiveLogModal } from './components/LiveLogModal.js';
 import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
 import { formatErrorMessage } from './errors.js';
@@ -17,6 +18,7 @@ export function App() {
   const state = useCraftDeck();
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [liveLogOpen, setLiveLogOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab>('overview');
   const [downloadJump, setDownloadJump] = useState<{ tab: 'game' | 'content'; kind?: SearchKind; seq: number } | null>(null);
@@ -87,6 +89,14 @@ export function App() {
         minecraftRoot={settings.minecraftRoot}
         onPickRoot={() => void pickRoot()}
         onOpenCommandPalette={() => setPaletteOpen(true)}
+        updateVersion={state.updateInfo?.hasUpdate ? state.updateInfo.latestVersion : undefined}
+        onOpenUpdate={() => {
+          if (state.updateInfo?.downloadUrl) {
+            void state.api.openExternalHttps(state.updateInfo.downloadUrl);
+          } else {
+            state.setTab('settings');
+          }
+        }}
         task={
           <DownloadCapsule
             api={state.api}
@@ -114,6 +124,7 @@ export function App() {
           state.setTab(next);
         }}
         accounts={state.accounts}
+        activeSkinDataUrl={state.activeSkinDataUrl}
         fallbackPlayerName={settings.playerName}
         onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
         instanceCount={state.instances.length}
@@ -152,6 +163,7 @@ export function App() {
             }}
             onPickRoot={() => void pickRoot()}
             onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
+            onOpenLiveLogs={() => setLiveLogOpen(true)}
             onNotify={state.showToast}
             onRefresh={state.refresh}
           />
@@ -179,6 +191,7 @@ export function App() {
             launching={launching}
             onContentInstallStarted={(snap) => state.setContentInstall(snap)}
             onPackInstallStarted={(snap) => state.setPackInstall(snap)}
+            onOpenLiveLogs={() => setLiveLogOpen(true)}
             onNavigate={state.setTab}
             onRefresh={state.refresh}
             onNotify={state.showToast}
@@ -228,6 +241,8 @@ export function App() {
             settings={settings}
             javaRuntimes={state.javaRuntimes}
             accounts={state.accounts}
+            updateInfo={state.updateInfo}
+            onCheckUpdates={() => state.checkForUpdates(false)}
             onUpdateSettings={state.updateSettings}
             onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
             onRefresh={state.refresh}
@@ -242,7 +257,19 @@ export function App() {
         onOpenSettings={() => state.setTab('settings')}
         api={state.api}
         accounts={state.accounts}
+        activeSkinDataUrl={state.activeSkinDataUrl}
+        minecraftRoot={settings.minecraftRoot}
+        selectedVersionId={settings.selectedVersionId}
+        onSkinChanged={() => state.refreshSkin()}
         onChanged={state.refresh}
+        onNotify={state.showToast}
+      />
+
+      <LiveLogModal
+        open={liveLogOpen}
+        onClose={() => setLiveLogOpen(false)}
+        api={state.api}
+        launchStatus={state.launchStatus}
         onNotify={state.showToast}
       />
 
@@ -263,6 +290,7 @@ export function App() {
           state.setTab('instances');
         }}
         onLaunchOrStop={() => void launchOrStopInstance()}
+        onOpenLiveLogs={() => setLiveLogOpen(true)}
         onOpenGameDir={() => {
           const targetId = settings.selectedVersionId || state.instances[0]?.versionId;
           if (!targetId) return;

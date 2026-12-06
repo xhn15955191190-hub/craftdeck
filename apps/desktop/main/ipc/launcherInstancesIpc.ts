@@ -289,6 +289,7 @@ export function registerLauncherInstancesIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:instances:exportMrpack', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     return resource(async () => {
+      const raw = typeof payload === 'object' && payload ? (payload as Record<string, unknown>) : {};
       const request = validateLauncherInstanceExportRequest(payload);
       const location = await fullLauncher.resolveInstanceGameDirectory(request);
       return exportInstanceAsMrpack({
@@ -298,7 +299,9 @@ export function registerLauncherInstancesIpc(ctx: MainIpcContext): void {
         outputPath: request.outputPath,
         name: request.name,
         version: request.version,
-        provider: fullLauncher.provider
+        provider: fullLauncher.provider,
+        bundleAllOverrides: raw.bundleAllOverrides === true,
+        includeOptions: raw.includeOptions === true
       });
     });
   });

@@ -35,7 +35,11 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 
 type Candidate = { relativePath: string; absolutePath: string; sizeBytes: number };
 
-async function collectCandidates(gameDir: string, warnings: string[]): Promise<Candidate[]> {
+async function collectCandidates(
+  gameDir: string,
+  warnings: string[],
+  includeOptions = false
+): Promise<Candidate[]> {
   const candidates: Candidate[] = [];
   // Real-path boundary (review finding F1): a top-level content directory
   // that is itself a symlink/junction must never be followed into saves/
@@ -96,6 +100,19 @@ async function collectCandidates(gameDir: string, warnings: string[]): Promise<C
     const realDir = await fs.realpath(absoluteDir).catch(() => undefined);
     if (!realDir || !insideBoundary(realDir)) { warnings.push(`${dir}/ 解析到实例之外或存档目录，已跳过。`); continue; }
     await walk(absoluteDir, dir);
+  }
+  if (includeOptions) {
+    const rootOptions = ['options.txt', 'optionsof.txt', 'optionsshaders.txt'];
+    for (const fileName of rootOptions) {
+      const absolutePath = path.join(gameDir, fileName);
+      const lstat = await fs.lstat(absolutePath).catch(() => undefined);
+      if (!lstat || lstat.isSymbolicLink() || !lstat.isFile()) continue;
+      if (lstat.size > MAX_FILE_BYTES) continue;
+      const realPath = await fs.realpath(absolutePath).catch(() => undefined);
+      if (!realPath || !insideBoundary(realPath)) continue;
+      try { safePackGamePath(fileName); } catch { continue; }
+      candidates.push({ relativePath: fileName, absolutePath, sizeBytes: lstat.size });
+    }
   }
   return candidates;
 }
@@ -172,11 +189,15 @@ export async function exportInstanceAsMrpack(options: {
   name?: string;
   version?: string;
   provider?: HashLookup;
+  /** Friend share-pack mode: bundle all mods/configs/shaders/resourcepacks verbatim into overrides for 100% offline 1:1 reproduction. */
+  bundleAllOverrides?: boolean;
+  /** Include options.txt / optionsshaders.txt in the exported pack so friends inherit keybinds/video presets too. */
+  includeOptions?: boolean;
 }): Promise<MrpackExportResult> {
   const gameDir = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
   const parsed = await parseInstalledVersion(options.minecraftRoot, options.versionId);
   const warnings: string[] = [];
-  const candidates = await collectCandidates(gameDir, warnings);
+  const candidates = await collectCandidates(gameDir, warnings, Boolean(options.includeOptions));
 
   // Hash sequentially through streams: holding every candidate's bytes
   // in memory at once was the original reason for the aggregate size
@@ -195,7 +216,7 @@ export async function exportInstanceAsMrpack(options: {
   }
 
   const identified = new Map<string, { version: ContentVersion; url: string }>();
-  if (options.provider && hashed.length) {
+  if (options.provider && hashed.length && !options.bundleAllOverrides) {
     try {
       const byHash = await options.provider.versionsByHashes(hashed.map(item => item.sha512));
       for (const item of hashed) {

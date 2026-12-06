@@ -7,6 +7,7 @@ import type {
 } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
+import { PlayerAvatar } from './PlayerAvatar.js';
 import { Badge, Button, Segment } from './UiPrimitives.js';
 
 type AddTab = 'offline' | 'microsoft' | 'authlib';
@@ -18,6 +19,10 @@ export function AccountDrawer({
   onOpenSettings,
   api,
   accounts,
+  activeSkinDataUrl,
+  minecraftRoot,
+  selectedVersionId,
+  onSkinChanged,
   onChanged,
   onNotify
 }: {
@@ -26,6 +31,10 @@ export function AccountDrawer({
   onOpenSettings?: () => void;
   api: CraftDeckApi;
   accounts: LauncherAccountCatalog | null;
+  activeSkinDataUrl?: string;
+  minecraftRoot?: string;
+  selectedVersionId?: string;
+  onSkinChanged?: () => Promise<void>;
   onChanged: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
@@ -169,7 +178,45 @@ export function AccountDrawer({
   const trimmed = offlineName.trim();
   const nameValid = /^[A-Za-z0-9_]{1,16}$/.test(trimmed);
   const list = accounts?.accounts ?? [];
+  const activeAccount = list.find((a) => a.id === accounts?.activeAccountId);
   const msConfigured = accounts?.microsoft.state === 'configured';
+
+  async function pickOfflineSkin() {
+    if (!activeAccount || !api.skins) return;
+    const pngPath = await api.dialogs.selectFile([{ name: 'Minecraft 皮肤 (.png)', extensions: ['png'] }]);
+    if (!pngPath) return;
+    setBusy(true);
+    try {
+      await api.skins.setOffline({ accountId: activeAccount.id, sourcePngPath: pngPath });
+      await onSkinChanged?.();
+      onNotify('已绑定本地皮肤并更新头像');
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '加载皮肤失败'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyOfflineSkinToInstance() {
+    if (!activeAccount || !api.skins || !minecraftRoot || !selectedVersionId) {
+      onNotify('请先选中一个游戏实例');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.skins.applyOfflinePack({
+        minecraftRoot,
+        versionId: selectedVersionId,
+        accountId: activeAccount.id,
+        playerName: activeAccount.profile.name
+      });
+      onNotify(`已生成离线皮肤资源包并在 ${selectedVersionId} 中自动启用`);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '生成离线皮肤包失败'));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="cd-drawer-backdrop" onClick={onClose} data-testid="account-drawer">
@@ -189,11 +236,14 @@ export function AccountDrawer({
               const isActive = acct.id === accounts?.activeAccountId;
               return (
                 <div key={acct.id} className="cd-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="cd-cell-title truncate">{acct.profile.name}</div>
-                    <div className="cd-cell-sub">
-                      {acct.provider === 'microsoft' ? '微软正版' : acct.provider === 'authlib' ? acct.serverName || '外置登录' : '离线账号'}
-                      {acct.status === 'needs_login' && <span style={{ color: 'var(--negative)' }}> · 凭据已过期</span>}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <PlayerAvatar name={acct.profile.name} skinDataUrl={isActive ? activeSkinDataUrl : undefined} size={30} />
+                    <div style={{ minWidth: 0 }}>
+                      <div className="cd-cell-title truncate">{acct.profile.name}</div>
+                      <div className="cd-cell-sub">
+                        {acct.provider === 'microsoft' ? '微软正版' : acct.provider === 'authlib' ? acct.serverName || '外置登录' : '离线账号'}
+                        {acct.status === 'needs_login' && <span style={{ color: 'var(--negative)' }}> · 凭据已过期</span>}
+                      </div>
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 'none' }}>
@@ -232,6 +282,41 @@ export function AccountDrawer({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {activeAccount && activeAccount.provider === 'offline' && api.skins && (
+          <div className="cd-panel cd-panel--well" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div>
+                <div className="cd-cell-title">离线皮肤（{activeAccount.profile.name}）</div>
+                <div className="cd-cell-sub">选本地 64×64 PNG 皮肤，头像立即生效，还可一键生成皮肤资源包</div>
+              </div>
+              <PlayerAvatar name={activeAccount.profile.name} skinDataUrl={activeSkinDataUrl} size={36} />
+            </div>
+            <div className="cd-actions" style={{ flexWrap: 'wrap' }}>
+              <Button size="sm" disabled={busy} onClick={() => void pickOfflineSkin()}>
+                {activeSkinDataUrl ? '更换皮肤 PNG' : '选择本地皮肤'}
+              </Button>
+              {activeSkinDataUrl && (
+                <>
+                  <Button size="sm" variant="primary" disabled={busy || !selectedVersionId} onClick={() => void applyOfflineSkinToInstance()}>
+                    应用到当前实例
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void run(async () => {
+                      await api.skins!.clearOffline({ accountId: activeAccount.id });
+                      await onSkinChanged?.();
+                    }, '已清除离线皮肤')}
+                  >
+                    清除
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
         )}
 

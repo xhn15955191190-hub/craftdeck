@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FolderOpen, MagnifyingGlass, Star, UploadSimple, Warning } from '@phosphor-icons/react';
+import { Copy, FolderOpen, MagnifyingGlass, Star, TerminalWindow, Trash, UploadSimple, Warning, X } from '@phosphor-icons/react';
 import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
+import type { DatapackEntry } from '../../../../../src/launcher/datapackManager.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
+import type { SyncCategory } from '../../../../../src/launcher/instanceSync.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
+import { createBisectSession, recordBisectOutcome, type ModBisectState } from '../../../../../src/launcher/modBisect.js';
+import type { ScreenshotEntry } from '../../../../../src/launcher/screenshotManager.js';
 import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
 import type {
   ConfigFileEntry,
@@ -21,7 +25,7 @@ import { Badge, Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrim
 import { formatErrorMessage } from '../errors.js';
 import { formatBytes, formatIsoDate, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath } from '../format.js';
 
-export type DetailTab = 'overview' | 'content' | 'saves' | 'diagnostics';
+export type DetailTab = 'overview' | 'content' | 'saves' | 'screenshots' | 'diagnostics';
 type ContentKind = 'mods' | 'rp' | 'sp' | 'config';
 type ModFilter = 'all' | 'enabled' | 'disabled' | 'updatable';
 type ModUpdateEntry = ModUpdateCheckResponse['updates'][number];
@@ -42,11 +46,15 @@ export function InstanceDetailView({
   api,
   settings,
   instance,
+  allInstances = [],
+  allMetadata = {},
   metadata,
   javaRuntimes = [],
   isCurrent = false,
   initialTab = 'overview',
   onActivate,
+  onLaunch,
+  onOpenLiveLogs,
   onContentInstallStarted,
   onBack,
   onRefresh,
@@ -55,11 +63,15 @@ export function InstanceDetailView({
   api: CraftDeckApi;
   settings: LauncherSettings;
   instance: LauncherVersionInfo;
+  allInstances?: LauncherVersionInfo[];
+  allMetadata?: Record<string, InstanceMetadata>;
   metadata?: InstanceMetadata;
   javaRuntimes?: JavaRuntimeInfo[];
   isCurrent?: boolean;
   initialTab?: DetailTab;
   onActivate?: () => Promise<void>;
+  onLaunch?: () => void;
+  onOpenLiveLogs?: () => void;
   onContentInstallStarted?: (snap: ContentTaskSnapshot) => void;
   onBack: () => void;
   onRefresh: () => Promise<void>;
@@ -74,6 +86,24 @@ export function InstanceDetailView({
   const [customHeight, setCustomHeight] = useState(metadata?.customWindowHeight ? String(metadata.customWindowHeight) : '');
   const [customJvmArgs, setCustomJvmArgs] = useState(metadata?.customJvmArgs ?? '');
   const [locationInfo, setLocationInfo] = useState<IsolationInfo | null>(null);
+  const [templateExists, setTemplateExists] = useState(false);
+
+  // Cross-instance sync state
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncSourceId, setSyncSourceId] = useState('');
+  const [syncCats, setSyncCats] = useState<SyncCategory[]>(['options', 'shaderpacks', 'resourcepacks']);
+
+  // Mod bisect state
+  const [bisect, setBisect] = useState<ModBisectState | null>(null);
+
+  // Save datapacks state
+  const [datapacksSave, setDatapacksSave] = useState<string | null>(null);
+  const [datapacks, setDatapacks] = useState<DatapackEntry[]>([]);
+
+  // Screenshots state
+  const [screenshots, setScreenshots] = useState<ScreenshotEntry[]>([]);
+  const [shotPreviews, setShotPreviews] = useState<Record<string, string>>({});
+  const [lightboxShot, setLightboxShot] = useState<ScreenshotEntry | null>(null);
 
   const [mods, setMods] = useState<ModListEntry[]>([]);
   const [duplicateMods, setDuplicateMods] = useState<DuplicateModGroupEntry[]>([]);
@@ -164,6 +194,9 @@ export function InstanceDetailView({
     void api.content.location(req)
       .then((loc) => { if (live) setLocationInfo(loc); })
       .catch(() => { if (live) setLocationInfo(null); });
+    void api.instances.optionsTemplateStatus?.()
+      .then((res) => { if (live) setTemplateExists(Boolean(res?.exists)); })
+      .catch(() => undefined);
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instance.versionId, settings.minecraftRoot, settings.versionIsolationMode]);
@@ -203,6 +236,18 @@ export function InstanceDetailView({
       });
     } else if (tab === 'saves') {
       void api.instances.listSaves(req).then((list) => { if (live) setSaves(list); }).catch(() => { if (live) setSaves([]); });
+    } else if (tab === 'screenshots') {
+      void api.instances.listScreenshots?.(req).then(async (list) => {
+        if (!live) return;
+        setScreenshots(list);
+        for (const shot of list.slice(0, 24)) {
+          if (!live) break;
+          const preview = await api.instances.readScreenshot?.({ ...req, fileName: shot.fileName }).catch(() => null);
+          if (live && preview?.dataUrl) {
+            setShotPreviews((prev) => ({ ...prev, [shot.fileName]: preview.dataUrl }));
+          }
+        }
+      }).catch(() => { if (live) setScreenshots([]); });
     } else if (tab === 'diagnostics') {
       void api.launcher.tailLatestLog(req).then((lines) => { if (live) setLogs(lines); }).catch(() => { if (live) setLogs([]); });
       void api.launcher.listCrashReports(req).then((list) => { if (live) setCrashReports(list); }).catch(() => { if (live) setCrashReports([]); });
@@ -414,6 +459,88 @@ export function InstanceDetailView({
     });
   }
 
+  async function applyModEnabledMask(enabledSet: Set<string>, scopeFiles: readonly string[]) {
+    const currentRes = await api.instances.listMods(req);
+    const byBase = new Map<string, ModListEntry>();
+    for (const m of currentRes.mods) {
+      byBase.set(m.fileName.replace(/\.disabled$/i, ''), m);
+    }
+    for (const rawFile of scopeFiles) {
+      const base = rawFile.replace(/\.disabled$/i, '');
+      const cur = byBase.get(base);
+      if (!cur) continue;
+      const wantEnabled = enabledSet.has(base);
+      if (cur.enabled !== wantEnabled) {
+        await api.instances.toggleMod({ ...req, fileName: cur.fileName, enabled: wantEnabled });
+      }
+    }
+    await reloadMods();
+  }
+
+  async function startBisect() {
+    const enabledNames = mods.filter((m) => m.enabled).map((m) => m.fileName.replace(/\.disabled$/i, ''));
+    if (enabledNames.length < 2) {
+      onNotify('至少需要 2 个已启用模组才能进行二分排查');
+      return;
+    }
+    const session = createBisectSession(enabledNames);
+    await run(async () => {
+      await applyModEnabledMask(new Set(session.activeHalf), session.initialEnabled);
+      setBisect(session);
+      onNotify(`已开启二分排查（预计最多 ${session.maxSteps} 轮）：已临时停用后半批 ${session.inactiveHalf.length} 个模组`);
+    });
+  }
+
+  async function advanceBisect(crashed: boolean) {
+    if (!bisect) return;
+    const next = recordBisectOutcome(bisect, crashed);
+    await run(async () => {
+      if (next.status === 'testing') {
+        await applyModEnabledMask(new Set(next.activeHalf), next.initialEnabled);
+        setBisect(next);
+        onNotify(`进入第 ${next.step} 轮测试：剩余 ${next.suspects.length} 个嫌疑模组，请启动游戏验证`);
+      } else if (next.status === 'found') {
+        setBisect(next);
+        onNotify(`已锁定冲突模组：${next.culprit}`);
+      } else {
+        await applyModEnabledMask(new Set(next.initialEnabled), next.initialEnabled);
+        setBisect(null);
+        onNotify('未能复现崩溃，已恢复全部初始模组状态');
+      }
+    });
+  }
+
+  async function exitBisect(disableCulprit: boolean) {
+    if (!bisect) return;
+    await run(async () => {
+      const restoreSet = new Set(bisect.initialEnabled);
+      if (disableCulprit && bisect.culprit) restoreSet.delete(bisect.culprit);
+      await applyModEnabledMask(restoreSet, bisect.initialEnabled);
+      const culpritName = bisect.culprit;
+      setBisect(null);
+      onNotify(
+        disableCulprit && culpritName
+          ? `已停用冲突模组 ${culpritName} 并恢复其余全部模组`
+          : '已结束排查并恢复全部初始模组'
+      );
+    });
+  }
+
+  async function openSaveDatapacks(saveName: string) {
+    if (datapacksSave === saveName) {
+      setDatapacksSave(null);
+      return;
+    }
+    setDatapacksSave(saveName);
+    const list = await api.instances.listDatapacks?.({ ...req, saveName }).catch(() => [] as DatapackEntry[]) ?? [];
+    setDatapacks(list);
+  }
+
+  async function reloadScreenshots() {
+    const list = await api.instances.listScreenshots?.(req).catch(() => [] as ScreenshotEntry[]) ?? [];
+    setScreenshots(list);
+  }
+
   async function searchLogsNow(e?: React.FormEvent) {
     e?.preventDefault();
     const q = logQuery.trim();
@@ -582,6 +709,7 @@ export function InstanceDetailView({
           { id: 'overview', label: '概览' },
           { id: 'content', label: '模组与资源' },
           { id: 'saves', label: '存档' },
+          { id: 'screenshots', label: '截图' },
           { id: 'diagnostics', label: '日志与修复' }
         ]}
       />
@@ -768,18 +896,138 @@ export function InstanceDetailView({
                     })}>还原</Button>
                   </div>
                 </div>
-                <div className="cd-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="cd-cell-title">导出整合包</div>
-                    <div className="cd-cell-sub">生成 .mrpack，可发给朋友或导入其他启动器</div>
+                <div className="cd-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                    <div className="cd-cell-title">导出整合包 / 开黑同步包</div>
+                    <div className="cd-cell-sub">标准 .mrpack 体积小；开黑同步包会把模组、配置、光影与设置全部离线打包，朋友拖入即 1:1 复刻</div>
                   </div>
-                  <Button size="sm" disabled={busy} onClick={() => void run(async () => {
-                    const outputPath = await api.dialogs.selectSaveMrpack(instance.versionId);
-                    if (!outputPath) return;
-                    await api.instances.exportMrpack({ ...req, outputPath });
-                    onNotify(`已导出 ${shortPath(outputPath, 1)}`);
-                  })}>导出</Button>
+                  <div style={{ display: 'flex', gap: 6, flex: 'none', flexWrap: 'wrap' }}>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
+                      const outputPath = await api.dialogs.selectSaveMrpack(instance.versionId);
+                      if (!outputPath) return;
+                      await api.instances.exportMrpack({ ...req, outputPath });
+                      onNotify(`已导出标准整合包 ${shortPath(outputPath, 1)}`);
+                    })}>标准 .mrpack</Button>
+                    <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+                      const outputPath = await api.dialogs.selectSaveMrpack(`${instance.versionId}-friends`);
+                      if (!outputPath) return;
+                      const out = await api.instances.exportMrpack({
+                        ...req,
+                        outputPath,
+                        bundleAllOverrides: true,
+                        includeOptions: true
+                      });
+                      onNotify(`已导出开黑同步包 ${shortPath(out.outputPath, 1)}（含 ${out.overrideFiles ?? 0} 个文件）`);
+                    })}>开黑同步包</Button>
+                  </div>
                 </div>
+                {api.instances.syncAssets && allInstances.length > 1 && (
+                  <div className="cd-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                      <div className="cd-cell-title">从其他实例同步</div>
+                      <div className="cd-cell-sub">一键复制已有实例的按键视频设置、光影、材质包或模组，不用重复配置</div>
+                    </div>
+                    {!syncOpen ? (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          const firstOther = allInstances.find((i) => i.versionId !== instance.versionId);
+                          setSyncSourceId(firstOther?.versionId ?? '');
+                          setSyncOpen(true);
+                        }}
+                      >
+                        导入设置/资源
+                      </Button>
+                    ) : (
+                      <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
+                        <select
+                          className="cd-select"
+                          style={{ height: 34 }}
+                          aria-label="选择来源实例"
+                          value={syncSourceId}
+                          onChange={(e) => setSyncSourceId(e.target.value)}
+                        >
+                          {allInstances
+                            .filter((i) => i.versionId !== instance.versionId)
+                            .map((i) => (
+                              <option key={i.versionId} value={i.versionId}>
+                                来源：{allMetadata[i.versionId]?.displayName?.trim() || i.versionName || i.versionId}（{i.minecraftVersion}）
+                              </option>
+                            ))}
+                        </select>
+                        <div className="cd-chip-row">
+                          {(
+                            [
+                              ['options', '游戏设置 (options.txt)'],
+                              ['shaderpacks', '光影'],
+                              ['resourcepacks', '材质包'],
+                              ['mods', '模组']
+                            ] as const
+                          ).map(([cat, label]) => {
+                            const active = syncCats.includes(cat);
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                className={`cd-chip ${active ? 'is-active' : ''}`}
+                                aria-pressed={active}
+                                onClick={() => setSyncCats((prev) => (active ? prev.filter((c) => c !== cat) : [...prev, cat]))}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={busy || !syncSourceId || syncCats.length === 0}
+                            onClick={() => void run(async () => {
+                              const res = await api.instances.syncAssets!({
+                                minecraftRoot: settings.minecraftRoot,
+                                sourceVersionId: syncSourceId,
+                                targetVersionId: instance.versionId,
+                                categories: syncCats,
+                                overwriteExisting: true
+                              });
+                              setSyncOpen(false);
+                              await onRefresh();
+                              onNotify(`同步完成：共复制 ${res.copiedFiles} 项`);
+                            })}
+                          >
+                            开始同步
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => setSyncOpen(false)}>取消</Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {api.instances.saveOptionsTemplate && (
+                  <div className="cd-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                      <div className="cd-cell-title">全局默认按键/视频模板</div>
+                      <div className="cd-cell-sub">
+                        {templateExists ? '已保存全局 options.txt 模板，可一键套用到当前实例或新建实例自动应用' : '将本实例的 options.txt 存为全局模板，以后新建实例无需重调键位与灵敏度'}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
+                        await api.instances.saveOptionsTemplate!(req);
+                        setTemplateExists(true);
+                        onNotify('已将当前实例的 options.txt 存为全局默认模板');
+                      })}>存为默认</Button>
+                      {templateExists && (
+                        <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+                          const res = await api.instances.applyOptionsTemplate!({ ...req, overwrite: true });
+                          onNotify(res.applied ? '已将全局默认设置套用到当前实例' : (res.reason || '套用失败'));
+                        })}>套用模板</Button>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className="cd-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                   <div style={{ minWidth: 0, flex: '1 1 220px' }}>
                     <div className="cd-cell-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -899,6 +1147,11 @@ export function InstanceDetailView({
                       {checkingUpdates ? '检查中…' : '检查更新'}
                     </Button>
                   )}
+                  {!bisect && enabledMods >= 2 && (
+                    <Button size="sm" variant="ghost" disabled={busy || updatingMods} onClick={() => void startBisect()}>
+                      冲突排查
+                    </Button>
+                  )}
                 </>
               )}
               <Button size="sm" onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: contentFolder }), '无法打开目录')}>
@@ -906,6 +1159,54 @@ export function InstanceDetailView({
               </Button>
             </div>
           </div>
+
+          {contentKind === 'mods' && bisect && (
+            <section className="cd-panel cd-panel--well" style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-testid="mod-bisect-panel">
+              <div className="cd-panel-head" style={{ margin: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <h2 className="cd-section-title">模组冲突二分排查</h2>
+                  <Badge tone="accent">
+                    {bisect.status === 'found' ? '已锁定目标' : `第 ${bisect.step} / ${bisect.maxSteps} 轮`}
+                  </Badge>
+                </div>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void exitBisect(false)}>
+                  结束并恢复全部模组
+                </Button>
+              </div>
+              {bisect.status === 'found' ? (
+                <>
+                  <p style={{ margin: 0, fontSize: 13 }}>
+                    已锁定引发崩溃的嫌疑模组：<strong className="code">{bisect.culprit}</strong>
+                  </p>
+                  <div className="cd-actions">
+                    <Button size="sm" variant="primary" disabled={busy} onClick={() => void exitBisect(true)}>
+                      停用该模组并恢复其余全部模组
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void exitBisect(false)}>
+                      仅恢复全部模组
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                    当前嫌疑池剩 <strong className="num">{bisect.suspects.length}</strong> 个模组：已自动启用前 <strong className="num">{bisect.activeHalf.length}</strong> 个并临时停用其余模组。请启动游戏测试是否依然崩溃，然后点下方结果：
+                  </p>
+                  <div className="cd-actions" style={{ flexWrap: 'wrap' }}>
+                    {onLaunch && (
+                      <Button size="sm" variant="accent" disabled={busy} onClick={onLaunch}>启动游戏测试</Button>
+                    )}
+                    <Button size="sm" variant="primary" disabled={busy} onClick={() => void advanceBisect(false)}>
+                      能正常进入（排查另一半）
+                    </Button>
+                    <Button size="sm" variant="danger" disabled={busy} onClick={() => void advanceBisect(true)}>
+                      还是崩溃（缩小本批范围）
+                    </Button>
+                  </div>
+                </>
+              )}
+            </section>
+          )}
 
           {contentKind === 'mods' && duplicateMods.length > 0 && (
             <div className="cd-notice cd-notice--warning" role="alert">
@@ -1208,6 +1509,53 @@ export function InstanceDetailView({
                           <Button size="sm" variant="ghost" onClick={() => setCopySaveTarget(null)}>取消</Button>
                         </div>
                       )}
+                      {datapacksSave === s.saveName && (
+                        <div className="cd-panel cd-panel--well" style={{ marginTop: 10, padding: '10px 12px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                            <span style={{ fontSize: 12, fontWeight: 600 }}>数据包（{datapacks.length}）</span>
+                            <button type="button" className="cd-text-action" style={{ fontSize: 12, color: 'var(--muted)' }} onClick={() => setDatapacksSave(null)}>收起</button>
+                          </div>
+                          {datapacks.length === 0 ? (
+                            <div className="muted" style={{ fontSize: 12 }}>此存档还没有数据包，可在「下载 → 模组与资源 → 数据包」直接安装到这里。</div>
+                          ) : (
+                            <div className="cd-rows">
+                              {datapacks.map((dp) => (
+                                <div key={dp.fileName} className="cd-row" style={{ padding: '6px 0' }}>
+                                  <span className="truncate code" style={{ fontSize: 12, color: dp.enabled ? 'var(--text)' : 'var(--muted)' }}>{dp.fileName}</span>
+                                  <div style={{ display: 'inline-flex', gap: 10, alignItems: 'center', flex: 'none' }}>
+                                    {dp.type === 'zip' && api.instances.toggleDatapack && (
+                                      <ToggleSwitch
+                                        label={`${dp.enabled ? '停用' : '启用'} ${dp.fileName}`}
+                                        checked={dp.enabled}
+                                        disabled={busy}
+                                        onChange={() => void run(async () => {
+                                          await api.instances.toggleDatapack!({ ...req, saveName: s.saveName, fileName: dp.fileName, enabled: !dp.enabled });
+                                          setDatapacks(await api.instances.listDatapacks!({ ...req, saveName: s.saveName }));
+                                        })}
+                                      />
+                                    )}
+                                    {api.instances.trashDatapack && (
+                                      <button
+                                        type="button"
+                                        className="cd-text-action"
+                                        style={{ fontSize: 12, color: 'var(--muted)' }}
+                                        disabled={busy}
+                                        onClick={() => void run(async () => {
+                                          await api.instances.trashDatapack!({ ...req, saveName: s.saveName, fileName: dp.fileName });
+                                          setDatapacks(await api.instances.listDatapacks!({ ...req, saveName: s.saveName }));
+                                          onNotify(`已移除数据包 ${dp.fileName}`);
+                                        })}
+                                      >
+                                        移除
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="num muted">{formatLastPlayed(s.lastModified || s.lastPlayed)}</td>
                     <td className="num muted">{formatBytes(s.sizeBytes)}</td>
@@ -1234,6 +1582,11 @@ export function InstanceDetailView({
                         </div>
                       ) : (
                         <div style={{ display: 'inline-flex', gap: 12, alignItems: 'center' }}>
+                          {api.instances.listDatapacks && (
+                            <button type="button" className="cd-text-action" disabled={busy} onClick={() => void openSaveDatapacks(s.saveName)}>
+                              {datapacksSave === s.saveName ? '收起数据包' : '数据包'}
+                            </button>
+                          )}
                           <button type="button" className="cd-text-action" disabled={busy} onClick={() => void run(async () => {
                             const out = await api.instances.backupSave({ ...req, saveName: s.saveName });
                             onNotify(`已备份 ${s.saveName} 到 ${shortPath(out.backupPath, 2)}`);
@@ -1262,14 +1615,126 @@ export function InstanceDetailView({
         </section>
       )}
 
+      {tab === 'screenshots' && (
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="cd-panel-head" style={{ margin: 0 }}>
+            <span className="muted num">共 {screenshots.length} 张游戏截图</span>
+            <Button size="sm" variant="ghost" onClick={() => void openDir(() => api.launcher.openInstanceGameDirectory(req), '无法打开游戏目录')}>
+              打开游戏目录
+            </Button>
+          </div>
+          {screenshots.length === 0 ? (
+            <p className="cd-empty" style={{ margin: 0 }}>还没有截图。在 Minecraft 里按 F2 拍照后，截图会自动出现在这里并支持一键复制发给朋友。</p>
+          ) : (
+            <div className="cd-shot-grid">
+              {screenshots.map((shot) => {
+                const src = shotPreviews[shot.fileName];
+                return (
+                  <article key={shot.fileName} className="cd-shot-card">
+                    <button
+                      type="button"
+                      className="cd-shot-thumb"
+                      onClick={() => setLightboxShot(shot)}
+                      title={`点击大图预览 ${shot.fileName}`}
+                    >
+                      {src ? <img src={src} alt={shot.fileName} loading="lazy" /> : <span className="muted" style={{ fontSize: 12 }}>加载中…</span>}
+                    </button>
+                    <div className="cd-shot-foot">
+                      <div style={{ minWidth: 0 }}>
+                        <div className="cd-cell-title truncate" style={{ fontSize: 12 }} title={shot.fileName}>{shot.fileName}</div>
+                        <div className="cd-cell-sub num">{formatIsoDate(shot.modifiedAt)} · {formatBytes(shot.sizeBytes)}</div>
+                      </div>
+                      <div style={{ display: 'inline-flex', gap: 4, flex: 'none' }}>
+                        {api.instances.copyScreenshot && (
+                          <button
+                            type="button"
+                            className="cd-star-btn"
+                            title="复制图片到剪贴板"
+                            aria-label="复制图片到剪贴板"
+                            onClick={() => void run(async () => {
+                              await api.instances.copyScreenshot!({ ...req, fileName: shot.fileName });
+                              onNotify('截图已复制到剪贴板，可直接 Ctrl+V 粘贴发给朋友');
+                            })}
+                          >
+                            <Copy size={14} />
+                          </button>
+                        )}
+                        {api.instances.revealScreenshot && (
+                          <button
+                            type="button"
+                            className="cd-star-btn"
+                            title="在资源管理器中显示"
+                            aria-label="在资源管理器中显示"
+                            onClick={() => void api.instances.revealScreenshot!({ ...req, fileName: shot.fileName })}
+                          >
+                            <FolderOpen size={14} />
+                          </button>
+                        )}
+                        {api.instances.trashScreenshot && (
+                          <button
+                            type="button"
+                            className="cd-star-btn"
+                            title="移入回收站"
+                            aria-label="移入回收站"
+                            onClick={() => void run(async () => {
+                              await api.instances.trashScreenshot!({ ...req, fileName: shot.fileName });
+                              await reloadScreenshots();
+                              onNotify(`已移除截图 ${shot.fileName}`);
+                            })}
+                          >
+                            <Trash size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+          {lightboxShot && (
+            <div className="cd-lightbox" role="dialog" aria-modal="true" aria-label="截图预览" onClick={() => setLightboxShot(null)}>
+              <div className="cd-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+                <div className="cd-lightbox-bar">
+                  <span className="truncate">{lightboxShot.fileName}</span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    {api.instances.copyScreenshot && (
+                      <Button size="sm" onClick={() => void run(async () => {
+                        await api.instances.copyScreenshot!({ ...req, fileName: lightboxShot.fileName });
+                        onNotify('截图已复制到剪贴板');
+                      })}>
+                        <Copy size={13} /> 复制图片
+                      </Button>
+                    )}
+                    <Button size="sm" aria-label="关闭" onClick={() => setLightboxShot(null)}>
+                      <X size={14} />
+                    </Button>
+                  </div>
+                </div>
+                {shotPreviews[lightboxShot.fileName] && (
+                  <img src={shotPreviews[lightboxShot.fileName]} alt={lightboxShot.fileName} className="cd-lightbox-img" />
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {tab === 'diagnostics' && (
         <div className="cd-grid-wide">
           <section className="cd-panel" aria-labelledby="log-title">
             <div className="cd-panel-head">
               <h2 className="cd-section-title" id="log-title">最新日志</h2>
-              <button type="button" className="cd-text-action" onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: 'logs' }), '无法打开日志文件夹')}>
-                打开日志文件夹
-              </button>
+              <div style={{ display: 'inline-flex', gap: 12, alignItems: 'center' }}>
+                {onOpenLiveLogs && (
+                  <button type="button" className="cd-text-action" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} onClick={onOpenLiveLogs}>
+                    <TerminalWindow size={14} /> 实时日志窗口
+                  </button>
+                )}
+                <button type="button" className="cd-text-action" onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: 'logs' }), '无法打开日志文件夹')}>
+                  打开日志文件夹
+                </button>
+              </div>
             </div>
             {api.launcher.searchLogs && (
               <form className="cd-filter-row" style={{ marginBottom: 10 }} onSubmit={(e) => void searchLogsNow(e)}>

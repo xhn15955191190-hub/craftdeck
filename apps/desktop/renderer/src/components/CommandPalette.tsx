@@ -37,6 +37,7 @@ export function CommandPalette({
   onOpenInstanceDetail,
   onLaunchOrStop,
   onOpenGameDir,
+  onOpenLiveLogs,
   onNavigate,
   onJumpDownload,
   onOpenAccountDrawer
@@ -51,6 +52,7 @@ export function CommandPalette({
   onOpenInstanceDetail: (versionId: string) => void;
   onLaunchOrStop: () => void;
   onOpenGameDir: () => void;
+  onOpenLiveLogs?: () => void;
   onNavigate: (tab: NavTabId) => void;
   onJumpDownload: (tab: 'game' | 'content', kind?: SearchKind) => void;
   onOpenAccountDrawer: () => void;
@@ -141,6 +143,24 @@ export function CommandPalette({
         icon: <DownloadSimple size={15} />,
         run: () => onJumpDownload('content', 'resourcepack')
       },
+      {
+        id: 'nav-download-dp',
+        group: '导航与下载',
+        title: '搜索并下载数据包',
+        subtitle: '一键安装到指定世界存档',
+        keywords: 'datapack 数据包 世界 下载',
+        icon: <DownloadSimple size={15} />,
+        run: () => onJumpDownload('content', 'datapack')
+      },
+      ...(onOpenLiveLogs ? [{
+        id: 'action-live-logs',
+        group: '快捷操作' as const,
+        title: '打开实时运行日志窗口',
+        subtitle: '按级别过滤游戏输出与报错',
+        keywords: 'log console live 实时 日志 报错 控制台',
+        icon: <Play size={15} />,
+        run: onOpenLiveLogs
+      }] : []),
       {
         id: 'action-account',
         group: '快捷操作',

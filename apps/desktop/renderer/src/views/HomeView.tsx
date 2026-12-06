@@ -1,12 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
-  FileText,
+  ArrowsClockwise,
   FolderOpen,
   Package,
   Play,
+  Plus,
   SlidersHorizontal,
-  Stop
+  Stop,
+  TerminalWindow
 } from '@phosphor-icons/react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
@@ -20,6 +22,7 @@ import type {
   PreLaunchHealthCheckItem,
   PreLaunchHealthCheckResult
 } from '../../../../../src/launcher/preLaunchHealthCheck.js';
+import type { FavoriteServer, ServerPingResult } from '../../../../../src/launcher/serverListManager.js';
 import type { CraftDeckApi, ModListEntry, NavTabId, SaveEntry } from '../api/launcherApi.js';
 import { Badge, Button, Dot, EmptyState, Segment, ToggleSwitch, type Tone } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
@@ -59,6 +62,7 @@ export function HomeView({
   onOpenInstanceDetail,
   onPickRoot,
   onOpenAccountDrawer,
+  onOpenLiveLogs,
   onNotify,
   onRefresh
 }: {
@@ -75,6 +79,7 @@ export function HomeView({
   onOpenInstanceDetail: (versionId: string, initialTab?: DetailTab) => void;
   onPickRoot?: () => void;
   onOpenAccountDrawer?: () => void;
+  onOpenLiveLogs?: () => void;
   onNotify: (msg: string) => void;
   onRefresh: () => Promise<void>;
 }) {
@@ -84,12 +89,42 @@ export function HomeView({
   const [mods, setMods] = useState<ModListEntry[]>([]);
   const [saves, setSaves] = useState<SaveEntry[]>([]);
   const [togglingMod, setTogglingMod] = useState<string | null>(null);
+  const [servers, setServers] = useState<FavoriteServer[]>([]);
+  const [pings, setPings] = useState<Record<string, ServerPingResult>>({});
+  const [pinging, setPinging] = useState(false);
+  const [addServerOpen, setAddServerOpen] = useState(false);
+  const [newServerName, setNewServerName] = useState('');
+  const [newServerAddr, setNewServerAddr] = useState('');
 
   const selected = instances.find((item) => item.versionId === settings.selectedVersionId) ?? instances[0];
   const isRunning = launchStatus.status === 'running';
   const activeAccount = accounts?.activeAccountId
     ? accounts.accounts.find((a) => a.id === accounts.activeAccountId)
     : undefined;
+
+  const pingAllServers = useCallback(async (list: FavoriteServer[]) => {
+    if (!api.servers || !list.length) return;
+    setPinging(true);
+    try {
+      const entries = await Promise.all(
+        list.map(async (srv) => [srv.id, await api.servers!.ping({ host: srv.host, port: srv.port })] as const)
+      );
+      setPings(Object.fromEntries(entries));
+    } finally {
+      setPinging(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (!api.servers) return;
+    let live = true;
+    void api.servers.list().then((list) => {
+      if (!live) return;
+      setServers(list);
+      if (list.length > 0) void pingAllServers(list);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [api, pingAllServers]);
 
   useEffect(() => {
     if (!selected || !settings.minecraftRoot) {
@@ -262,26 +297,69 @@ export function HomeView({
   const warningCount = cells.filter((c) => c.tone === 'warning').length;
   void onSelectInstance;
 
-  async function handleLaunch() {
-    if (isRunning) {
+  async function handleLaunch(server?: FavoriteServer) {
+    if (!server && isRunning) {
       await api.launcher.stop();
       onNotify('已请求结束游戏进程');
       await onRefresh();
       return;
     }
+    if (isRunning) {
+      onNotify('游戏正在运行，请先结束当前游戏进程再直连服务器');
+      return;
+    }
     setStarting(true);
     try {
+      const targetVersionId = server?.preferredVersionId && instances.some((i) => i.versionId === server.preferredVersionId)
+        ? server.preferredVersionId
+        : selected.versionId;
       const res = await api.launcher.start({
         minecraftRoot: settings.minecraftRoot,
         javaPath: settings.javaPath,
-        versionId: selected.versionId
+        versionId: targetVersionId,
+        ...(server ? { serverHost: server.host, serverPort: server.port } : {})
       });
-      onNotify(res.started ? `正在启动 ${selectedName}` : res.reason || '没有启动成功，请检查 Java 和游戏文件');
+      onNotify(
+        res.started
+          ? server
+            ? `正在启动 ${selectedName} 并直连 ${server.name}`
+            : `正在启动 ${selectedName}`
+          : res.reason || '没有启动成功，请检查 Java 和游戏文件'
+      );
       await onRefresh();
     } catch (error) {
       onNotify(formatErrorMessage(error, '启动失败'));
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function submitNewServer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!api.servers) return;
+    try {
+      const next = await api.servers.upsert({
+        name: newServerName.trim() || newServerAddr.trim(),
+        address: newServerAddr.trim()
+      });
+      setServers(next);
+      setNewServerName('');
+      setNewServerAddr('');
+      setAddServerOpen(false);
+      onNotify('已收藏服务器');
+      void pingAllServers(next);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '添加服务器失败'));
+    }
+  }
+
+  async function deleteServer(id: string) {
+    if (!api.servers) return;
+    try {
+      const next = await api.servers.remove({ id });
+      setServers(next);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '移除服务器失败'));
     }
   }
 
@@ -393,7 +471,9 @@ export function HomeView({
             <Button
               size="sm"
               variant={launchStatus.status === 'error' ? 'primary' : 'secondary'}
-              onClick={() => onOpenInstanceDetail(selected.versionId, 'diagnostics')}
+              onClick={() => (launchStatus.status === 'error'
+                ? onOpenInstanceDetail(selected.versionId, 'diagnostics')
+                : onOpenLiveLogs ? onOpenLiveLogs() : onOpenInstanceDetail(selected.versionId, 'diagnostics'))}
             >
               {launchStatus.status === 'error' ? '分析崩溃原因' : '查看实时日志'}
             </Button>
@@ -567,10 +647,10 @@ export function HomeView({
               <button
                 type="button"
                 className="cd-tool-btn"
-                onClick={() => onOpenInstanceDetail(selected.versionId, 'diagnostics')}
+                onClick={() => (onOpenLiveLogs ? onOpenLiveLogs() : onOpenInstanceDetail(selected.versionId, 'diagnostics'))}
               >
-                <FileText size={15} />
-                <span className="truncate">日志与诊断</span>
+                <TerminalWindow size={15} />
+                <span className="truncate">实时日志</span>
               </button>
               <button
                 type="button"
@@ -583,6 +663,111 @@ export function HomeView({
               </button>
             </div>
           </section>
+
+          {api.servers && (
+            <section className="cd-panel" aria-labelledby="quick-servers-title">
+              <div className="cd-panel-head">
+                <h2 className="cd-section-title" id="quick-servers-title">服务器直连</h2>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                  {servers.length > 0 && (
+                    <button
+                      type="button"
+                      className="cd-text-action"
+                      style={{ color: 'var(--muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      disabled={pinging}
+                      onClick={() => void pingAllServers(servers)}
+                    >
+                      <ArrowsClockwise size={13} />
+                      <span>{pinging ? '测速中…' : '刷新'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="cd-text-action"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                    onClick={() => setAddServerOpen((v) => !v)}
+                  >
+                    <Plus size={13} />
+                    <span>{addServerOpen ? '收起' : '添加'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {addServerOpen && (
+                <form
+                  onSubmit={(e) => void submitNewServer(e)}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}
+                >
+                  <input
+                    className="cd-input"
+                    style={{ height: 32 }}
+                    placeholder="服务器名称（如：好友生存服）"
+                    value={newServerName}
+                    onChange={(e) => setNewServerName(e.target.value)}
+                  />
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      className="cd-input code"
+                      style={{ height: 32 }}
+                      placeholder="地址，如 mc.hypixel.net 或 127.0.0.1:25565"
+                      value={newServerAddr}
+                      onChange={(e) => setNewServerAddr(e.target.value)}
+                    />
+                    <Button size="sm" type="submit" variant="primary" disabled={!newServerAddr.trim()}>保存</Button>
+                  </div>
+                </form>
+              )}
+
+              {servers.length === 0 ? (
+                <p className="cd-empty" style={{ margin: 0 }}>收藏常用服务器后，点击即可启动当前实例并自动直连进服。</p>
+              ) : (
+                <div className="cd-rows">
+                  {servers.slice(0, 4).map((srv) => {
+                    const ping = pings[srv.id];
+                    return (
+                      <div className="cd-row" key={srv.id}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <Dot tone={!ping ? 'neutral' : ping.online ? 'accent' : 'negative'} />
+                            <span className="cd-cell-title truncate">{srv.name}</span>
+                            {ping?.online && ping.latencyMs !== undefined && (
+                              <span className="faint num" style={{ fontSize: 11 }}>{ping.latencyMs} ms</span>
+                            )}
+                          </div>
+                          <div className="cd-cell-sub num truncate" title={`${srv.host}:${srv.port}`}>
+                            {srv.host}{srv.port !== 25565 ? `:${srv.port}` : ''}
+                            {ping?.online && ping.playersOnline !== undefined
+                              ? ` · ${ping.playersOnline}/${ping.playersMax ?? '?'} 在线`
+                              : ping && !ping.online
+                                ? ' · 离线'
+                                : ''}
+                          </div>
+                        </div>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={starting || isRunning || blocked}
+                            onClick={() => void handleLaunch(srv)}
+                          >
+                            直连
+                          </Button>
+                          <button
+                            type="button"
+                            className="cd-text-action"
+                            style={{ color: 'var(--faint)', fontSize: 12 }}
+                            onClick={() => void deleteServer(srv.id)}
+                          >
+                            删
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="cd-panel" aria-labelledby="recent-saves-title">
             <div className="cd-panel-head">

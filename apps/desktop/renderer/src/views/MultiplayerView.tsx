@@ -4,6 +4,7 @@ import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMa
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
+import { shortPath } from '../format.js';
 import { Badge, Button, type Tone } from '../components/UiPrimitives.js';
 
 const PHASE_LABELS: Record<MultiplayerSnapshot['phase'], string> = {
@@ -98,6 +99,25 @@ export function MultiplayerView({
     }
   }
 
+  async function exportFriendSyncPack() {
+    if (!settings.minecraftRoot || !settings.selectedVersionId) {
+      onNotify('请先在首页选中当前要开黑的实例');
+      return;
+    }
+    const outputPath = await api.dialogs.selectSaveMrpack(`${settings.selectedVersionId}-friends`);
+    if (!outputPath) return;
+    await runOp(async () => {
+      const out = await api.instances.exportMrpack({
+        minecraftRoot: settings.minecraftRoot,
+        versionId: settings.selectedVersionId,
+        outputPath,
+        bundleAllOverrides: true,
+        includeOptions: true
+      });
+      onNotify(`已导出开黑客户端同步包 ${shortPath(out.outputPath, 1)}（共 ${out.overrideFiles ?? 0} 个文件），发给好友拖入 CraftDeck 即可 1:1 同步`);
+    });
+  }
+
   const phase = snapshot?.phase;
   const role = snapshot?.role ?? 'none';
   const hostActive = role === 'host' && phase !== 'idle';
@@ -151,7 +171,12 @@ export function MultiplayerView({
             </div>
           )}
 
-          <div className="cd-actions" style={{ marginTop: 'auto' }}>
+          <div className="cd-actions" style={{ marginTop: 'auto', flexWrap: 'wrap' }}>
+            {settings.selectedVersionId && (
+              <Button variant="ghost" disabled={busy} onClick={() => void exportFriendSyncPack()}>
+                导出开黑同步包
+              </Button>
+            )}
             {hostActive ? (
               <>
                 {phase === 'host_waiting_lan' && lanPort.trim() && portValid && (

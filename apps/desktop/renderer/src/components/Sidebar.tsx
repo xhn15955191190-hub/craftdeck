@@ -5,6 +5,7 @@ import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetad
 import type { LauncherVersionInfo, MinecraftLauncherSnapshot } from '../../../../../src/launcher/launcherSchemas.js';
 import type { NavTabId } from '../api/launcherApi.js';
 import { loaderLabel } from '../format.js';
+import { PlayerAvatar } from './PlayerAvatar.js';
 
 const PROVIDER_LABELS = { offline: '离线账号', microsoft: '微软账号', authlib: '外置登录' } as const;
 
@@ -13,6 +14,7 @@ export function Sidebar({
   enableMultiplayer,
   onSelectTab,
   accounts,
+  activeSkinDataUrl,
   fallbackPlayerName,
   onOpenAccountDrawer,
   instanceCount,
@@ -28,6 +30,7 @@ export function Sidebar({
   enableMultiplayer: boolean;
   onSelectTab: (tab: NavTabId) => void;
   accounts: LauncherAccountCatalog | null;
+  activeSkinDataUrl?: string;
   fallbackPlayerName: string;
   onOpenAccountDrawer: () => void;
   instanceCount?: number;
@@ -156,7 +159,7 @@ export function Sidebar({
           aria-label={`当前账号 ${displayName}，点击切换`}
           onClick={onOpenAccountDrawer}
         >
-          <span className="cd-avatar">{displayName.slice(0, 1).toUpperCase()}</span>
+          <PlayerAvatar name={displayName} skinDataUrl={activeSkinDataUrl} size={30} />
           <span className="cd-user-info" style={{ minWidth: 0 }}>
             <span className="cd-user-name truncate">{displayName}</span>
             <span className="cd-user-meta">{providerLabel}</span>
