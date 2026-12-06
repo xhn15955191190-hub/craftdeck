@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, FolderOpen, MagnifyingGlass, Star, TerminalWindow, Trash, UploadSimple, Warning, X } from '@phosphor-icons/react';
-import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
+import { Copy, FolderOpen, Image as ImageIcon, MagnifyingGlass, Star, TerminalWindow, Trash, UploadSimple, Warning, X } from '@phosphor-icons/react';
+import type { ContentTaskSnapshot, InstalledContent } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { DatapackEntry } from '../../../../../src/launcher/datapackManager.js';
+import type { CommonGameOptions } from '../../../../../src/launcher/gameOptionsManager.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { SyncCategory } from '../../../../../src/launcher/instanceSync.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import { createBisectSession, recordBisectOutcome, type ModBisectState } from '../../../../../src/launcher/modBisect.js';
+import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
 import type { ScreenshotEntry } from '../../../../../src/launcher/screenshotManager.js';
 import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
 import type {
@@ -49,6 +51,8 @@ export function InstanceDetailView({
   allInstances = [],
   allMetadata = {},
   metadata,
+  coverDataUrl,
+  onCoverChanged,
   javaRuntimes = [],
   isCurrent = false,
   initialTab = 'overview',
@@ -66,6 +70,8 @@ export function InstanceDetailView({
   allInstances?: LauncherVersionInfo[];
   allMetadata?: Record<string, InstanceMetadata>;
   metadata?: InstanceMetadata;
+  coverDataUrl?: string;
+  onCoverChanged?: () => Promise<void>;
   javaRuntimes?: JavaRuntimeInfo[];
   isCurrent?: boolean;
   initialTab?: DetailTab;
@@ -85,6 +91,11 @@ export function InstanceDetailView({
   const [customWidth, setCustomWidth] = useState(metadata?.customWindowWidth ? String(metadata.customWindowWidth) : '');
   const [customHeight, setCustomHeight] = useState(metadata?.customWindowHeight ? String(metadata.customWindowHeight) : '');
   const [customJvmArgs, setCustomJvmArgs] = useState(metadata?.customJvmArgs ?? '');
+  const [tags, setTags] = useState<string[]>(metadata?.tags ?? []);
+  const [tagInput, setTagInput] = useState('');
+  const [memSuggestion, setMemSuggestion] = useState<MemorySuggestion | null>(null);
+  const [gameOptions, setGameOptions] = useState<CommonGameOptions | null>(null);
+  const [savingOptions, setSavingOptions] = useState(false);
   const [locationInfo, setLocationInfo] = useState<IsolationInfo | null>(null);
   const [templateExists, setTemplateExists] = useState(false);
 
@@ -93,8 +104,15 @@ export function InstanceDetailView({
   const [syncSourceId, setSyncSourceId] = useState('');
   const [syncCats, setSyncCats] = useState<SyncCategory[]>(['options', 'shaderpacks', 'resourcepacks']);
 
-  // Mod bisect state
+  // Mod bisect & dependency protection state
   const [bisect, setBisect] = useState<ModBisectState | null>(null);
+  const [installedContent, setInstalledContent] = useState<InstalledContent[]>([]);
+  const [pendingDepWarning, setPendingDepWarning] = useState<{
+    modName: string;
+    actionLabel: string;
+    dependents: string[];
+    proceed: () => Promise<void>;
+  } | null>(null);
 
   // Save datapacks state
   const [datapacksSave, setDatapacksSave] = useState<string | null>(null);
@@ -104,6 +122,7 @@ export function InstanceDetailView({
   const [screenshots, setScreenshots] = useState<ScreenshotEntry[]>([]);
   const [shotPreviews, setShotPreviews] = useState<Record<string, string>>({});
   const [lightboxShot, setLightboxShot] = useState<ScreenshotEntry | null>(null);
+  const [lightboxFullUrl, setLightboxFullUrl] = useState<string | null>(null);
 
   const [mods, setMods] = useState<ModListEntry[]>([]);
   const [duplicateMods, setDuplicateMods] = useState<DuplicateModGroupEntry[]>([]);
@@ -120,6 +139,9 @@ export function InstanceDetailView({
   const [configQuery, setConfigQuery] = useState('');
   const [selectedConfigPath, setSelectedConfigPath] = useState<string | null>(null);
   const [configPreview, setConfigPreview] = useState<ConfigPreviewEntry | null>(null);
+  const [editingConfig, setEditingConfig] = useState(false);
+  const [configDraft, setConfigDraft] = useState('');
+  const [savingConfig, setSavingConfig] = useState(false);
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [dropActive, setDropActive] = useState(false);
 
@@ -164,6 +186,8 @@ export function InstanceDetailView({
     setCustomWidth(metadata?.customWindowWidth ? String(metadata.customWindowWidth) : '');
     setCustomHeight(metadata?.customWindowHeight ? String(metadata.customWindowHeight) : '');
     setCustomJvmArgs(metadata?.customJvmArgs ?? '');
+    setTags(metadata?.tags ?? []);
+    setTagInput('');
     setConfirmTrash(false);
     setCopyOpen(false);
     setCopyName('');
@@ -173,6 +197,9 @@ export function InstanceDetailView({
     setModFilter('all');
     setSelectedConfigPath(null);
     setConfigPreview(null);
+    setEditingConfig(false);
+    setConfigDraft('');
+    setPendingDepWarning(null);
     setCopySaveTarget(null);
     setConfirmTrashSave(null);
     setLogQuery('');
@@ -186,7 +213,8 @@ export function InstanceDetailView({
     metadata?.customMaxMemoryMb,
     metadata?.customWindowWidth,
     metadata?.customWindowHeight,
-    metadata?.customJvmArgs
+    metadata?.customJvmArgs,
+    metadata?.tags
   ]);
 
   useEffect(() => {
@@ -196,6 +224,15 @@ export function InstanceDetailView({
       .catch(() => { if (live) setLocationInfo(null); });
     void api.instances.optionsTemplateStatus?.()
       .then((res) => { if (live) setTemplateExists(Boolean(res?.exists)); })
+      .catch(() => undefined);
+    void api.instances.readGameOptions?.(req)
+      .then((opts) => { if (live) setGameOptions(opts); })
+      .catch(() => { if (live) setGameOptions(null); });
+    void api.launcher.recommendMemory?.({
+      isModpack: instance.isModpack || instance.hasMods,
+      modCount: instance.isModpack ? 80 : instance.hasMods ? 20 : 0
+    })
+      .then((rec) => { if (live) setMemSuggestion(rec); })
       .catch(() => undefined);
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -224,8 +261,9 @@ export function InstanceDetailView({
         api.instances.listTrashedMods?.(req).catch(() => [] as TrashedModEntry[]) ?? Promise.resolve([] as TrashedModEntry[]),
         api.instances.listResourcePacks(req).catch(() => [] as PackEntry[]),
         api.instances.listShaderPacks(req).catch(() => [] as PackEntry[]),
-        api.instances.listConfigs?.(req).catch(() => [] as ConfigFileEntry[]) ?? Promise.resolve([] as ConfigFileEntry[])
-      ]).then(([modRes, t, rp, sp, cfgs]) => {
+        api.instances.listConfigs?.(req).catch(() => [] as ConfigFileEntry[]) ?? Promise.resolve([] as ConfigFileEntry[]),
+        api.content.location(req).then((loc) => api.content.installed({ gameDir: loc.gameDir })).catch(() => [] as InstalledContent[])
+      ]).then(([modRes, t, rp, sp, cfgs, instContent]) => {
         if (!live) return;
         setMods(modRes.mods);
         setDuplicateMods(modRes.duplicates ?? []);
@@ -233,6 +271,13 @@ export function InstanceDetailView({
         setResourcePacks(rp);
         setShaderPacks(sp);
         setConfigs(cfgs);
+        setInstalledContent(instContent);
+        if (modRes.mods.length > 0) {
+          void api.launcher.recommendMemory?.({
+            isModpack: instance.isModpack || modRes.mods.length > 0,
+            modCount: modRes.mods.length
+          }).then((rec) => { if (live) setMemSuggestion(rec); }).catch(() => undefined);
+        }
       });
     } else if (tab === 'saves') {
       void api.instances.listSaves(req).then((list) => { if (live) setSaves(list); }).catch(() => { if (live) setSaves([]); });
@@ -240,9 +285,9 @@ export function InstanceDetailView({
       void api.instances.listScreenshots?.(req).then(async (list) => {
         if (!live) return;
         setScreenshots(list);
-        for (const shot of list.slice(0, 24)) {
+        for (const shot of list.slice(0, 36)) {
           if (!live) break;
-          const preview = await api.instances.readScreenshot?.({ ...req, fileName: shot.fileName }).catch(() => null);
+          const preview = await api.instances.readScreenshot?.({ ...req, fileName: shot.fileName, thumbnail: true }).catch(() => null);
           if (live && preview?.dataUrl) {
             setShotPreviews((prev) => ({ ...prev, [shot.fileName]: preview.dataUrl }));
           }
@@ -255,6 +300,17 @@ export function InstanceDetailView({
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, instance.versionId]);
+
+  useEffect(() => {
+    let live = true;
+    setLightboxFullUrl(null);
+    if (!lightboxShot || !api.instances.readScreenshot) return;
+    void api.instances.readScreenshot({ ...req, fileName: lightboxShot.fileName, thumbnail: false })
+      .then((res) => { if (live && res?.dataUrl) setLightboxFullUrl(res.dataUrl); })
+      .catch(() => undefined);
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lightboxShot?.fileName]);
 
   async function run(task: () => Promise<void>) {
     setBusy(true);
@@ -307,6 +363,7 @@ export function InstanceDetailView({
       patch: {
         displayName: displayName.trim(),
         notes: notes.trim(),
+        tags,
         customJavaPath: customJavaPath.trim(),
         customMaxMemoryMb: parsedMem,
         customWindowWidth: parsedW,
@@ -317,6 +374,88 @@ export function InstanceDetailView({
     await onRefresh();
     onNotify('已保存实例启动设置');
   });
+
+  function addTag() {
+    const clean = tagInput.trim().slice(0, 24);
+    if (!clean) return;
+    if (tags.includes(clean)) {
+      setTagInput('');
+      return;
+    }
+    setTags((prev) => [...prev, clean]);
+    setTagInput('');
+  }
+
+  function removeTag(target: string) {
+    setTags((prev) => prev.filter((t) => t !== target));
+  }
+
+  async function pickCustomCover() {
+    if (!api.instances.setCover) return;
+    const picked = await api.dialogs.selectFile([{ name: '图片文件 (PNG/JPG/WEBP)', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]);
+    if (!picked) return;
+    await run(async () => {
+      await api.instances.setCover!({ versionId: instance.versionId, sourceImagePath: picked });
+      await onCoverChanged?.();
+      await onRefresh();
+      onNotify('已更新实例封面图');
+    });
+  }
+
+  async function clearCustomCover() {
+    if (!api.instances.clearCover) return;
+    await run(async () => {
+      await api.instances.clearCover!({ versionId: instance.versionId });
+      await onCoverChanged?.();
+      await onRefresh();
+      onNotify('已恢复默认实例图标');
+    });
+  }
+
+  async function saveVisualGameOptions() {
+    if (!gameOptions || !api.instances.saveGameOptions) return;
+    setSavingOptions(true);
+    try {
+      const updated = await api.instances.saveGameOptions({
+        ...req,
+        patch: {
+          lang: gameOptions.lang,
+          renderDistance: gameOptions.renderDistance,
+          maxFps: gameOptions.maxFps,
+          fovDegrees: gameOptions.fovDegrees,
+          fullscreen: gameOptions.fullscreen,
+          skipTutorial: gameOptions.skipTutorial
+        }
+      });
+      setGameOptions(updated);
+      onNotify('已保存常用游戏选项（options.txt）');
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '保存游戏选项失败'));
+    } finally {
+      setSavingOptions(false);
+    }
+  }
+
+  function findRequiredDependents(mod: ModListEntry): string[] {
+    if (!installedContent.length) return [];
+    const baseName = mod.fileName.replace(/\.disabled$/i, '').toLowerCase();
+    const matched = installedContent.find((item) =>
+      item.kind === 'mod'
+      && item.files.some((f) => (f.path.split(/[\\/]/).pop() || '').toLowerCase() === baseName)
+    );
+    if (!matched) return [];
+    const enabledBases = new Set(
+      mods.filter((m) => m.enabled).map((m) => m.fileName.replace(/\.disabled$/i, '').toLowerCase())
+    );
+    return installedContent
+      .filter((other) => {
+        if (other.projectId === matched.projectId || other.kind !== 'mod') return false;
+        const isEnabled = other.files.some((f) => enabledBases.has((f.path.split(/[\\/]/).pop() || '').toLowerCase()));
+        if (!isEnabled) return false;
+        return Boolean(other.dependencies?.some((dep) => dep.type === 'required' && dep.projectId === matched.projectId));
+      })
+      .map((other) => other.name || other.projectId);
+  }
 
   async function checkUpdates() {
     if (!api.instances.checkModUpdates) return;
@@ -417,6 +556,8 @@ export function InstanceDetailView({
   async function openConfigPreview(relativePath: string) {
     if (!api.instances.previewConfig) return;
     setSelectedConfigPath(relativePath);
+    setEditingConfig(false);
+    setConfigDraft('');
     setLoadingConfig(true);
     try {
       const preview = await api.instances.previewConfig({ ...req, relativePath });
@@ -426,6 +567,39 @@ export function InstanceDetailView({
       setConfigPreview(null);
     } finally {
       setLoadingConfig(false);
+    }
+  }
+
+  async function beginEditConfig() {
+    if (!configPreview || !api.instances.readConfigForEdit) return;
+    setLoadingConfig(true);
+    try {
+      const editable = await api.instances.readConfigForEdit({ ...req, relativePath: configPreview.relativePath });
+      setConfigDraft(editable.content);
+      setEditingConfig(true);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '无法编辑该配置文件'));
+    } finally {
+      setLoadingConfig(false);
+    }
+  }
+
+  async function saveEditedConfig() {
+    if (!configPreview || !api.instances.saveConfig) return;
+    setSavingConfig(true);
+    try {
+      const saved = await api.instances.saveConfig({
+        ...req,
+        relativePath: configPreview.relativePath,
+        content: configDraft
+      });
+      setEditingConfig(false);
+      await openConfigPreview(configPreview.relativePath);
+      onNotify(`已保存配置并自动备份至 ${shortPath(saved.backupPath, 2)}`);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '保存配置文件失败'));
+    } finally {
+      setSavingConfig(false);
     }
   }
 
@@ -618,13 +792,41 @@ export function InstanceDetailView({
             size: m.sizeBytes,
             enabled: m.enabled,
             toggle: async () => {
-              await api.instances.toggleMod({ ...req, fileName: m.fileName, enabled: !m.enabled });
-              await reloadMods();
+              const doToggle = async () => {
+                await api.instances.toggleMod({ ...req, fileName: m.fileName, enabled: !m.enabled });
+                await reloadMods();
+              };
+              if (m.enabled) {
+                const dependents = findRequiredDependents(m);
+                if (dependents.length > 0) {
+                  setPendingDepWarning({
+                    modName: display,
+                    actionLabel: '停用',
+                    dependents,
+                    proceed: doToggle
+                  });
+                  return;
+                }
+              }
+              await doToggle();
             },
             trash: async () => {
-              await api.instances.trashMod({ ...req, fileName: m.fileName });
-              await reloadMods();
-              onNotify(`已将 ${display} 移入模组回收站`);
+              const doTrash = async () => {
+                await api.instances.trashMod({ ...req, fileName: m.fileName });
+                await reloadMods();
+                onNotify(`已将 ${display} 移入模组回收站`);
+              };
+              const dependents = findRequiredDependents(m);
+              if (dependents.length > 0) {
+                setPendingDepWarning({
+                  modName: display,
+                  actionLabel: '移除',
+                  dependents,
+                  proceed: doTrash
+                });
+                return;
+              }
+              await doTrash();
             }
           };
         })
@@ -667,8 +869,14 @@ export function InstanceDetailView({
             <span>/</span>
           </nav>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {coverDataUrl && (
+              <img src={coverDataUrl} alt={shownTitle} className="cd-cover-avatar" />
+            )}
             <h1 className="cd-title truncate">{shownTitle}</h1>
             <Badge tone={isoBadge.tone}>{isoBadge.label}</Badge>
+            {(metadata?.tags ?? []).map((t) => (
+              <Badge key={t}>{t}</Badge>
+            ))}
           </div>
           <p className="cd-subline num">
             {loaderLabel(instance.loaderType)} · Minecraft {instance.minecraftVersion}
@@ -768,6 +976,47 @@ export function InstanceDetailView({
                   onChange={(e) => setNotes(e.target.value)}
                 />
               </label>
+              <div className="cd-field">
+                <span>实例封面与标签</span>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {api.instances.setCover && (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void pickCustomCover()}>
+                      <ImageIcon size={14} /> {coverDataUrl ? '更换封面' : '自定义封面'}
+                    </Button>
+                  )}
+                  {coverDataUrl && api.instances.clearCover && (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void clearCustomCover()}>
+                      恢复默认图标
+                    </Button>
+                  )}
+                  <input
+                    className="cd-input"
+                    style={{ width: 150, height: 30 }}
+                    placeholder="添加标签（如 联机）"
+                    value={tagInput}
+                    onChange={(e) => setTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addTag();
+                      }
+                    }}
+                  />
+                  <Button size="sm" variant="ghost" disabled={!tagInput.trim()} onClick={addTag}>添加标签</Button>
+                </div>
+                {tags.length > 0 && (
+                  <div className="cd-tags" style={{ marginTop: 4 }}>
+                    {tags.map((t) => (
+                      <span key={t} className="cd-tag-chip">
+                        {t}
+                        <button type="button" aria-label={`移除标签 ${t}`} onClick={() => removeTag(t)}>
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
               <label className="cd-field">
                 <span>实例 Java</span>
                 <select
@@ -788,7 +1037,19 @@ export function InstanceDetailView({
               </label>
               <div className="cd-grid-2" style={{ gap: 10 }}>
                 <label className="cd-field">
-                  <span>最大内存（MB）</span>
+                  <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span>最大内存（MB）</span>
+                    {memSuggestion && (
+                      <button
+                        type="button"
+                        className="cd-text-action"
+                        style={{ fontSize: 12 }}
+                        onClick={() => setCustomMaxMem(String(memSuggestion.recommendedMaxMb))}
+                      >
+                        应用推荐 {memSuggestion.recommendedMaxMb} MB
+                      </button>
+                    )}
+                  </span>
                   <input
                     className="cd-input num"
                     type="number"
@@ -1093,6 +1354,94 @@ export function InstanceDetailView({
               </div>
             </section>
           </div>
+          {gameOptions && api.instances.saveGameOptions && (
+            <section className="cd-panel" aria-labelledby="visual-options-title" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="cd-panel-head" style={{ margin: 0 }}>
+                <div>
+                  <h2 className="cd-section-title" id="visual-options-title">常用游戏选项（options.txt）</h2>
+                  <p className="cd-subline" style={{ margin: '2px 0 0' }}>
+                    无需启动游戏即可可视化调整语言、视距、帧率上限与全屏设置，保存后直接写入 options.txt。
+                  </p>
+                </div>
+                <Button size="sm" variant="primary" disabled={savingOptions || busy} onClick={() => void saveVisualGameOptions()}>
+                  {savingOptions ? '保存中…' : '保存选项'}
+                </Button>
+              </div>
+              <div className="cd-grid-2" style={{ gap: 12 }}>
+                <label className="cd-field">
+                  <span>游戏语言</span>
+                  <select
+                    className="cd-select"
+                    value={gameOptions.lang}
+                    onChange={(e) => setGameOptions((prev) => prev ? { ...prev, lang: e.target.value } : prev)}
+                  >
+                    <option value="zh_cn">简体中文 (zh_cn)</option>
+                    <option value="zh_tw">繁體中文 (zh_tw)</option>
+                    <option value="en_us">English (en_us)</option>
+                    {!['zh_cn', 'zh_tw', 'en_us'].includes(gameOptions.lang) && (
+                      <option value={gameOptions.lang}>{gameOptions.lang}</option>
+                    )}
+                  </select>
+                </label>
+                <div className="cd-grid-2" style={{ gap: 10 }}>
+                  <label className="cd-field">
+                    <span>渲染视距（区块）</span>
+                    <input
+                      className="cd-input num"
+                      type="number"
+                      min={2}
+                      max={32}
+                      value={gameOptions.renderDistance}
+                      onChange={(e) => setGameOptions((prev) => prev ? { ...prev, renderDistance: Number(e.target.value) || 12 } : prev)}
+                    />
+                  </label>
+                  <label className="cd-field">
+                    <span>最大帧率（260=无限）</span>
+                    <select
+                      className="cd-select num"
+                      value={gameOptions.maxFps}
+                      onChange={(e) => setGameOptions((prev) => prev ? { ...prev, maxFps: Number(e.target.value) } : prev)}
+                    >
+                      {[60, 90, 120, 144, 165, 240, 260].map((fps) => (
+                        <option key={fps} value={fps}>{fps >= 260 ? '无限制 (260)' : `${fps} FPS`}</option>
+                      ))}
+                      {![60, 90, 120, 144, 165, 240, 260].includes(gameOptions.maxFps) && (
+                        <option value={gameOptions.maxFps}>{gameOptions.maxFps} FPS</option>
+                      )}
+                    </select>
+                  </label>
+                </div>
+                <label className="cd-field">
+                  <span>视场角 FOV（{gameOptions.fovDegrees}°）</span>
+                  <input
+                    type="range"
+                    min={50}
+                    max={110}
+                    value={gameOptions.fovDegrees}
+                    onChange={(e) => setGameOptions((prev) => prev ? { ...prev, fovDegrees: Number(e.target.value) } : prev)}
+                  />
+                </label>
+                <div style={{ display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                    <ToggleSwitch
+                      label="全屏模式"
+                      checked={gameOptions.fullscreen}
+                      onChange={(fullscreen) => setGameOptions((prev) => prev ? { ...prev, fullscreen } : prev)}
+                    />
+                    <span>启动时全屏</span>
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                    <ToggleSwitch
+                      label="关闭新手引导"
+                      checked={gameOptions.skipTutorial}
+                      onChange={(skipTutorial) => setGameOptions((prev) => prev ? { ...prev, skipTutorial } : prev)}
+                    />
+                    <span>跳过新手教程提示</span>
+                  </label>
+                </div>
+              </div>
+            </section>
+          )}
           {javaShown && (
             <p className="faint" style={{ margin: 0, fontSize: 12 }}>
               当前生效的 Java：<span className="code">{javaShown}</span>
@@ -1208,6 +1557,37 @@ export function InstanceDetailView({
             </section>
           )}
 
+          {contentKind === 'mods' && pendingDepWarning && (
+            <div className="cd-notice cd-notice--warning" role="alert" style={{ flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 280px' }}>
+                <Warning size={16} style={{ flex: 'none' }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    前置依赖提醒：{pendingDepWarning.modName} 被 {pendingDepWarning.dependents.length} 个已启用模组依赖
+                  </div>
+                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                    依赖它的模组：{pendingDepWarning.dependents.join('、')}。直接{pendingDepWarning.actionLabel}可能导致启动报错。
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={busy}
+                  onClick={() => void run(async () => {
+                    const action = pendingDepWarning;
+                    setPendingDepWarning(null);
+                    await action.proceed();
+                  })}
+                >
+                  仍要{pendingDepWarning.actionLabel}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setPendingDepWarning(null)}>取消</Button>
+              </div>
+            </div>
+          )}
+
           {contentKind === 'mods' && duplicateMods.length > 0 && (
             <div className="cd-notice cd-notice--warning" role="alert">
               <Warning size={16} style={{ flex: 'none' }} />
@@ -1290,25 +1670,55 @@ export function InstanceDetailView({
                 <div className="cd-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
                   {configPreview ? (
                     <>
-                      <div className="cd-panel-head" style={{ margin: 0 }}>
+                      <div className="cd-panel-head" style={{ margin: 0, flexWrap: 'wrap', gap: 8 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                           <span className="cd-cell-title code truncate" title={configPreview.relativePath}>{configPreview.relativePath}</span>
-                          {configPreview.hasSensitiveFields && <Badge tone="warning">敏感字段已脱敏</Badge>}
+                          {configPreview.hasSensitiveFields && <Badge tone="warning">{editingConfig ? '含敏感字段，请小心修改' : '敏感字段已脱敏'}</Badge>}
                         </div>
-                        {api.instances.backupConfig && (
-                          <Button
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => void run(async () => {
-                              const res = await api.instances.backupConfig!({ ...req, relativePath: configPreview.relativePath });
-                              onNotify(`已备份配置到 ${shortPath(res.backupPath, 2)}`);
-                            })}
-                          >
-                            备份此配置
-                          </Button>
-                        )}
+                        <div style={{ display: 'flex', gap: 6, flex: 'none' }}>
+                          {editingConfig ? (
+                            <>
+                              <Button size="sm" variant="primary" disabled={savingConfig || busy} onClick={() => void saveEditedConfig()}>
+                                {savingConfig ? '保存中…' : '保存（自动备份）'}
+                              </Button>
+                              <Button size="sm" variant="ghost" disabled={savingConfig} onClick={() => { setEditingConfig(false); setConfigDraft(''); }}>
+                                取消
+                              </Button>
+                            </>
+                          ) : (
+                            <>
+                              {api.instances.readConfigForEdit && api.instances.saveConfig && (
+                                <Button size="sm" variant="accent" disabled={loadingConfig || busy} onClick={() => void beginEditConfig()}>
+                                  编辑配置
+                                </Button>
+                              )}
+                              {api.instances.backupConfig && (
+                                <Button
+                                  size="sm"
+                                  disabled={busy}
+                                  onClick={() => void run(async () => {
+                                    const res = await api.instances.backupConfig!({ ...req, relativePath: configPreview.relativePath });
+                                    onNotify(`已备份配置到 ${shortPath(res.backupPath, 2)}`);
+                                  })}
+                                >
+                                  备份此配置
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <pre className="cd-log" style={{ maxHeight: 420 }}>{configPreview.content}</pre>
+                      {editingConfig ? (
+                        <textarea
+                          className="cd-config-editor"
+                          aria-label={`编辑配置文件 ${configPreview.relativePath}`}
+                          value={configDraft}
+                          onChange={(e) => setConfigDraft(e.target.value)}
+                          spellCheck={false}
+                        />
+                      ) : (
+                        <pre className="cd-log" style={{ maxHeight: 420 }}>{configPreview.content}</pre>
+                      )}
                     </>
                   ) : (
                     <p className="cd-empty" style={{ margin: 0 }}>
@@ -1445,8 +1855,26 @@ export function InstanceDetailView({
 
       {tab === 'saves' && (
         <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="cd-panel-head" style={{ margin: 0 }}>
-            <span className="muted num">共 {saves.length} 个世界存档</span>
+          <div className="cd-panel-head" style={{ margin: 0, flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+              <span className="muted num">共 {saves.length} 个世界存档</span>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                <ToggleSwitch
+                  label="启动前自动备份最新存档"
+                  checked={metadata?.autoBackupSaveOnLaunch === true}
+                  disabled={busy}
+                  onChange={(next) => void run(async () => {
+                    await api.instances.updateMetadata({
+                      versionId: instance.versionId,
+                      patch: { autoBackupSaveOnLaunch: next }
+                    });
+                    await onRefresh();
+                    onNotify(next ? '已开启启动前自动滚动备份（保留最近 5 份）' : '已关闭启动前自动备份');
+                  })}
+                />
+                <span className="muted">启动前自动备份最新存档（留 5 份）</span>
+              </label>
+            </div>
             <div className="cd-actions">
               {api.instances.restoreSave && (
                 <Button size="sm" disabled={busy} onClick={() => void run(async () => {
@@ -1645,6 +2073,22 @@ export function InstanceDetailView({
                         <div className="cd-cell-sub num">{formatIsoDate(shot.modifiedAt)} · {formatBytes(shot.sizeBytes)}</div>
                       </div>
                       <div style={{ display: 'inline-flex', gap: 4, flex: 'none' }}>
+                        {api.instances.setCoverFromScreenshot && (
+                          <button
+                            type="button"
+                            className="cd-star-btn"
+                            title="设为实例封面"
+                            aria-label="设为实例封面"
+                            onClick={() => void run(async () => {
+                              await api.instances.setCoverFromScreenshot!({ ...req, fileName: shot.fileName });
+                              await onCoverChanged?.();
+                              await onRefresh();
+                              onNotify('已将此截图设为实例封面');
+                            })}
+                          >
+                            <ImageIcon size={14} />
+                          </button>
+                        )}
                         {api.instances.copyScreenshot && (
                           <button
                             type="button"
@@ -1698,6 +2142,16 @@ export function InstanceDetailView({
                 <div className="cd-lightbox-bar">
                   <span className="truncate">{lightboxShot.fileName}</span>
                   <div style={{ display: 'flex', gap: 6 }}>
+                    {api.instances.setCoverFromScreenshot && (
+                      <Button size="sm" variant="ghost" onClick={() => void run(async () => {
+                        await api.instances.setCoverFromScreenshot!({ ...req, fileName: lightboxShot.fileName });
+                        await onCoverChanged?.();
+                        await onRefresh();
+                        onNotify('已将此截图设为实例封面');
+                      })}>
+                        <ImageIcon size={13} /> 设为封面
+                      </Button>
+                    )}
                     {api.instances.copyScreenshot && (
                       <Button size="sm" onClick={() => void run(async () => {
                         await api.instances.copyScreenshot!({ ...req, fileName: lightboxShot.fileName });
@@ -1711,8 +2165,12 @@ export function InstanceDetailView({
                     </Button>
                   </div>
                 </div>
-                {shotPreviews[lightboxShot.fileName] && (
-                  <img src={shotPreviews[lightboxShot.fileName]} alt={lightboxShot.fileName} className="cd-lightbox-img" />
+                {(lightboxFullUrl || shotPreviews[lightboxShot.fileName]) && (
+                  <img
+                    src={lightboxFullUrl || shotPreviews[lightboxShot.fileName]}
+                    alt={lightboxShot.fileName}
+                    className="cd-lightbox-img"
+                  />
                 )}
               </div>
             </div>

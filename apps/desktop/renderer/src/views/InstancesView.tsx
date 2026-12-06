@@ -22,6 +22,8 @@ export function InstancesView({
   settings,
   instances,
   metadata,
+  covers = {},
+  onCoverChanged,
   javaRuntimes = [],
   detailId,
   detailInitialTab = 'overview',
@@ -41,6 +43,8 @@ export function InstancesView({
   settings: LauncherSettings;
   instances: LauncherVersionInfo[];
   metadata: Record<string, InstanceMetadata>;
+  covers?: Record<string, string>;
+  onCoverChanged?: () => Promise<void>;
   javaRuntimes?: JavaRuntimeInfo[];
   detailId: string | null;
   detailInitialTab?: DetailTab;
@@ -58,8 +62,19 @@ export function InstancesView({
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [selectedTag, setSelectedTag] = useState<string>('');
   const [layout, setLayout] = useState<LayoutMode>('cards');
   const [dropActive, setDropActive] = useState(false);
+
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const inst of instances) {
+      for (const t of metadata[inst.versionId]?.tags ?? []) {
+        if (t.trim()) set.add(t.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [instances, metadata]);
 
   const counts = useMemo(() => ({
     all: instances.length,
@@ -71,11 +86,13 @@ export function InstancesView({
     const q = query.trim().toLowerCase();
     return instances
       .filter((i) => filter === 'all' || (filter === 'vanilla' ? i.loaderType === 'vanilla' : i.loaderType !== 'vanilla'))
+      .filter((i) => !selectedTag || (metadata[i.versionId]?.tags ?? []).includes(selectedTag))
       .filter((i) => {
         if (!q) return true;
         const customName = metadata[i.versionId]?.displayName ?? '';
         const notes = metadata[i.versionId]?.notes ?? '';
-        return `${customName} ${notes} ${i.versionId} ${i.versionName} ${i.minecraftVersion} ${i.loaderType}`.toLowerCase().includes(q);
+        const tagsText = (metadata[i.versionId]?.tags ?? []).join(' ');
+        return `${customName} ${notes} ${tagsText} ${i.versionId} ${i.versionName} ${i.minecraftVersion} ${i.loaderType}`.toLowerCase().includes(q);
       })
       .sort((a, b) => {
         const favDiff = Number(Boolean(metadata[b.versionId]?.favorite)) - Number(Boolean(metadata[a.versionId]?.favorite));
@@ -84,7 +101,7 @@ export function InstancesView({
         if (b.versionId === settings.selectedVersionId) return 1;
         return (metadata[b.versionId]?.lastPlayedAt ?? '').localeCompare(metadata[a.versionId]?.lastPlayedAt ?? '');
       });
-  }, [instances, filter, query, metadata, settings.selectedVersionId]);
+  }, [instances, filter, selectedTag, query, metadata, settings.selectedVersionId]);
 
   const activeDetail = detailId ? instances.find((i) => i.versionId === detailId) : undefined;
   if (activeDetail) {
@@ -96,6 +113,8 @@ export function InstancesView({
         allInstances={instances}
         allMetadata={metadata}
         metadata={metadata[activeDetail.versionId]}
+        coverDataUrl={covers[activeDetail.versionId]}
+        onCoverChanged={onCoverChanged}
         javaRuntimes={javaRuntimes}
         isCurrent={activeDetail.versionId === settings.selectedVersionId}
         initialTab={detailInitialTab}
@@ -247,6 +266,30 @@ export function InstancesView({
             </div>
           </div>
 
+          {allTags.length > 0 && (
+            <div className="cd-chip-row" role="group" aria-label="按标签筛选实例">
+              <button
+                type="button"
+                className={`cd-chip ${selectedTag === '' ? 'is-active' : ''}`}
+                aria-pressed={selectedTag === ''}
+                onClick={() => setSelectedTag('')}
+              >
+                全部标签
+              </button>
+              {allTags.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className={`cd-chip ${selectedTag === tag ? 'is-active' : ''}`}
+                  aria-pressed={selectedTag === tag}
+                  onClick={() => setSelectedTag(selectedTag === tag ? '' : tag)}
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          )}
+
           {rows.length === 0 ? (
             <p className="cd-empty" style={{ margin: 0 }}>没有符合“{query}”的实例。</p>
           ) : layout === 'cards' ? (
@@ -272,13 +315,20 @@ export function InstancesView({
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectDetailId(item.versionId); } }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                        <div className="cd-project-icon cd-project-icon--fallback" aria-hidden="true">
-                          {displayName.slice(0, 1).toUpperCase()}
-                        </div>
+                        {covers[item.versionId] ? (
+                          <img src={covers[item.versionId]} alt={displayName} className="cd-project-icon" />
+                        ) : (
+                          <div className="cd-project-icon cd-project-icon--fallback" aria-hidden="true">
+                            {displayName.slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
                         <div style={{ minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <span className="cd-cell-title truncate" style={{ fontSize: 15 }}>{displayName}</span>
                             {current && <Badge tone="accent">当前</Badge>}
+                            {(meta?.tags ?? []).slice(0, 2).map((t) => (
+                              <Badge key={t}>{t}</Badge>
+                            ))}
                           </div>
                           <div className="cd-cell-sub num" style={{ marginTop: 2 }}>
                             {loaderLabel(item.loaderType)} · Minecraft {item.minecraftVersion} · {playtime ? `已玩 ${playtime}` : `上次 ${lastPlayed}`}
@@ -380,6 +430,9 @@ export function InstancesView({
                     >
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          {covers[item.versionId] && (
+                            <img src={covers[item.versionId]} alt="" className="cd-cover-avatar cd-cover-avatar--sm" />
+                          )}
                           {isFav && <Star size={13} weight="fill" style={{ flex: 'none', color: 'var(--accent)' }} aria-label="已星标" />}
                           <span className="cd-cell-title truncate">{meta?.displayName?.trim() || item.versionName || item.versionId}</span>
                           {current && <Badge tone="accent">当前</Badge>}

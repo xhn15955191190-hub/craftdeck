@@ -16,11 +16,17 @@ import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
 import { setResourcePackEnabled } from '../src/launcher/resourcePackManager.js';
 import { listShaderPacks, setShaderPackEnabled } from '../src/launcher/shaderPackManager.js';
 import { checkLauncherUpdate, compareSemver } from '../src/launcher/appUpdater.js';
+import { readConfigFileForEdit, saveConfigFile } from '../src/launcher/configManager.js';
 import { listSaveDatapacks, toggleSaveDatapack, trashSaveDatapack } from '../src/launcher/datapackManager.js';
+import { ensureDefaultChineseLanguage, readGameOptions, saveGameOptions } from '../src/launcher/gameOptionsManager.js';
+import { clearInstanceCover, readAllInstanceCoverDataUrls, saveInstanceCover } from '../src/launcher/instanceCoverManager.js';
 import { applyGlobalOptionsTemplate, saveGlobalOptionsTemplate, syncInstanceAssets } from '../src/launcher/instanceSync.js';
+import { discoverMinecraftRoots } from '../src/launcher/launcherDiscovery.js';
 import { createBisectSession, recordBisectOutcome } from '../src/launcher/modBisect.js';
+import { autoBackupLatestSaveOnLaunch } from '../src/launcher/saveManager.js';
 import { listScreenshots, readScreenshotDataUrl, trashScreenshot } from '../src/launcher/screenshotManager.js';
 import { parseServerAddressInput, removeFavoriteServer, upsertFavoriteServer } from '../src/launcher/serverListManager.js';
+import { analyzeLauncherStorage, cleanStorageTarget } from '../src/launcher/storageManager.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
 import { createDefaultMultiplayerKernel } from '../src/multiplayer/kernel/createDefaultKernel.js';
 import { MULTIPLAYER_IPC } from '../src/multiplayer/multiplayerSchemas.js';
@@ -586,5 +592,138 @@ describe('CraftDeck core architecture & decoupling', () => {
     });
     expect(update.hasUpdate).toBe(true);
     expect(update.latestVersion).toBe('0.2.0');
+  });
+
+  it('handles visual options.txt, config edit+backup, storage analysis/cleaner, rolling auto-backup, covers, and root discovery', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-polish-'));
+    const gameDir = path.join(tmp, 'versions', 'Fabric-1.21');
+    await fs.mkdir(path.join(gameDir, 'config'), { recursive: true });
+    await fs.mkdir(path.join(gameDir, 'mods'), { recursive: true });
+    await fs.mkdir(path.join(gameDir, 'logs'), { recursive: true });
+    await fs.mkdir(path.join(gameDir, '.companion-trash', 'mods'), { recursive: true });
+    await fs.mkdir(path.join(gameDir, 'saves', 'MainWorld'), { recursive: true });
+    await fs.writeFile(path.join(gameDir, 'Fabric-1.21.json'), '{"id":"Fabric-1.21"}');
+    await fs.writeFile(path.join(gameDir, 'saves', 'MainWorld', 'level.dat'), 'world-bytes');
+
+    // 1. Default Simplified Chinese & visual options.txt editor
+    const zh = await ensureDefaultChineseLanguage(gameDir);
+    expect(zh.applied).toBe(true);
+    expect(zh.lang).toBe('zh_cn');
+    const savedOpts = await saveGameOptions(gameDir, {
+      lang: 'zh_cn',
+      renderDistance: 16,
+      maxFps: 144,
+      fovDegrees: 90,
+      fullscreen: true,
+      skipTutorial: true
+    });
+    expect(savedOpts.renderDistance).toBe(16);
+    expect(savedOpts.fovDegrees).toBe(90);
+    expect(savedOpts.fullscreen).toBe(true);
+    expect(savedOpts.skipTutorial).toBe(true);
+    const reread = await readGameOptions(gameDir);
+    expect(reread.maxFps).toBe(144);
+    expect((await ensureDefaultChineseLanguage(gameDir)).applied).toBe(false);
+
+    // 2. In-app config file editor with automatic backup
+    const cfgBackupDir = path.join(tmp, 'backups', 'configs');
+    await fs.writeFile(path.join(gameDir, 'config', 'sodium.json'), '{"fps":60}\n');
+    const editable = await readConfigFileForEdit({
+      minecraftRoot: tmp,
+      versionId: 'Fabric-1.21',
+      gameDirectory: gameDir,
+      relativePath: 'config/sodium.json'
+    });
+    expect(editable.content).toContain('"fps":60');
+    const savedCfg = await saveConfigFile({
+      minecraftRoot: tmp,
+      versionId: 'Fabric-1.21',
+      gameDirectory: gameDir,
+      relativePath: 'config/sodium.json',
+      content: '{"fps":144}\n',
+      backupDir: cfgBackupDir
+    });
+    expect(await fs.readFile(savedCfg.backupPath, 'utf8')).toContain('"fps":60');
+    expect(await fs.readFile(path.join(gameDir, 'config', 'sodium.json'), 'utf8')).toContain('"fps":144');
+
+    // 3. Rolling pre-launch save backup keeps newest 2 when maxKeep=2
+    const saveBackupDir = path.join(tmp, 'backups', 'saves');
+    const b1 = await autoBackupLatestSaveOnLaunch({
+      minecraftRoot: tmp,
+      versionId: 'Fabric-1.21',
+      gameDirectory: gameDir,
+      backupDir: saveBackupDir,
+      maxKeep: 2,
+      now: () => '2026-12-01T10:00:00Z'
+    });
+    const b2 = await autoBackupLatestSaveOnLaunch({
+      minecraftRoot: tmp,
+      versionId: 'Fabric-1.21',
+      gameDirectory: gameDir,
+      backupDir: saveBackupDir,
+      maxKeep: 2,
+      now: () => '2026-12-02T10:00:00Z'
+    });
+    const b3 = await autoBackupLatestSaveOnLaunch({
+      minecraftRoot: tmp,
+      versionId: 'Fabric-1.21',
+      gameDirectory: gameDir,
+      backupDir: saveBackupDir,
+      maxKeep: 2,
+      now: () => '2026-12-03T10:00:00Z'
+    });
+    expect(b1.backedUp && b2.backedUp && b3.backedUp).toBe(true);
+    expect(b3.prunedCount).toBe(1);
+    expect((await fs.readdir(saveBackupDir)).length).toBe(2);
+
+    // 4. Storage analyzer & cleaner preserves latest.log while cleaning archives and trash
+    await fs.writeFile(path.join(gameDir, 'mods', 'sodium.jar'), 'x'.repeat(2048));
+    await fs.writeFile(path.join(gameDir, 'logs', 'latest.log'), 'active');
+    await fs.writeFile(path.join(gameDir, 'logs', '2026-12-01.log.gz'), 'z'.repeat(1024));
+    await fs.writeFile(path.join(gameDir, '.companion-trash', 'mods', 'old.jar'), 't'.repeat(512));
+    const report = await analyzeLauncherStorage({
+      minecraftRoot: tmp,
+      instances: [{ versionId: 'Fabric-1.21', gameDir }],
+      backupDirs: [cfgBackupDir, saveBackupDir]
+    });
+    expect(report.modsBytes).toBe(2048);
+    expect(report.trashBytes).toBe(512);
+    const cleanTrash = await cleanStorageTarget({
+      minecraftRoot: tmp,
+      gameDirs: [gameDir],
+      backupDirs: [cfgBackupDir, saveBackupDir],
+      target: 'trash'
+    });
+    expect(cleanTrash.freedBytes).toBe(512);
+    const cleanLogs = await cleanStorageTarget({
+      minecraftRoot: tmp,
+      gameDirs: [gameDir],
+      backupDirs: [cfgBackupDir, saveBackupDir],
+      target: 'logs'
+    });
+    expect(cleanLogs.deletedFiles).toBe(1);
+    expect(await fs.readFile(path.join(gameDir, 'logs', 'latest.log'), 'utf8')).toBe('active');
+
+    // 5. Instance custom covers validate image headers and clear cleanly
+    const coversDir = path.join(tmp, 'covers');
+    const srcPng = path.join(tmp, 'cover.png');
+    await fs.writeFile(srcPng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]));
+    const savedCover = await saveInstanceCover({ coversDir, versionId: 'Fabric-1.21', sourceImagePath: srcPng });
+    expect(savedCover.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+    const map = await readAllInstanceCoverDataUrls({ coversDir, versionIds: ['Fabric-1.21'] });
+    expect(map['Fabric-1.21']).toBe(savedCover.dataUrl);
+    await clearInstanceCover({ coversDir, versionId: 'Fabric-1.21' });
+    expect((await readAllInstanceCoverDataUrls({ coversDir, versionIds: ['Fabric-1.21'] }))['Fabric-1.21']).toBeUndefined();
+
+    // 6. Auto-discover legacy .minecraft directories
+    const foundRoots = await discoverMinecraftRoots({
+      currentRoot: path.join(tmp, 'other'),
+      extraCandidates: [{ path: tmp, sourceLabel: '测试目录' }],
+      homeDir: path.join(tmp, 'empty-home'),
+      env: { APPDATA: path.join(tmp, 'empty-appdata') }
+    });
+    const matchedRoot = foundRoots.find((r) => path.resolve(r.path).toLowerCase() === path.resolve(tmp).toLowerCase());
+    expect(matchedRoot?.versionCount).toBe(1);
+    expect(matchedRoot?.isCurrent).toBe(false);
   });
 });

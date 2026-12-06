@@ -3,11 +3,15 @@ import { MULTIPLAYER_ABOUT_NOTICES } from '../../../../../src/multiplayer/aboutN
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
+import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
+import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
+import type { LauncherStorageReport, StorageCleanTarget } from '../../../../../src/launcher/storageManager.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
+import { formatBytes, shortPath } from '../format.js';
 import { Badge, Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
-import { clearDownloadViewCaches } from './DownloadView.js';
+import { clearDownloadViewCaches } from './downloadSearchCache.js';
 
 type SettingsGroup = 'all' | 'general' | 'runtime' | 'services' | 'about';
 
@@ -74,6 +78,15 @@ export function SettingsView({
   const [secureStorageOk, setSecureStorageOk] = useState(true);
   const [savingService, setSavingService] = useState(false);
 
+  // Auto-discover roots, smart memory suggestion & disk storage analyzer
+  const [discoveredRoots, setDiscoveredRoots] = useState<DiscoveredMinecraftRoot[] | null>(null);
+  const [discoveringRoots, setDiscoveringRoots] = useState(false);
+  const [vanillaMemRec, setVanillaMemRec] = useState<MemorySuggestion | null>(null);
+  const [modpackMemRec, setModpackMemRec] = useState<MemorySuggestion | null>(null);
+  const [storageReport, setStorageReport] = useState<LauncherStorageReport | null>(null);
+  const [scanningStorage, setScanningStorage] = useState(false);
+  const [cleaningTarget, setCleaningTarget] = useState<StorageCleanTarget | null>(null);
+
   useEffect(() => setMemory(String(settings.maxMemoryMb)), [settings.maxMemoryMb]);
 
   useEffect(() => {
@@ -85,8 +98,61 @@ export function SettingsView({
       setCfConfigured(info.curseForgeConfigured);
       setSecureStorageOk(info.secureStorageAvailable);
     }).catch(() => undefined);
+    void Promise.all([
+      api.launcher.recommendMemory?.({ isModpack: false, modCount: 0 }).catch(() => null),
+      api.launcher.recommendMemory?.({ isModpack: true, modCount: 80 }).catch(() => null)
+    ]).then(([v, m]) => {
+      if (!live) return;
+      if (v) setVanillaMemRec(v);
+      if (m) setModpackMemRec(m);
+    });
     return () => { live = false; };
   }, [api]);
+
+  async function runDiscoverRoots() {
+    if (!api.launcher.discoverRoots) return;
+    setDiscoveringRoots(true);
+    try {
+      const list = await api.launcher.discoverRoots({ currentRoot: settings.minecraftRoot });
+      setDiscoveredRoots(list);
+      if (list.length === 0) onNotify('未在常见路径检测到其他 .minecraft 目录');
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '扫描游戏目录失败'));
+    } finally {
+      setDiscoveringRoots(false);
+    }
+  }
+
+  async function scanStorage() {
+    if (!api.storage?.analyze) return;
+    setScanningStorage(true);
+    try {
+      const report = await api.storage.analyze({ minecraftRoot: settings.minecraftRoot });
+      setStorageReport(report);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '扫描磁盘占用失败'));
+    } finally {
+      setScanningStorage(false);
+    }
+  }
+
+  async function cleanStorage(target: StorageCleanTarget, label: string) {
+    if (!api.storage?.clean) return;
+    setCleaningTarget(target);
+    try {
+      const res = await api.storage.clean({ minecraftRoot: settings.minecraftRoot, target });
+      onNotify(
+        res.deletedFiles > 0
+          ? `已${label}：清理 ${res.deletedFiles} 个文件，释放 ${formatBytes(res.freedBytes)}`
+          : `无需${label}，当前没有可清理的旧文件`
+      );
+      await scanStorage();
+    } catch (error) {
+      onNotify(formatErrorMessage(error, `${label}失败`));
+    } finally {
+      setCleaningTarget(null);
+    }
+  }
 
   async function save(patch: Partial<LauncherSettings>, message: string) {
     try {
@@ -211,9 +277,10 @@ export function SettingsView({
         {show('runtime') && (
         <>
         <Section title="游戏目录与版本隔离" description="CraftDeck 从这个 .minecraft 目录读取和安装实例，并按所选策略隔离各实例的 mods、存档与配置。">
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input
               className="cd-input code"
+              style={{ flex: '1 1 220px' }}
               readOnly
               value={settings.minecraftRoot}
               placeholder="尚未选择目录"
@@ -221,7 +288,39 @@ export function SettingsView({
               title={settings.minecraftRoot}
             />
             <Button onClick={() => void pickRoot()}>浏览</Button>
+            {api.launcher.discoverRoots && (
+              <Button variant="ghost" disabled={discoveringRoots} onClick={() => void runDiscoverRoots()}>
+                {discoveringRoots ? '扫描中…' : '自动发现'}
+              </Button>
+            )}
           </div>
+          {discoveredRoots !== null && discoveredRoots.length > 0 && (
+            <div className="cd-panel cd-panel--well" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>检测到 {discoveredRoots.length} 个已有 .minecraft 目录</span>
+                <button type="button" className="cd-text-action" style={{ fontSize: 12, color: 'var(--muted)' }} onClick={() => setDiscoveredRoots(null)}>收起</button>
+              </div>
+              <div className="cd-rows">
+                {discoveredRoots.map((r) => (
+                  <div key={r.path} className="cd-row" style={{ minHeight: 40, padding: '6px 0' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="cd-cell-title truncate" style={{ fontSize: 13 }}>
+                        {r.sourceLabel} {r.isCurrent && <Badge tone="accent">当前使用</Badge>}
+                      </div>
+                      <div className="cd-cell-sub code truncate" title={r.path}>
+                        {r.path} · {r.versionCount} 个版本 · {r.saveCount} 个存档
+                      </div>
+                    </div>
+                    {!r.isCurrent && (
+                      <Button size="sm" onClick={() => void save({ minecraftRoot: r.path }, `已切换游戏目录至 ${shortPath(r.path, 2)}`)}>
+                        使用此目录
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="cd-field">
             <span>默认版本隔离策略</span>
             <Segment
@@ -237,6 +336,17 @@ export function SettingsView({
             <span className="cd-field-help">
               全部隔离（推荐）：每个实例独立使用 versions/实例名 目录，互不冲突；仅模组隔离：原版共享根目录，模组实例独立；关闭隔离：默认共享 .minecraft 根目录。实例详情页可为单个实例单独覆写。
             </span>
+          </div>
+          <div className="cd-switch-row" style={{ alignItems: 'center' }}>
+            <div>
+              <div className="cd-switch-row-title">新建实例默认设为简体中文</div>
+              <p className="cd-subline">新下载或接入的实例如果尚未设置语言，自动写入 lang:zh_cn，首次进游戏即中文界面。</p>
+            </div>
+            <ToggleSwitch
+              label="新建实例默认设为简体中文"
+              checked={settings.defaultChineseForNewInstances !== false}
+              onChange={(next) => void save({ defaultChineseForNewInstances: next }, next ? '已开启新建实例默认简体中文' : '已关闭新建实例默认简体中文')}
+            />
           </div>
           <div className="cd-switch-row" style={{ alignItems: 'center' }}>
             <div>
@@ -269,20 +379,123 @@ export function SettingsView({
             </select>
             <span className="cd-field-help">检测到 {javaRuntimes.length} 个 Java。自动选择会优先匹配当前 Minecraft 所需的版本。</span>
           </label>
-          <label className="cd-field" style={{ maxWidth: 240 }}>
+          <div className="cd-field">
             <span>默认最大内存（MB）</span>
-            <input
-              className="cd-input num"
-              inputMode="numeric"
-              value={memory}
-              onChange={(e) => setMemory(e.target.value)}
-              onBlur={commitMemory}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-              }}
-            />
-          </label>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                className="cd-input num"
+                style={{ width: 160 }}
+                inputMode="numeric"
+                value={memory}
+                onChange={(e) => setMemory(e.target.value)}
+                onBlur={commitMemory}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                }}
+              />
+              {vanillaMemRec && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void save({ maxMemoryMb: vanillaMemRec.recommendedMaxMb }, `已应用原版推荐内存 ${vanillaMemRec.recommendedMaxMb} MB`)}
+                >
+                  原版推荐 {vanillaMemRec.recommendedMaxMb} MB
+                </Button>
+              )}
+              {modpackMemRec && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void save({ maxMemoryMb: modpackMemRec.recommendedMaxMb }, `已应用整合包推荐内存 ${modpackMemRec.recommendedMaxMb} MB`)}
+                >
+                  整合包推荐 {modpackMemRec.recommendedMaxMb} MB
+                </Button>
+              )}
+            </div>
+            {vanillaMemRec && (
+              <span className="cd-field-help num">
+                本机物理内存约 {Math.round(vanillaMemRec.systemMemoryMb / 1024)} GB，建议单实例上限不超过 {vanillaMemRec.maxAllowedMb} MB。
+              </span>
+            )}
+          </div>
         </Section>
+
+        {api.storage && (
+          <Section title="存储空间与清理" description="统计各实例的模组、存档、日志、回收站与备份占用，安全清理冗余文件。">
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <Button size="sm" disabled={scanningStorage || cleaningTarget !== null} onClick={() => void scanStorage()}>
+                {scanningStorage ? '扫描中…' : storageReport ? '重新扫描' : '扫描磁盘占用'}
+              </Button>
+              {storageReport && (
+                <span className="muted num" style={{ fontSize: 13 }}>
+                  已统计总计 {formatBytes(storageReport.totalBytes)}
+                </span>
+              )}
+            </div>
+            {storageReport && (
+              <>
+                <div className="cd-strip" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+                  <div>
+                    <div className="cd-strip-label">模组 / 存档</div>
+                    <div className="cd-strip-value num" style={{ fontSize: 15 }}>
+                      {formatBytes(storageReport.modsBytes)} / {formatBytes(storageReport.savesBytes)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="cd-strip-label">日志 / 回收站</div>
+                    <div className="cd-strip-value num" style={{ fontSize: 15 }}>
+                      {formatBytes(storageReport.logsBytes)} / {formatBytes(storageReport.trashBytes)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="cd-strip-label">备份 / 截图</div>
+                    <div className="cd-strip-value num" style={{ fontSize: 15 }}>
+                      {formatBytes(storageReport.backupsBytes)} / {formatBytes(storageReport.screenshotsBytes)}
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={cleaningTarget !== null || storageReport.trashBytes === 0}
+                    onClick={() => void cleanStorage('trash', '清空回收站')}
+                  >
+                    {cleaningTarget === 'trash' ? '清理中…' : `清空回收站（${formatBytes(storageReport.trashBytes)}）`}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={cleaningTarget !== null || storageReport.logsBytes === 0}
+                    onClick={() => void cleanStorage('logs', '清理旧日志')}
+                  >
+                    {cleaningTarget === 'logs' ? '清理中…' : `清理旧日志（${formatBytes(storageReport.logsBytes)}）`}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={cleaningTarget !== null || storageReport.backupsBytes === 0}
+                    onClick={() => void cleanStorage('backups', '清理旧备份')}
+                  >
+                    {cleaningTarget === 'backups' ? '清理中…' : '清理旧备份（各保留近 3 份）'}
+                  </Button>
+                </div>
+                {storageReport.perInstance.length > 0 && (
+                  <div className="cd-rows">
+                    {storageReport.perInstance.slice(0, 5).map((item) => (
+                      <div key={item.versionId} className="cd-row" style={{ minHeight: 38, padding: '6px 0' }}>
+                        <div className="cd-cell-title truncate" style={{ fontSize: 13 }}>{item.versionId}</div>
+                        <div className="cd-cell-sub num">
+                          共 {formatBytes(item.totalBytes)}（模组 {formatBytes(item.modsBytes)} · 存档 {formatBytes(item.savesBytes)}）
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </Section>
+        )}
 
         <Section title="下载源" description="国内网络建议保持自动，失败时会换另一个源重试。">
           <Segment

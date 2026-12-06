@@ -37,11 +37,16 @@ import type { LocalCrashAnalysis, DiagnosticKind } from '../../../../../src/laun
 import type { PreLaunchHealthCheckResult } from '../../../../../src/launcher/preLaunchHealthCheck.js';
 import type { LaunchProfile, LaunchProfileInput, LaunchProfilePatch } from '../../../../../src/launcher/launchProfileManager.js';
 import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
+import type { ConfigEditData, ConfigSaveResult } from '../../../../../src/launcher/configManager.js';
 import type { DatapackEntry } from '../../../../../src/launcher/datapackManager.js';
+import type { CommonGameOptions, CommonGameOptionsPatch } from '../../../../../src/launcher/gameOptionsManager.js';
 import type { SyncCategory, SyncInstanceResult } from '../../../../../src/launcher/instanceSync.js';
+import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
 import type { AccountSkinInfo } from '../../../../../src/launcher/playerSkinManager.js';
+import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
 import type { ScreenshotEntry } from '../../../../../src/launcher/screenshotManager.js';
 import type { FavoriteServer, ServerPingResult } from '../../../../../src/launcher/serverListManager.js';
+import type { LauncherStorageReport, StorageCleanResult, StorageCleanTarget } from '../../../../../src/launcher/storageManager.js';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import type { MultiplayerIpcResult } from '../../../../../src/multiplayer/multiplayerSchemas.js';
 import type { ServerAddress } from '../../../../../src/multiplayer/launchAddressAdapter.js';
@@ -245,6 +250,8 @@ export interface CraftDeckApi {
     listCrashReports(payload: { minecraftRoot: string; versionId: string }): Promise<Array<{ fileName: string; filePath: string; modifiedAt: string }>>;
     analyzeCrash(payload?: { minecraftRoot?: string; versionId?: string; kind?: DiagnosticKind; fileName?: string }): Promise<LocalCrashAnalysis>;
     exportDiagnostics?(payload: { minecraftRoot: string; versionId: string }): Promise<{ packagePath: string; fileName: string; includedFiles: string[] }>;
+    discoverRoots?(payload?: { currentRoot?: string }): Promise<DiscoveredMinecraftRoot[]>;
+    recommendMemory?(payload?: { isModpack?: boolean; modCount?: number }): Promise<MemorySuggestion>;
   };
   instances: {
     readMetadata(): Promise<{ instances: Record<string, InstanceMetadata> }>;
@@ -285,7 +292,16 @@ export interface CraftDeckApi {
     toggleShaderPack(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
     listConfigs?(payload: { minecraftRoot: string; versionId: string }): Promise<ConfigFileEntry[]>;
     previewConfig?(payload: { minecraftRoot: string; versionId: string; relativePath: string }): Promise<ConfigPreviewEntry>;
+    readConfigForEdit?(payload: { minecraftRoot: string; versionId: string; relativePath: string }): Promise<ConfigEditData>;
+    saveConfig?(payload: { minecraftRoot: string; versionId: string; relativePath: string; content: string }): Promise<ConfigSaveResult>;
     backupConfig?(payload: { minecraftRoot: string; versionId: string; relativePath: string }): Promise<{ relativePath: string; backupPath: string }>;
+    readGameOptions?(payload: { minecraftRoot: string; versionId: string }): Promise<CommonGameOptions>;
+    saveGameOptions?(payload: { minecraftRoot: string; versionId: string; patch: CommonGameOptionsPatch }): Promise<CommonGameOptions>;
+    ensureChineseLanguage?(payload: { minecraftRoot: string; versionId: string }): Promise<{ applied: boolean; lang: string }>;
+    readAllCovers?(payload: { versionIds: string[] }): Promise<Record<string, string>>;
+    setCover?(payload: { versionId: string; sourceImagePath: string }): Promise<{ coverPath: string; dataUrl: string }>;
+    setCoverFromScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ coverPath: string; dataUrl: string }>;
+    clearCover?(payload: { versionId: string }): Promise<{ cleared: boolean }>;
     listSaves(payload: { minecraftRoot: string; versionId: string }): Promise<SaveEntry[]>;
     copySave?(payload: { minecraftRoot: string; versionId: string; saveName: string; newSaveName: string }): Promise<{ saveName: string; savePath: string }>;
     trashSave?(payload: { minecraftRoot: string; versionId: string; saveName: string; confirm: boolean }): Promise<{ saveName: string; trashPath: string }>;
@@ -295,7 +311,7 @@ export interface CraftDeckApi {
     toggleDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; fileName: string; enabled: boolean }): Promise<unknown>;
     trashDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; fileName: string }): Promise<unknown>;
     listScreenshots?(payload: { minecraftRoot: string; versionId: string }): Promise<ScreenshotEntry[]>;
-    readScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ fileName: string; dataUrl: string; sizeBytes: number }>;
+    readScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string; thumbnail?: boolean }): Promise<{ fileName: string; dataUrl: string; sizeBytes: number }>;
     copyScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ copied: boolean }>;
     revealScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ revealed: boolean }>;
     trashScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ fileName: string; trashPath: string }>;
@@ -337,6 +353,10 @@ export interface CraftDeckApi {
   };
   updater?: {
     check(payload?: { repoSlug?: string }): Promise<LauncherUpdateCheckResult>;
+  };
+  storage?: {
+    analyze(payload?: { minecraftRoot?: string }): Promise<LauncherStorageReport>;
+    clean(payload: { minecraftRoot?: string; target: StorageCleanTarget }): Promise<StorageCleanResult>;
   };
 }
 
@@ -403,7 +423,8 @@ export function getCraftDeckApi(): CraftDeckApi {
     },
     servers: raw.servers,
     skins: raw.skins,
-    updater: raw.updater
+    updater: raw.updater,
+    storage: raw.storage
   };
   return cachedApi;
 }

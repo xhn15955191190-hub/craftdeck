@@ -1,18 +1,20 @@
-import React, { useEffect, useState } from 'react';
-import { AccountDrawer } from './components/AccountDrawer.js';
-import { CommandPalette } from './components/CommandPalette.js';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { DownloadCapsule } from './components/DownloadCapsule.js';
-import { LiveLogModal } from './components/LiveLogModal.js';
 import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
 import { formatErrorMessage } from './errors.js';
 import { useCraftDeck } from './hooks/useCraftDeck.js';
-import { DownloadView, type SearchKind } from './views/DownloadView.js';
+import type { SearchKind } from './views/DownloadView.js';
 import { HomeView } from './views/HomeView.js';
 import type { DetailTab } from './views/InstanceDetailView.js';
-import { InstancesView } from './views/InstancesView.js';
-import { MultiplayerView } from './views/MultiplayerView.js';
-import { SettingsView } from './views/SettingsView.js';
+
+const AccountDrawer = lazy(() => import('./components/AccountDrawer.js').then((m) => ({ default: m.AccountDrawer })));
+const CommandPalette = lazy(() => import('./components/CommandPalette.js').then((m) => ({ default: m.CommandPalette })));
+const LiveLogModal = lazy(() => import('./components/LiveLogModal.js').then((m) => ({ default: m.LiveLogModal })));
+const DownloadView = lazy(() => import('./views/DownloadView.js').then((m) => ({ default: m.DownloadView })));
+const InstancesView = lazy(() => import('./views/InstancesView.js').then((m) => ({ default: m.InstancesView })));
+const MultiplayerView = lazy(() => import('./views/MultiplayerView.js').then((m) => ({ default: m.MultiplayerView })));
+const SettingsView = lazy(() => import('./views/SettingsView.js').then((m) => ({ default: m.SettingsView })));
 
 export function App() {
   const state = useCraftDeck();
@@ -130,6 +132,7 @@ export function App() {
         instanceCount={state.instances.length}
         instances={state.instances}
         metadata={state.metadata}
+        covers={state.instanceCovers}
         selectedVersionId={settings.selectedVersionId}
         launchStatus={state.launchStatus}
         launching={launching}
@@ -152,6 +155,7 @@ export function App() {
             accounts={state.accounts}
             javaRuntimes={state.javaRuntimes}
             metadata={state.metadata}
+            covers={state.instanceCovers}
             onSelectInstance={async (versionId) => {
               await state.updateSettings({ selectedVersionId: versionId });
             }}
@@ -162,6 +166,10 @@ export function App() {
               state.setTab('instances');
             }}
             onPickRoot={() => void pickRoot()}
+            onSelectRootPath={async (dir) => {
+              await state.updateSettings({ minecraftRoot: dir });
+              state.showToast('游戏目录已更新');
+            }}
             onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
             onOpenLiveLogs={() => setLiveLogOpen(true)}
             onNotify={state.showToast}
@@ -169,147 +177,159 @@ export function App() {
           />
         )}
 
-        {state.tab === 'instances' && (
-          <InstancesView
+        <Suspense fallback={<div className="cd-loading" role="status">正在加载视图…</div>}>
+          {state.tab === 'instances' && (
+            <InstancesView
+              api={state.api}
+              settings={settings}
+              instances={state.instances}
+              metadata={state.metadata}
+              covers={state.instanceCovers}
+              onCoverChanged={state.refreshCovers}
+              javaRuntimes={state.javaRuntimes}
+              detailId={state.selectedDetailId}
+              detailInitialTab={detailInitialTab}
+              onSelectDetailId={(id) => {
+                setDetailInitialTab('overview');
+                state.setSelectedDetailId(id);
+              }}
+              onActivateInstance={async (versionId) => {
+                await state.updateSettings({ selectedVersionId: versionId });
+                state.showToast(`当前实例已切换为 ${state.metadata[versionId]?.displayName?.trim() || versionId}`);
+              }}
+              onLaunchInstance={(versionId) => void launchOrStopInstance(versionId)}
+              launchStatus={state.launchStatus}
+              launching={launching}
+              onContentInstallStarted={(snap) => state.setContentInstall(snap)}
+              onPackInstallStarted={(snap) => state.setPackInstall(snap)}
+              onOpenLiveLogs={() => setLiveLogOpen(true)}
+              onNavigate={state.setTab}
+              onRefresh={state.refresh}
+              onNotify={state.showToast}
+            />
+          )}
+
+          {state.tab === 'download' && (
+            <DownloadView
+              key={downloadJump ? `jump-${downloadJump.seq}` : 'download'}
+              api={state.api}
+              settings={settings}
+              instances={state.instances}
+              metadata={state.metadata}
+              contentInstallStatus={state.contentInstall?.status}
+              contentCompletedSeq={state.contentCompletedSeq}
+              queuedContentItems={state.queuedContentInstalls}
+              activeContentQueueItem={state.activeContentQueueItem}
+              onEnqueueContentInstall={state.enqueueContentInstall}
+              onOpenInstanceContent={(versionId) => {
+                setDetailInitialTab('content');
+                state.setSelectedDetailId(versionId);
+                state.setTab('instances');
+              }}
+              initialTab={downloadJump?.tab}
+              initialKind={downloadJump?.kind}
+              onGameInstallStarted={(snap) => state.setGameInstall(snap)}
+              onContentInstallStarted={(snap) => state.setContentInstall(snap)}
+              onPackInstallStarted={(snap) => state.setPackInstall(snap)}
+              onNotify={state.showToast}
+            />
+          )}
+
+          {state.tab === 'multiplayer' && enableMultiplayer && (
+            <MultiplayerView
+              api={state.api}
+              settings={settings}
+              snapshot={state.multiplayer}
+              serverAddress={state.serverAddress}
+              onNotify={state.showToast}
+              onRefresh={state.refresh}
+            />
+          )}
+
+          {state.tab === 'settings' && (
+            <SettingsView
+              api={state.api}
+              settings={settings}
+              javaRuntimes={state.javaRuntimes}
+              accounts={state.accounts}
+              updateInfo={state.updateInfo}
+              onCheckUpdates={() => state.checkForUpdates(false)}
+              onUpdateSettings={state.updateSettings}
+              onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
+              onRefresh={state.refresh}
+              onNotify={state.showToast}
+            />
+          )}
+        </Suspense>
+      </main>
+
+      <Suspense fallback={null}>
+        {accountDrawerOpen && (
+          <AccountDrawer
+            open={accountDrawerOpen}
+            onClose={() => setAccountDrawerOpen(false)}
+            onOpenSettings={() => state.setTab('settings')}
             api={state.api}
-            settings={settings}
-            instances={state.instances}
-            metadata={state.metadata}
-            javaRuntimes={state.javaRuntimes}
-            detailId={state.selectedDetailId}
-            detailInitialTab={detailInitialTab}
-            onSelectDetailId={(id) => {
-              setDetailInitialTab('overview');
-              state.setSelectedDetailId(id);
-            }}
-            onActivateInstance={async (versionId) => {
-              await state.updateSettings({ selectedVersionId: versionId });
-              state.showToast(`当前实例已切换为 ${state.metadata[versionId]?.displayName?.trim() || versionId}`);
-            }}
-            onLaunchInstance={(versionId) => void launchOrStopInstance(versionId)}
-            launchStatus={state.launchStatus}
-            launching={launching}
-            onContentInstallStarted={(snap) => state.setContentInstall(snap)}
-            onPackInstallStarted={(snap) => state.setPackInstall(snap)}
-            onOpenLiveLogs={() => setLiveLogOpen(true)}
-            onNavigate={state.setTab}
-            onRefresh={state.refresh}
+            accounts={state.accounts}
+            activeSkinDataUrl={state.activeSkinDataUrl}
+            minecraftRoot={settings.minecraftRoot}
+            selectedVersionId={settings.selectedVersionId}
+            onSkinChanged={() => state.refreshSkin()}
+            onChanged={state.refresh}
             onNotify={state.showToast}
           />
         )}
 
-        {state.tab === 'download' && (
-          <DownloadView
-            key={downloadJump ? `jump-${downloadJump.seq}` : 'download'}
+        {liveLogOpen && (
+          <LiveLogModal
+            open={liveLogOpen}
+            onClose={() => setLiveLogOpen(false)}
             api={state.api}
-            settings={settings}
+            launchStatus={state.launchStatus}
+            onNotify={state.showToast}
+          />
+        )}
+
+        {paletteOpen && (
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
             instances={state.instances}
             metadata={state.metadata}
-            contentInstallStatus={state.contentInstall?.status}
-            contentCompletedSeq={state.contentCompletedSeq}
-            queuedContentItems={state.queuedContentInstalls}
-            activeContentQueueItem={state.activeContentQueueItem}
-            onEnqueueContentInstall={state.enqueueContentInstall}
-            onOpenInstanceContent={(versionId) => {
-              setDetailInitialTab('content');
+            selectedVersionId={settings.selectedVersionId}
+            launchStatus={state.launchStatus}
+            onSelectInstance={(versionId) => {
+              void state.updateSettings({ selectedVersionId: versionId });
+              state.showToast(`已切换当前实例：${state.metadata[versionId]?.displayName?.trim() || versionId}`);
+            }}
+            onOpenInstanceDetail={(versionId) => {
+              setDetailInitialTab('overview');
               state.setSelectedDetailId(versionId);
               state.setTab('instances');
             }}
-            initialTab={downloadJump?.tab}
-            initialKind={downloadJump?.kind}
-            onGameInstallStarted={(snap) => state.setGameInstall(snap)}
-            onContentInstallStarted={(snap) => state.setContentInstall(snap)}
-            onPackInstallStarted={(snap) => state.setPackInstall(snap)}
-            onNotify={state.showToast}
-          />
-        )}
-
-        {state.tab === 'multiplayer' && enableMultiplayer && (
-          <MultiplayerView
-            api={state.api}
-            settings={settings}
-            snapshot={state.multiplayer}
-            serverAddress={state.serverAddress}
-            onNotify={state.showToast}
-            onRefresh={state.refresh}
-          />
-        )}
-
-        {state.tab === 'settings' && (
-          <SettingsView
-            api={state.api}
-            settings={settings}
-            javaRuntimes={state.javaRuntimes}
-            accounts={state.accounts}
-            updateInfo={state.updateInfo}
-            onCheckUpdates={() => state.checkForUpdates(false)}
-            onUpdateSettings={state.updateSettings}
+            onLaunchOrStop={() => void launchOrStopInstance()}
+            onOpenLiveLogs={() => setLiveLogOpen(true)}
+            onOpenGameDir={() => {
+              const targetId = settings.selectedVersionId || state.instances[0]?.versionId;
+              if (!targetId) return;
+              void state.api.launcher
+                .openInstanceGameDirectory({ minecraftRoot: settings.minecraftRoot, versionId: targetId })
+                .then((err) => { if (err) state.showToast(err); })
+                .catch((error) => state.showToast(formatErrorMessage(error, '无法打开游戏目录')));
+            }}
+            onNavigate={(tab) => {
+              state.setSelectedDetailId(null);
+              state.setTab(tab);
+            }}
+            onJumpDownload={(tab, kind) => {
+              setDownloadJump((prev) => ({ tab, kind, seq: (prev?.seq ?? 0) + 1 }));
+              state.setSelectedDetailId(null);
+              state.setTab('download');
+            }}
             onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
-            onRefresh={state.refresh}
-            onNotify={state.showToast}
           />
         )}
-      </main>
-
-      <AccountDrawer
-        open={accountDrawerOpen}
-        onClose={() => setAccountDrawerOpen(false)}
-        onOpenSettings={() => state.setTab('settings')}
-        api={state.api}
-        accounts={state.accounts}
-        activeSkinDataUrl={state.activeSkinDataUrl}
-        minecraftRoot={settings.minecraftRoot}
-        selectedVersionId={settings.selectedVersionId}
-        onSkinChanged={() => state.refreshSkin()}
-        onChanged={state.refresh}
-        onNotify={state.showToast}
-      />
-
-      <LiveLogModal
-        open={liveLogOpen}
-        onClose={() => setLiveLogOpen(false)}
-        api={state.api}
-        launchStatus={state.launchStatus}
-        onNotify={state.showToast}
-      />
-
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        instances={state.instances}
-        metadata={state.metadata}
-        selectedVersionId={settings.selectedVersionId}
-        launchStatus={state.launchStatus}
-        onSelectInstance={(versionId) => {
-          void state.updateSettings({ selectedVersionId: versionId });
-          state.showToast(`已切换当前实例：${state.metadata[versionId]?.displayName?.trim() || versionId}`);
-        }}
-        onOpenInstanceDetail={(versionId) => {
-          setDetailInitialTab('overview');
-          state.setSelectedDetailId(versionId);
-          state.setTab('instances');
-        }}
-        onLaunchOrStop={() => void launchOrStopInstance()}
-        onOpenLiveLogs={() => setLiveLogOpen(true)}
-        onOpenGameDir={() => {
-          const targetId = settings.selectedVersionId || state.instances[0]?.versionId;
-          if (!targetId) return;
-          void state.api.launcher
-            .openInstanceGameDirectory({ minecraftRoot: settings.minecraftRoot, versionId: targetId })
-            .then((err) => { if (err) state.showToast(err); })
-            .catch((error) => state.showToast(formatErrorMessage(error, '无法打开游戏目录')));
-        }}
-        onNavigate={(tab) => {
-          state.setSelectedDetailId(null);
-          state.setTab(tab);
-        }}
-        onJumpDownload={(tab, kind) => {
-          setDownloadJump((prev) => ({ tab, kind, seq: (prev?.seq ?? 0) + 1 }));
-          state.setSelectedDetailId(null);
-          state.setTab('download');
-        }}
-        onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
-      />
+      </Suspense>
 
       {state.toast && (
         <div className="cd-toast" role="status" data-testid="craftdeck-toast">

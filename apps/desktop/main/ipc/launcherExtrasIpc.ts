@@ -1,12 +1,26 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app, clipboard, ipcMain, nativeImage, shell } from 'electron';
 import { validateLauncherModListRequest } from '../../../../src/desktop/ipcValidation.js';
 import { checkLauncherUpdate } from '../../../../src/launcher/appUpdater.js';
+import { readConfigFileForEdit, saveConfigFile } from '../../../../src/launcher/configManager.js';
 import {
   listSaveDatapacks,
   toggleSaveDatapack,
   trashSaveDatapack
 } from '../../../../src/launcher/datapackManager.js';
+import {
+  ensureDefaultChineseLanguage,
+  readGameOptions,
+  saveGameOptions,
+  type CommonGameOptionsPatch
+} from '../../../../src/launcher/gameOptionsManager.js';
+import {
+  clearInstanceCover,
+  readAllInstanceCoverDataUrls,
+  saveInstanceCover
+} from '../../../../src/launcher/instanceCoverManager.js';
+import { updateInstanceMetadata } from '../../../../src/launcher/instanceMetadata.js';
 import {
   applyGlobalOptionsTemplate,
   readGlobalOptionsTemplateStatus,
@@ -14,6 +28,9 @@ import {
   syncInstanceAssets,
   type SyncCategory
 } from '../../../../src/launcher/instanceSync.js';
+import { discoverMinecraftRoots } from '../../../../src/launcher/launcherDiscovery.js';
+import { readLauncherSettings } from '../../../../src/launcher/launcherSettings.js';
+import { scanInstalledMinecraftVersions } from '../../../../src/launcher/minecraftScanner.js';
 import {
   applyOfflineSkinResourcePack,
   clearOfflineSkin,
@@ -21,6 +38,7 @@ import {
   saveOfflineSkin
 } from '../../../../src/launcher/playerSkinManager.js';
 import { setResourcePackEnabled } from '../../../../src/launcher/resourcePackManager.js';
+import { suggestMemorySettings } from '../../../../src/launcher/runtimeAdvisor.js';
 import {
   getScreenshotsDir,
   listScreenshots,
@@ -34,6 +52,11 @@ import {
   removeFavoriteServer,
   upsertFavoriteServer
 } from '../../../../src/launcher/serverListManager.js';
+import {
+  analyzeLauncherStorage,
+  cleanStorageTarget,
+  type StorageCleanTarget
+} from '../../../../src/launcher/storageManager.js';
 import type { MainIpcContext } from '../main.js';
 
 export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
@@ -41,6 +64,8 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     desktopPaths,
     fullLauncher,
     getLiveLogs,
+    launcherInstancesPath,
+    launcherSettingsPath,
     requireTrustedMainWindowFrame
   } = ctx;
 
@@ -48,6 +73,14 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
   const optionsTemplatePath = path.join(desktopPaths.dataDir, 'default-options.txt');
   const offlineSkinsDir = path.join(desktopPaths.dataDir, 'offline-skins');
   const skinCacheDir = path.join(desktopPaths.dataDir, 'skin-cache');
+  const instanceCoversDir = path.join(desktopPaths.dataDir, 'instance-covers');
+  const allBackupDirs = [
+    desktopPaths.instanceBackupsDir,
+    desktopPaths.saveBackupsDir,
+    desktopPaths.resourcePackBackupsDir,
+    desktopPaths.shaderPackBackupsDir,
+    desktopPaths.configBackupsDir
+  ];
 
   const resolveGameDir = async (minecraftRoot: string, versionId: string) =>
     (await fullLauncher.resolveInstanceGameDirectory({ minecraftRoot, versionId })).gameDir;
@@ -106,6 +139,23 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
     const fileName = validateScreenshotFileName(typeof raw.fileName === 'string' ? raw.fileName : '');
     const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+    if (raw.thumbnail === true) {
+      const fullPath = path.join(getScreenshotsDir(req.minecraftRoot, req.versionId, gameDirectory), fileName);
+      const stat = await fs.stat(fullPath).catch(() => undefined);
+      if (stat?.isFile()) {
+        const img = nativeImage.createFromPath(fullPath);
+        if (!img.isEmpty()) {
+          const size = img.getSize();
+          const resized = size.width > 420 ? img.resize({ width: 420 }) : img;
+          const jpg = resized.toJPEG(80);
+          return {
+            fileName,
+            dataUrl: `data:image/jpeg;base64,${jpg.toString('base64')}`,
+            sizeBytes: stat.size
+          };
+        }
+      }
+    }
     return readScreenshotDataUrl({ ...req, gameDirectory, fileName });
   });
 
@@ -306,5 +356,194 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
       currentVersion: app.getVersion() || '0.1.0',
       repoSlug
     });
+  });
+
+  // ---------- Visual Game Options (options.txt) ----------
+  ipcMain.handle('launcher:gameOptions:read', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const req = validateLauncherModListRequest(payload);
+    const gameDir = await resolveGameDir(req.minecraftRoot, req.versionId);
+    return readGameOptions(gameDir);
+  });
+
+  ipcMain.handle('launcher:gameOptions:save', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+      const gameDir = await resolveGameDir(req.minecraftRoot, req.versionId);
+      const patchRaw = (raw.patch && typeof raw.patch === 'object' ? raw.patch : {}) as Record<string, unknown>;
+      const patch: CommonGameOptionsPatch = {};
+      if (typeof patchRaw.lang === 'string') patch.lang = patchRaw.lang;
+      if (typeof patchRaw.renderDistance === 'number') patch.renderDistance = patchRaw.renderDistance;
+      if (typeof patchRaw.maxFps === 'number') patch.maxFps = patchRaw.maxFps;
+      if (typeof patchRaw.fovDegrees === 'number') patch.fovDegrees = patchRaw.fovDegrees;
+      if (typeof patchRaw.fullscreen === 'boolean') patch.fullscreen = patchRaw.fullscreen;
+      if (typeof patchRaw.skipTutorial === 'boolean') patch.skipTutorial = patchRaw.skipTutorial;
+      return saveGameOptions(gameDir, patch);
+    });
+  });
+
+  ipcMain.handle('launcher:gameOptions:ensureChinese', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const req = validateLauncherModListRequest(payload);
+      const gameDir = await resolveGameDir(req.minecraftRoot, req.versionId);
+      return ensureDefaultChineseLanguage(gameDir);
+    });
+  });
+
+  // ---------- In-App Config Editor (with auto-backup) ----------
+  ipcMain.handle('launcher:configs:readForEdit', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+    const relativePath = typeof raw.relativePath === 'string' ? raw.relativePath : '';
+    const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+    return readConfigFileForEdit({ ...req, gameDirectory, relativePath });
+  });
+
+  ipcMain.handle('launcher:configs:save', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+      const relativePath = typeof raw.relativePath === 'string' ? raw.relativePath : '';
+      const content = typeof raw.content === 'string' ? raw.content : '';
+      const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+      return saveConfigFile({
+        ...req,
+        gameDirectory,
+        relativePath,
+        content,
+        backupDir: desktopPaths.configBackupsDir
+      });
+    });
+  });
+
+  // ---------- Disk Storage Analysis & Cleaner ----------
+  ipcMain.handle('launcher:storage:analyze', async (event, payload?: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const settings = await readLauncherSettings(launcherSettingsPath).catch(() => null);
+    const minecraftRoot = (typeof raw.minecraftRoot === 'string' && raw.minecraftRoot.trim())
+      || settings?.minecraftRoot
+      || '';
+    const knownDirs = minecraftRoot ? await fullLauncher.knownGameDirectories(minecraftRoot).catch(() => ({})) : {};
+    const scanned = minecraftRoot
+      ? await scanInstalledMinecraftVersions({ minecraftRoot, gameDirectories: knownDirs }).catch(() => [])
+      : [];
+    const instances = await Promise.all(
+      scanned.map(async (inst) => {
+        const gameDir = await resolveGameDir(minecraftRoot, inst.versionId).catch(() => inst.versionPath);
+        return { versionId: inst.versionId, gameDir };
+      })
+    );
+    return analyzeLauncherStorage({
+      minecraftRoot,
+      instances,
+      backupDirs: allBackupDirs
+    });
+  });
+
+  ipcMain.handle('launcher:storage:clean', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const target = raw.target;
+      if (target !== 'trash' && target !== 'logs' && target !== 'backups') {
+        throw new Error('不支持的清理类型');
+      }
+      const settings = await readLauncherSettings(launcherSettingsPath).catch(() => null);
+      const minecraftRoot = (typeof raw.minecraftRoot === 'string' && raw.minecraftRoot.trim())
+        || settings?.minecraftRoot
+        || '';
+      const knownDirs = minecraftRoot ? await fullLauncher.knownGameDirectories(minecraftRoot).catch(() => ({})) : {};
+      const scanned = minecraftRoot
+        ? await scanInstalledMinecraftVersions({ minecraftRoot, gameDirectories: knownDirs }).catch(() => [])
+        : [];
+      const gameDirs = await Promise.all(
+        scanned.map((inst) => resolveGameDir(minecraftRoot, inst.versionId).catch(() => inst.versionPath))
+      );
+      return cleanStorageTarget({
+        minecraftRoot,
+        gameDirs,
+        backupDirs: allBackupDirs,
+        target: target as StorageCleanTarget
+      });
+    });
+  });
+
+  // ---------- Auto-Discover Legacy Launcher .minecraft Directories ----------
+  ipcMain.handle('launcher:roots:discover', async (event, payload?: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const settings = await readLauncherSettings(launcherSettingsPath).catch(() => null);
+    const currentRoot = (typeof raw.currentRoot === 'string' && raw.currentRoot.trim()) || settings?.minecraftRoot || '';
+    return discoverMinecraftRoots({ currentRoot });
+  });
+
+  // ---------- Smart Memory Recommendation ----------
+  ipcMain.handle('launcher:memory:recommend', (event, payload?: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const modCount = typeof raw.modCount === 'number' && Number.isFinite(raw.modCount) ? Math.max(0, Math.floor(raw.modCount)) : 0;
+    const isModpack = raw.isModpack === true || modCount > 0;
+    return suggestMemorySettings({ isModpack, modCount });
+  });
+
+  // ---------- Instance Custom Cover Images ----------
+  ipcMain.handle('launcher:instances:cover:readAll', async (event, payload?: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const versionIds = Array.isArray(raw.versionIds)
+      ? raw.versionIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [];
+    return readAllInstanceCoverDataUrls({ coversDir: instanceCoversDir, versionIds });
+  });
+
+  ipcMain.handle('launcher:instances:cover:set', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const versionId = typeof raw.versionId === 'string' ? raw.versionId.trim() : '';
+    const sourceImagePath = typeof raw.sourceImagePath === 'string' ? raw.sourceImagePath.trim() : '';
+    if (!versionId || !sourceImagePath) throw new Error('请选择有效的实例与封面图片');
+    const saved = await saveInstanceCover({ coversDir: instanceCoversDir, versionId, sourceImagePath });
+    await updateInstanceMetadata({
+      metadataPath: launcherInstancesPath,
+      versionId,
+      patch: { iconPath: saved.coverPath }
+    }).catch(() => undefined);
+    return saved;
+  });
+
+  ipcMain.handle('launcher:instances:cover:setFromScreenshot', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+    const fileName = validateScreenshotFileName(typeof raw.fileName === 'string' ? raw.fileName : '');
+    const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+    const sourceImagePath = path.join(getScreenshotsDir(req.minecraftRoot, req.versionId, gameDirectory), fileName);
+    const saved = await saveInstanceCover({ coversDir: instanceCoversDir, versionId: req.versionId, sourceImagePath });
+    await updateInstanceMetadata({
+      metadataPath: launcherInstancesPath,
+      versionId: req.versionId,
+      patch: { iconPath: saved.coverPath }
+    }).catch(() => undefined);
+    return saved;
+  });
+
+  ipcMain.handle('launcher:instances:cover:clear', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const versionId = typeof raw.versionId === 'string' ? raw.versionId.trim() : '';
+    if (!versionId) throw new Error('versionId 无效');
+    await clearInstanceCover({ coversDir: instanceCoversDir, versionId });
+    await updateInstanceMetadata({
+      metadataPath: launcherInstancesPath,
+      versionId,
+      patch: { iconPath: '' }
+    }).catch(() => undefined);
+    return { cleared: true };
   });
 }

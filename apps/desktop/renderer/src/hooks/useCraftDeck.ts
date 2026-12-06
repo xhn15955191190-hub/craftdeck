@@ -74,6 +74,7 @@ export function useCraftDeck() {
   const [multiplayer, setMultiplayer] = useState<MultiplayerSnapshot | null>(null);
   const [serverAddress, setServerAddress] = useState<{ host: string; port: number } | null>(null);
   const [activeSkinDataUrl, setActiveSkinDataUrl] = useState<string | undefined>(undefined);
+  const [instanceCovers, setInstanceCovers] = useState<Record<string, string>>({});
   const [updateInfo, setUpdateInfo] = useState<LauncherUpdateCheckResult | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
@@ -130,6 +131,15 @@ export function useCraftDeck() {
     setJavaRuntimes(nextJava);
     setLaunchStatus(nextStatus);
 
+    if (nextVersions.length > 0 && api.instances.readAllCovers) {
+      const covers = await api.instances
+        .readAllCovers({ versionIds: nextVersions.map((v) => v.versionId) })
+        .catch(() => ({} as Record<string, string>));
+      setInstanceCovers(covers);
+    } else {
+      setInstanceCovers({});
+    }
+
     if (resolvedSettings.selectedVersionId && nextVersions.length > 0) {
       const check = await api.launcher
         .healthCheck({
@@ -155,6 +165,17 @@ export function useCraftDeck() {
     }
     setReady(true);
   }, [api]);
+
+  const refreshCovers = useCallback(async () => {
+    if (!api.instances.readAllCovers) return;
+    const versionIds = instances.map((v) => v.versionId);
+    if (!versionIds.length) {
+      setInstanceCovers({});
+      return;
+    }
+    const covers = await api.instances.readAllCovers({ versionIds }).catch(() => ({} as Record<string, string>));
+    setInstanceCovers(covers);
+  }, [api, instances]);
 
   const refreshSkin = useCallback(async (accountId?: string) => {
     const id = accountId ?? accounts?.activeAccountId;
@@ -379,6 +400,12 @@ export function useCraftDeck() {
                 overwrite: false
               }).catch(() => undefined);
             }
+            if (adopted && settings?.defaultChineseForNewInstances !== false) {
+              await api.instances.ensureChineseLanguage?.({
+                minecraftRoot: adopted.minecraftRoot,
+                versionId: adopted.versionId
+              }).catch(() => undefined);
+            }
             await refresh();
             showToast(`已安装并切换到 ${g.request.instanceId}`);
           } else if (g.status === 'failed') {
@@ -532,6 +559,8 @@ export function useCraftDeck() {
     serverAddress,
     activeSkinDataUrl,
     refreshSkin,
+    instanceCovers,
+    refreshCovers,
     updateInfo,
     checkForUpdates,
     toast,

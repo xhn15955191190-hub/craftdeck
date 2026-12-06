@@ -32,6 +32,7 @@ import {
   pickBestJavaRuntime,
   suggestMemorySettings
 } from '../../../../src/launcher/runtimeAdvisor.js';
+import { autoBackupLatestSaveOnLaunch } from '../../../../src/launcher/saveManager.js';
 import { disposeMultiplayerSession } from './multiplayerIpc.js';
 import type { MainIpcContext } from '../main.js';
 
@@ -206,6 +207,26 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
 
   ipcMain.handle('launcher:start', async (event, payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string; serverHost?: string; serverPort?: number }) => {
     requireTrustedMainWindowFrame(event);
+    try {
+      const settings = await readHydratedSettings();
+      const targetRoot = payload?.minecraftRoot || settings.minecraftRoot;
+      const targetVersionId = payload?.versionId || settings.selectedVersionId;
+      if (targetRoot && targetVersionId) {
+        const metaStore = await readInstanceMetadataStore(launcherInstancesPath);
+        if (metaStore.instances[targetVersionId]?.autoBackupSaveOnLaunch) {
+          const gameDirectory = await resolveGameDirectory(targetRoot, targetVersionId);
+          await autoBackupLatestSaveOnLaunch({
+            minecraftRoot: targetRoot,
+            versionId: targetVersionId,
+            gameDirectory,
+            backupDir: desktopPaths.saveBackupsDir,
+            maxKeep: 5
+          });
+        }
+      }
+    } catch {
+      /* Pre-launch auto save backup is best-effort and must never block launching */
+    }
     const result = await fullLauncher.startGame(payload);
     await broadcastStatus();
     if (result.started) {

@@ -12,6 +12,7 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   obj.enableMultiplayer = obj.enableMultiplayer === true;
   obj.autoApplyOptionsTemplate = obj.autoApplyOptionsTemplate === true;
   obj.autoCheckUpdates = obj.autoCheckUpdates !== false;
+  obj.defaultChineseForNewInstances = obj.defaultChineseForNewInstances !== false;
   if (obj.theme !== 'light' && obj.theme !== 'dark' && obj.theme !== 'system') {
     obj.theme = 'light';
   }
@@ -30,6 +31,7 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   enableMultiplayer: z.boolean().default(false),
   autoApplyOptionsTemplate: z.boolean().default(false),
   autoCheckUpdates: z.boolean().default(true),
+  defaultChineseForNewInstances: z.boolean().default(true),
   theme: z.enum(['system', 'light', 'dark']).default('light'),
   afterLaunchAction: z.enum(['keep', 'minimize', 'tray']).default('keep'),
   versionIsolationMode: z.enum(['all', 'modded', 'off']).default('all'),
@@ -52,6 +54,7 @@ export type LauncherSettings = Omit<
   | 'enableMultiplayer'
   | 'autoApplyOptionsTemplate'
   | 'autoCheckUpdates'
+  | 'defaultChineseForNewInstances'
   | 'theme'
   | 'afterLaunchAction'
   | 'versionIsolationMode'
@@ -61,6 +64,7 @@ export type LauncherSettings = Omit<
   enableMultiplayer?: boolean;
   autoApplyOptionsTemplate?: boolean;
   autoCheckUpdates?: boolean;
+  defaultChineseForNewInstances?: boolean;
   theme?: 'system' | 'light' | 'dark';
   afterLaunchAction?: 'keep' | 'minimize' | 'tray';
   versionIsolationMode?: 'all' | 'modded' | 'off';

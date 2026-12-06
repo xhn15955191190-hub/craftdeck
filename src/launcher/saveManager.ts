@@ -49,6 +49,13 @@ export type MoveSaveToTrashResult = {
   trashPath: string;
 };
 
+export type AutoBackupSaveResult = {
+  backedUp: boolean;
+  saveName?: string;
+  backupPath?: string;
+  prunedCount: number;
+};
+
 const saveBackupManifestSchema = z.object({
   backupType: z.literal('minecraft-save'),
   versionId: z.string().min(1),
@@ -156,6 +163,67 @@ export async function createSaveBackup(options: {
   const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
   await writeStreamingZip(backupPath, manifestJson, summary.files);
   return { backupPath, manifest };
+}
+
+export async function autoBackupLatestSaveOnLaunch(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  backupDir: string;
+  maxKeep?: number;
+  now?: () => string;
+}): Promise<AutoBackupSaveResult> {
+  const saves = await listSaves({
+    minecraftRoot: options.minecraftRoot,
+    versionId: options.versionId,
+    gameDirectory: options.gameDirectory
+  });
+  const latest = saves[0];
+  if (!latest) return { backedUp: false, prunedCount: 0 };
+
+  const createdAt = options.now?.() ?? new Date().toISOString();
+  const timestamp = formatTimestamp(createdAt);
+  const instanceKey = sanitizeFilePart(options.versionId);
+  const prefix = `autosave-${instanceKey}-`;
+  const backupPath = path.join(
+    options.backupDir,
+    `${prefix}${sanitizeFilePart(latest.folderName)}-${timestamp}.zip`
+  );
+  const summary = await collectDirectoryFileSpecs(latest.savePath, 'save');
+  const manifest: SaveBackupManifest = saveBackupManifestSchema.parse({
+    backupType: 'minecraft-save',
+    versionId: options.versionId,
+    saveFolderName: latest.folderName,
+    createdAt,
+    fileCount: summary.fileCount,
+    sizeBytes: summary.sizeBytes
+  });
+  const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
+  await writeStreamingZip(backupPath, manifestJson, summary.files);
+
+  const maxKeep = Math.max(1, options.maxKeep ?? 5);
+  let prunedCount = 0;
+  try {
+    const entries = await fs.readdir(options.backupDir, { withFileTypes: true });
+    const matching = entries
+      .filter((entry) => entry.isFile() && entry.name.startsWith(prefix) && entry.name.endsWith('.zip'))
+      .map((entry) => entry.name)
+      .sort((a, b) => b.localeCompare(a));
+    const toDelete = matching.slice(maxKeep);
+    for (const name of toDelete) {
+      await fs.rm(path.join(options.backupDir, name), { force: true }).catch(() => undefined);
+      prunedCount += 1;
+    }
+  } catch {
+    /* ignore pruning failures */
+  }
+
+  return {
+    backedUp: true,
+    saveName: latest.folderName,
+    backupPath,
+    prunedCount
+  };
 }
 
 export async function restoreSaveBackup(options: {

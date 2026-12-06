@@ -16,6 +16,9 @@ import { formatErrorMessage } from '../errors.js';
 import { formatCount, formatIsoDate, loaderLabel, sanitizeInstanceId, shortPath } from '../format.js';
 import type { QueuedContentInstall } from '../hooks/useCraftDeck.js';
 import { ContentDetailView } from './ContentDetailView.js';
+import { cachedSearches, clearDownloadViewCaches, type CachedSearchPage } from './downloadSearchCache.js';
+
+export { clearDownloadViewCaches };
 
 type Loader = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt';
 export type SearchKind = 'mod' | 'modpack' | 'shader' | 'resourcepack' | 'datapack';
@@ -61,16 +64,6 @@ const VISUAL_CATEGORIES: Array<{ id: string; label: string }> = [
   { id: 'optimization', label: '性能优化' }
 ];
 
-type CachedSearchPage = {
-  projects: ContentProject[];
-  total: number;
-  modrinthOffset?: number;
-  curseforgeOffset?: number;
-  modrinthExhausted?: boolean;
-  curseforgeExhausted?: boolean;
-  emittedKeys?: string[];
-};
-
 const KIND_LABELS: Record<SearchKind, string> = {
   mod: '模组',
   modpack: '整合包',
@@ -91,11 +84,6 @@ const KIND_PLACEHOLDERS: Record<SearchKind, string> = {
 let cachedCatalog: GameVersionCatalog | null = null;
 let rememberedDownloadTab: 'game' | 'content' | null = null;
 const cachedLoaders = new Map<string, string[]>();
-const cachedSearches = new Map<string, CachedSearchPage>();
-
-export function clearDownloadViewCaches(): void {
-  cachedSearches.clear();
-}
 
 function instanceLabel(item: LauncherVersionInfo, metadata?: Record<string, InstanceMetadata>): string {
   return metadata?.[item.versionId]?.displayName?.trim() || item.versionName || item.versionId;

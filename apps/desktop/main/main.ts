@@ -66,10 +66,15 @@ const desktopDistRoot = path.resolve(mainDir, '..');
 const appRoot = path.resolve(desktopDistRoot, '..', '..', '..');
 
 function resolveAppIconPath(): string | undefined {
-  const candidates = [
-    path.join(appRoot, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
-    path.join(appRoot, 'assets', 'icon.png')
-  ];
+  const unpackedRoot = appRoot.replace(/app\.asar([\\/]?)$/i, 'app.asar.unpacked$1');
+  const roots = unpackedRoot !== appRoot ? [unpackedRoot, appRoot] : [appRoot];
+  const candidates: string[] = [];
+  for (const root of roots) {
+    if (process.platform === 'win32') {
+      candidates.push(path.join(root, 'assets', 'icon.ico'));
+    }
+    candidates.push(path.join(root, 'assets', 'icon.png'));
+  }
   return candidates.find((candidate) => fsSync.existsSync(candidate));
 }
 

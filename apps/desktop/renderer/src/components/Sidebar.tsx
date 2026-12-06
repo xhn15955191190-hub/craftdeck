@@ -20,6 +20,7 @@ export function Sidebar({
   instanceCount,
   instances = [],
   metadata = {},
+  covers = {},
   selectedVersionId,
   launchStatus,
   launching = false,
@@ -36,6 +37,7 @@ export function Sidebar({
   instanceCount?: number;
   instances?: LauncherVersionInfo[];
   metadata?: Record<string, InstanceMetadata>;
+  covers?: Record<string, string>;
   selectedVersionId?: string;
   launchStatus?: MinecraftLauncherSnapshot;
   launching?: boolean;
@@ -121,7 +123,11 @@ export function Sidebar({
                     title={`${name} · ${loaderLabel(inst.loaderType)} ${inst.minecraftVersion}`}
                     onClick={() => onQuickSelectInstance?.(inst.versionId)}
                   >
-                    <span className={`cd-dot ${isSelected ? 'cd-dot--accent' : inst.missing.length > 0 ? 'cd-dot--negative' : ''}`} />
+                    {covers[inst.versionId] ? (
+                      <img src={covers[inst.versionId]} alt="" className="cd-cover-avatar cd-cover-avatar--xs" />
+                    ) : (
+                      <span className={`cd-dot ${isSelected ? 'cd-dot--accent' : inst.missing.length > 0 ? 'cd-dot--negative' : ''}`} />
+                    )}
                     <span style={{ minWidth: 0, flex: 1 }}>
                       <span className="cd-side-inst-name truncate" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                         <span className="truncate">{name}</span>

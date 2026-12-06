@@ -24,6 +24,17 @@ export type ConfigBackupResult = {
   backupPath: string;
 };
 
+export type ConfigEditData = ConfigFileInfo & {
+  content: string;
+};
+
+export type ConfigSaveResult = {
+  relativePath: string;
+  backupPath: string;
+  sizeBytes: number;
+  modifiedAt: string;
+};
+
 export type ConfigExplainInput = {
   relativePath: string;
   prompt: string;
@@ -95,6 +106,76 @@ export async function backupConfigFile(options: {
   await fs.mkdir(options.backupDir, { recursive: true });
   await fs.copyFile(filePath, backupPath);
   return { relativePath, backupPath };
+}
+
+const MAX_EDIT_CONFIG_BYTES = 512 * 1024;
+
+export async function readConfigFileForEdit(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  relativePath: string;
+}): Promise<ConfigEditData> {
+  const versionPath = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
+  const relativePath = validateConfigRelativePath(options.relativePath);
+  const filePath = resolveConfigFilePath(versionPath, relativePath);
+  const stat = await fs.stat(filePath);
+  if (!stat.isFile()) throw new Error('config path must point to a file');
+  if (stat.size > MAX_EDIT_CONFIG_BYTES) {
+    throw new Error('该配置文件超过 512 KB，请使用外部编辑器打开修改。');
+  }
+  const raw = await fs.readFile(filePath, 'utf8');
+  return {
+    relativePath,
+    filePath,
+    extension: path.extname(relativePath).toLowerCase(),
+    sizeBytes: stat.size,
+    modifiedAt: stat.mtime.toISOString(),
+    hasSensitiveFields: hasSensitiveFields(raw),
+    content: raw
+  };
+}
+
+export async function saveConfigFile(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  relativePath: string;
+  content: string;
+  backupDir: string;
+  now?: () => string;
+}): Promise<ConfigSaveResult> {
+  if (Buffer.byteLength(options.content, 'utf8') > MAX_EDIT_CONFIG_BYTES) {
+    throw new Error('配置文件内容超过 512 KB 限制，已阻止写入。');
+  }
+  const versionPath = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
+  const relativePath = validateConfigRelativePath(options.relativePath);
+  const filePath = resolveConfigFilePath(versionPath, relativePath);
+  const stat = await fs.stat(filePath);
+  if (!stat.isFile()) throw new Error('config path must point to a file');
+  const backup = await backupConfigFile({
+    minecraftRoot: options.minecraftRoot,
+    versionId: options.versionId,
+    gameDirectory: options.gameDirectory,
+    relativePath,
+    backupDir: options.backupDir,
+    now: options.now
+  });
+  const tmpPath = `${filePath}.craftdeck-tmp-${Date.now()}`;
+  try {
+    await fs.writeFile(tmpPath, options.content, 'utf8');
+    await fs.rename(tmpPath, filePath);
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  const nextStat = await fs.stat(filePath);
+  return {
+    relativePath,
+    backupPath: backup.backupPath,
+    sizeBytes: nextStat.size,
+    modifiedAt: nextStat.mtime.toISOString()
+  };
 }
 
 export function redactConfigText(text: string): string {

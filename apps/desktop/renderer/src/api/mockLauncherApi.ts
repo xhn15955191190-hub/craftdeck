@@ -94,6 +94,7 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     lastPlayedAt,
     totalPlaytimeSeconds: 0,
     favorite: false,
+    autoBackupSaveOnLaunch: false,
     customJavaPath: '',
     customJvmArgs: '',
     linkedModpackKnowledgeId: '',
@@ -453,6 +454,17 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         packagePath: `C:\\Games\\CraftDeck\\diagnostics\\diag-${versionId}.zip`,
         fileName: `diag-${versionId}.zip`,
         includedFiles: ['summary.json', 'latest.log', 'mods.json']
+      }),
+      discoverRoots: async () => [
+        { path: 'C:\\Users\\Demo\\AppData\\Roaming\\.minecraft', sourceLabel: '官方启动器 / 通用目录', versionCount: 3, saveCount: 2, isCurrent: false }
+      ],
+      recommendMemory: async ({ isModpack, modCount = 0 } = {}) => ({
+        profile: !isModpack ? 'vanilla' : modCount >= 150 ? 'large_modpack' : 'small_modpack',
+        systemMemoryMb: 16384,
+        maxAllowedMb: 12288,
+        recommendedMinMb: isModpack ? 1024 : 512,
+        recommendedMaxMb: !isModpack ? 4096 : modCount >= 150 ? 8192 : 6144,
+        notes: ['原版建议 2G-4G，整合包建议 4G-8G。']
       })
     },
     instances: {
@@ -513,6 +525,46 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         truncated: false
       }),
       backupConfig: async ({ relativePath }) => ({ relativePath, backupPath: `C:\\backups\\${relativePath.replace(/\//g, '_')}` }),
+      readConfigForEdit: async ({ relativePath }) => ({
+        relativePath,
+        filePath: `C:\\${relativePath}`,
+        extension: '.json',
+        sizeBytes: 1840,
+        modifiedAt: daysAgo(1),
+        hasSensitiveFields: false,
+        content: '{\n  "quality": {\n    "weather_quality": "DEFAULT"\n  }\n}\n'
+      }),
+      saveConfig: async ({ relativePath, content }) => ({
+        relativePath,
+        backupPath: `C:\\backups\\${relativePath.replace(/\//g, '_')}`,
+        sizeBytes: content.length,
+        modifiedAt: new Date().toISOString()
+      }),
+      readGameOptions: async () => ({
+        exists: true,
+        lang: 'zh_cn',
+        renderDistance: 12,
+        maxFps: 120,
+        fovDegrees: 70,
+        fullscreen: false,
+        skipTutorial: true,
+        rawKeysCount: 42
+      }),
+      saveGameOptions: async ({ patch }) => ({
+        exists: true,
+        lang: patch.lang ?? 'zh_cn',
+        renderDistance: patch.renderDistance ?? 12,
+        maxFps: patch.maxFps ?? 120,
+        fovDegrees: patch.fovDegrees ?? 70,
+        fullscreen: patch.fullscreen ?? false,
+        skipTutorial: patch.skipTutorial ?? true,
+        rawKeysCount: 42
+      }),
+      ensureChineseLanguage: async () => ({ applied: true, lang: 'zh_cn' }),
+      readAllCovers: async () => ({}),
+      setCover: async ({ versionId }) => ({ coverPath: `C:\\covers\\${versionId}.png`, dataUrl: '' }),
+      setCoverFromScreenshot: async ({ versionId }) => ({ coverPath: `C:\\covers\\${versionId}.png`, dataUrl: '' }),
+      clearCover: async () => ({ cleared: true }),
       listSaves: async () => [
         { saveName: '生存一周目', savePath: 'C:\\saves\\生存一周目', levelName: '生存一周目', lastPlayed: daysAgo(0, 20), sizeBytes: 182_400_000 },
         { saveName: '红石实验', savePath: 'C:\\saves\\红石实验', levelName: '红石实验', lastPlayed: daysAgo(6), sizeBytes: 24_100_000 },
@@ -627,6 +679,30 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         hasUpdate: false,
         checkedAt: new Date().toISOString()
       })
+    },
+    storage: {
+      analyze: async () => ({
+        totalBytes: 420_000_000,
+        modsBytes: 128_000_000,
+        savesBytes: 221_000_000,
+        logsBytes: 14_000_000,
+        trashBytes: 18_500_000,
+        screenshotsBytes: 8_500_000,
+        backupsBytes: 30_000_000,
+        perInstance: [
+          {
+            versionId: 'Fabric 1.20.1',
+            gameDir: 'C:\\Games\\CraftDeck\\.minecraft\\versions\\Fabric 1.20.1',
+            modsBytes: 48_000_000,
+            savesBytes: 182_000_000,
+            logsBytes: 6_000_000,
+            trashBytes: 12_000_000,
+            screenshotsBytes: 5_000_000,
+            totalBytes: 253_000_000
+          }
+        ]
+      }),
+      clean: async ({ target }) => ({ target, deletedFiles: 4, freedBytes: 12_400_000 })
     }
   };
 }

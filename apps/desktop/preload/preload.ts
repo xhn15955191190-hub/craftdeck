@@ -110,7 +110,13 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     listCrashReports: (payload: unknown) => invoke('launcher:crashReports:list', payload),
     readCrashReport: (payload: unknown) => invoke('launcher:crashReports:read', payload),
     analyzeCrash: (payload?: unknown) => invoke('launcher:diagnostics:analyze', payload),
-    exportDiagnostics: (payload: unknown) => invoke('launcher:diagnostics:exportGame', payload)
+    exportDiagnostics: (payload: unknown) => invoke('launcher:diagnostics:exportGame', payload),
+    discoverRoots: (payload?: unknown) => invoke('launcher:roots:discover', payload),
+    recommendMemory: (payload?: unknown) => invoke('launcher:memory:recommend', payload)
+  },
+  storage: {
+    analyze: (payload?: unknown) => invoke('launcher:storage:analyze', payload),
+    clean: (payload: unknown) => invoke('launcher:storage:clean', payload)
   },
   instances: {
     readMetadata: () => invoke('launcher:instances:metadata:read'),
@@ -139,7 +145,16 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     backupShaderPack: (payload: unknown) => invoke('launcher:shaderPacks:backup', payload),
     listConfigs: (payload: unknown) => invoke('launcher:configs:list', payload),
     previewConfig: (payload: unknown) => invoke('launcher:configs:preview', payload),
+    readConfigForEdit: (payload: unknown) => invoke('launcher:configs:readForEdit', payload),
+    saveConfig: (payload: unknown) => invoke('launcher:configs:save', payload),
     backupConfig: (payload: unknown) => invoke('launcher:configs:backup', payload),
+    readGameOptions: (payload: unknown) => invoke('launcher:gameOptions:read', payload),
+    saveGameOptions: (payload: unknown) => invoke('launcher:gameOptions:save', payload),
+    ensureChineseLanguage: (payload: unknown) => invoke('launcher:gameOptions:ensureChinese', payload),
+    readAllCovers: (payload?: unknown) => invoke('launcher:instances:cover:readAll', payload),
+    setCover: (payload: unknown) => invoke('launcher:instances:cover:set', payload),
+    setCoverFromScreenshot: (payload: unknown) => invoke('launcher:instances:cover:setFromScreenshot', payload),
+    clearCover: (payload: unknown) => invoke('launcher:instances:cover:clear', payload),
     listSaves: (payload: unknown) => invoke('launcher:saves:list', payload),
     copySave: (payload: unknown) => invoke('launcher:saves:copy', payload),
     trashSave: (payload: unknown) => invoke('launcher:saves:trash', payload),

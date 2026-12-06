@@ -731,7 +731,9 @@ h2.cd-section-title {
 /* Underline tabs */
 .cd-tabs {
   display: flex;
-  gap: 24px;
+  flex-wrap: wrap;
+  column-gap: 24px;
+  row-gap: 4px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -2114,6 +2116,80 @@ button.cd-readiness-cell:hover {
   gap: 8px;
   padding: 8px 10px;
   border-top: 1px solid var(--border);
+}
+
+/* ---------- Config Editor, Covers & Tags ---------- */
+
+.cd-config-editor {
+  width: 100%;
+  min-height: 360px;
+  max-height: 460px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.cd-config-editor:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.cd-cover-avatar {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  object-fit: cover;
+  display: block;
+}
+
+.cd-cover-avatar--sm {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.cd-cover-avatar--xs {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+
+.cd-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cd-tag-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.cd-tag-chip button:hover {
+  color: var(--ink);
 }
 
 @media (max-width: 860px) {

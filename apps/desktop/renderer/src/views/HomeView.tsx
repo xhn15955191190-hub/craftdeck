@@ -23,6 +23,7 @@ import type {
   PreLaunchHealthCheckResult
 } from '../../../../../src/launcher/preLaunchHealthCheck.js';
 import type { FavoriteServer, ServerPingResult } from '../../../../../src/launcher/serverListManager.js';
+import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
 import type { CraftDeckApi, ModListEntry, NavTabId, SaveEntry } from '../api/launcherApi.js';
 import { Badge, Button, Dot, EmptyState, Segment, ToggleSwitch, type Tone } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
@@ -57,10 +58,12 @@ export function HomeView({
   accounts,
   javaRuntimes = [],
   metadata = {},
+  covers = {},
   onSelectInstance,
   onNavigate,
   onOpenInstanceDetail,
   onPickRoot,
+  onSelectRootPath,
   onOpenAccountDrawer,
   onOpenLiveLogs,
   onNotify,
@@ -74,10 +77,12 @@ export function HomeView({
   accounts?: LauncherAccountCatalog | null;
   javaRuntimes?: JavaRuntimeInfo[];
   metadata?: Record<string, InstanceMetadata>;
+  covers?: Record<string, string>;
   onSelectInstance: (versionId: string) => Promise<void>;
   onNavigate: (tab: NavTabId) => void;
   onOpenInstanceDetail: (versionId: string, initialTab?: DetailTab) => void;
   onPickRoot?: () => void;
+  onSelectRootPath?: (dir: string) => Promise<void>;
   onOpenAccountDrawer?: () => void;
   onOpenLiveLogs?: () => void;
   onNotify: (msg: string) => void;
@@ -95,8 +100,23 @@ export function HomeView({
   const [addServerOpen, setAddServerOpen] = useState(false);
   const [newServerName, setNewServerName] = useState('');
   const [newServerAddr, setNewServerAddr] = useState('');
+  const [discoveredRoots, setDiscoveredRoots] = useState<DiscoveredMinecraftRoot[]>([]);
 
   const selected = instances.find((item) => item.versionId === settings.selectedVersionId) ?? instances[0];
+
+  useEffect(() => {
+    if (selected || !api.launcher.discoverRoots) {
+      setDiscoveredRoots([]);
+      return;
+    }
+    let live = true;
+    void api.launcher.discoverRoots({ currentRoot: settings.minecraftRoot })
+      .then((list) => {
+        if (live) setDiscoveredRoots(list.filter((r) => !r.isCurrent && r.versionCount > 0));
+      })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [api, selected, settings.minecraftRoot]);
   const isRunning = launchStatus.status === 'running';
   const activeAccount = accounts?.activeAccountId
     ? accounts.accounts.find((a) => a.id === accounts.activeAccountId)
@@ -206,6 +226,32 @@ export function HomeView({
             </div>
           </div>
         </section>
+
+        {discoveredRoots.length > 0 && onSelectRootPath && (
+          <section className="cd-panel" aria-label="自动发现已有游戏目录" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="cd-panel-head" style={{ margin: 0 }}>
+              <div>
+                <h2 className="cd-section-title">发现电脑上已有的 Minecraft 目录</h2>
+                <p className="cd-subline" style={{ margin: '2px 0 0' }}>检测到官方启动器 / HMCL / PCL2 的游戏目录，一键接入即可继续游玩现有版本与存档。</p>
+              </div>
+            </div>
+            <div className="cd-rows">
+              {discoveredRoots.map((r) => (
+                <div key={r.path} className="cd-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="cd-cell-title truncate">{r.sourceLabel}</div>
+                    <div className="cd-cell-sub code truncate" title={r.path}>
+                      {r.path} · {r.versionCount} 个版本 · {r.saveCount} 个存档
+                    </div>
+                  </div>
+                  <Button size="sm" variant="accent" onClick={() => void onSelectRootPath(r.path)}>
+                    使用此目录
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         <EmptyState
           title="安装第一个游戏版本"
@@ -413,9 +459,18 @@ export function HomeView({
       <section className="cd-cockpit" aria-label="启动台">
         <div className="cd-cockpit-main">
           <div className="cd-cockpit-id">
-            <div className="cd-cockpit-icon" aria-hidden="true">
-              {selectedName.slice(0, 1).toUpperCase()}
-            </div>
+            {covers[selected.versionId] ? (
+              <img
+                src={covers[selected.versionId]}
+                alt={selectedName}
+                className="cd-cockpit-icon"
+                style={{ objectFit: 'cover', padding: 0 }}
+              />
+            ) : (
+              <div className="cd-cockpit-icon" aria-hidden="true">
+                {selectedName.slice(0, 1).toUpperCase()}
+              </div>
+            )}
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <h1 className="cd-title truncate">{selectedName}</h1>

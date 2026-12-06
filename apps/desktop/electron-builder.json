@@ -1,7 +1,11 @@
 {
   "appId": "local.craftdeck.launcher",
   "productName": "CraftDeck",
-  "asar": false,
+  "asar": true,
+  "asarUnpack": [
+    "assets/**",
+    "licenses/**"
+  ],
   "npmRebuild": false,
   "nodeGypRebuild": false,
   "buildDependenciesFromSource": false,
