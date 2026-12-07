@@ -3,6 +3,7 @@ import path from 'node:path';
 import { ZipReader, type FileEntry } from '@zip.js/zip.js/index-native.js';
 import { NodeRandomAccessReader } from '../localization/nodeRandomAccessReader.js';
 import type { ParsedMinecraftVersion } from './launcherSchemas.js';
+import { isNonSymlinkRealpathEquivalent } from './pathSecurity.js';
 
 class NativeReader extends NodeRandomAccessReader {
   private readBytes = 0;
@@ -31,7 +32,7 @@ export async function extractVersionNatives(options: {
     const source = path.resolve(root, archive.path);
     if (!isChild(root, source)) throw new Error('NATIVE_ARCHIVE_PATH_INVALID');
     const sourceStat = await fs.lstat(source);
-    if (!sourceStat.isFile() || sourceStat.isSymbolicLink() || !samePath(await fs.realpath(source), source)) throw new Error('NATIVE_ARCHIVE_NOT_REGULAR');
+    if (!sourceStat.isFile() || sourceStat.isSymbolicLink() || !(await isNonSymlinkRealpathEquivalent(source, await fs.realpath(source)))) throw new Error('NATIVE_ARCHIVE_NOT_REGULAR');
     const reader = new NativeReader(source);
     const zip = new ZipReader(reader, { useWebWorkers: false, checkSignature: true, checkOverlappingEntry: true, signal: options.signal });
     try {

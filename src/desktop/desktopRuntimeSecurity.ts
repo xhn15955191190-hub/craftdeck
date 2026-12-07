@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isNonSymlinkRealpathEquivalent } from '../launcher/pathSecurity.js';
 import { pathToFileURL } from 'node:url';
 
 export type DesktopRendererRoute = 'main' | 'pet';
@@ -82,7 +83,7 @@ export async function resolveTrustedRuntimeFile(input: {
   }
 
   if (
-    !samePath(lexicalCandidate, canonicalCandidate)
+    !(await isNonSymlinkRealpathEquivalent(lexicalCandidate, canonicalCandidate))
     || !isStrictChildPath(canonicalRoot, canonicalCandidate)
   ) {
     throw securityError(input.unsafeCode);
@@ -226,7 +227,7 @@ async function resolveTrustedRoot(lexicalRoot: string): Promise<string> {
     throw securityError('RUNTIME_ROOT_UNTRUSTED');
   }
 
-  if (!samePath(lexicalRoot, canonicalRoot)) {
+  if (!(await isNonSymlinkRealpathEquivalent(lexicalRoot, canonicalRoot))) {
     throw securityError('RUNTIME_ROOT_UNTRUSTED');
   }
   return canonicalRoot;

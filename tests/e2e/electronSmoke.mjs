@@ -38,12 +38,13 @@ async function resolveLaunchConfig(tempUserDataDir) {
     path.join(repoRoot, 'release', 'dist', 'win-unpacked', 'CraftDeck.exe'),
     path.join(repoRoot, 'release', 'win-unpacked', 'CraftDeck.exe')
   ];
+  const ciFlags = process.env.CI ? ['--disable-gpu', '--no-sandbox'] : [];
   for (const exe of candidates) {
     if (await exists(exe)) {
       return {
         label: path.relative(repoRoot, exe),
         executablePath: exe,
-        args: [`--user-data-dir=${tempUserDataDir}`]
+        args: [`--user-data-dir=${tempUserDataDir}`, ...ciFlags]
       };
     }
   }
@@ -51,7 +52,7 @@ async function resolveLaunchConfig(tempUserDataDir) {
   if (await exists(mainJs)) {
     return {
       label: 'electron dist-desktop/apps/desktop/main/main.js',
-      args: [mainJs, `--user-data-dir=${tempUserDataDir}`]
+      args: [mainJs, `--user-data-dir=${tempUserDataDir}`, ...ciFlags]
     };
   }
   throw new Error('No packaged CraftDeck.exe or built dist-desktop main.js found. Run npm run desktop:build first.');

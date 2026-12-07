@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isNonSymlinkRealpathEquivalent } from './pathSecurity.js';
 import { parseLauncherInstanceId } from './launcherInstanceSchemas.js';
 
 const MAX_VERSION_JSON_BYTES = 2 * 1024 * 1024;
@@ -94,7 +95,7 @@ export async function readTrustedMinecraftVersionJson(
     const rootStats = await fs.lstat(requestedRoot);
     if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) throw metadataInvalid();
     const realRoot = await fs.realpath(requestedRoot);
-    if (!samePath(requestedRoot, realRoot)) throw metadataInvalid();
+    if (!(await isNonSymlinkRealpathEquivalent(requestedRoot, realRoot))) throw metadataInvalid();
 
     const versionPath = path.join(realRoot, 'versions', trustedVersionId);
     if (!isStrictChild(realRoot, versionPath)) throw metadataInvalid();

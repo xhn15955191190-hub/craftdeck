@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { redactSensitiveText } from '../src/desktop/appConfig.js';
+import { isNonSymlinkRealpathEquivalent } from '../src/launcher/pathSecurity.js';
+import { assertRegularDirectory } from '../src/launcher/content/contentHttp.js';
 import { readBackupArchiveEntries, writeZipArchive } from '../src/desktop/backupService.js';
 import { resolveStableLauncherPath } from '../src/desktop/launcherShortcutMigration.js';
 import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
@@ -1272,5 +1274,17 @@ describe('CraftDeck core architecture & decoupling', () => {
       repoSlug: 'demo/craftdeck',
       fetcher: vi.fn(async () => new Response('<html>404</html>'.repeat(100), { status: 200 })) as unknown as typeof fetch
     })).rejects.toThrow('MZ');
+
+    // 10. Path security: allows canonical & win32 8.3 short paths while strictly blocking junctions/symlinks
+    const regularDir = path.join(tmp, 'regular-dir');
+    await fs.mkdir(regularDir, { recursive: true });
+    const regularReal = await fs.realpath(regularDir);
+    expect(await isNonSymlinkRealpathEquivalent(regularDir, regularReal)).toBe(true);
+    expect(await assertRegularDirectory(regularDir)).toBe(regularReal);
+
+    const junctionLink = path.join(tmp, 'dir~1-link');
+    await fs.symlink(regularReal, junctionLink, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(await isNonSymlinkRealpathEquivalent(junctionLink, regularReal)).toBe(false);
+    await expect(assertRegularDirectory(junctionLink)).rejects.toThrow('常规目录');
   });
 });

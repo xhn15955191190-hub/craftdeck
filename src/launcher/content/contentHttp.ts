@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { isNonSymlinkRealpathEquivalent } from '../pathSecurity.js';
 import { downloadToPartFile } from '../resumableHttpDownload.js';
 import { createReadStream } from 'node:fs';
 import type { ContentFile } from '../../desktop/launcherContentSchemas.js';
@@ -121,8 +122,10 @@ export async function assertRegularDirectory(directory: string): Promise<string>
   if (!path.isAbsolute(directory) || /^[\\/]{2}/.test(directory)) throw new ContentError('content_directory_invalid', '请选择本机绝对目录。');
   const target = path.resolve(directory); const stat = await fs.lstat(target);
   const actual = await fs.realpath(target);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || actual.toLowerCase() !== target.toLowerCase()) throw new ContentError('content_directory_invalid', '请选择本机常规目录。');
-  return target;
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !(await isNonSymlinkRealpathEquivalent(target, actual))) {
+    throw new ContentError('content_directory_invalid', '请选择本机常规目录。');
+  }
+  return actual;
 }
 export async function resolveContentTarget(root: string, relative: string, createParents = false): Promise<string> {
   const normalized = safeRelativeContentPath(relative); const rootPath = await assertRegularDirectory(root);
