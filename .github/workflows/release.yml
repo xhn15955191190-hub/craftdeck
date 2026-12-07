@@ -43,7 +43,7 @@ jobs:
         run: npm run desktop:build
 
       - name: Package Windows NSIS installer
-        run: npx electron-builder --config apps/desktop/electron-builder.json -c.directories.output=release/dist
+        run: npx electron-builder --config apps/desktop/electron-builder.json --publish never '-c.directories.output=release/dist'
 
       - name: Run packaged Electron E2E smoke test
         run: npm run test:e2e
