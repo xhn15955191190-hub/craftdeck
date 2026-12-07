@@ -169,7 +169,8 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       selectDirectory: async () => settings.minecraftRoot,
       selectFile: async () => null,
       selectSaveMrpack: async (name) => `C:\\Users\\Demo\\Desktop\\${name || 'modpack'}.mrpack`,
-      selectSaveZip: async (name) => `C:\\Users\\Demo\\Desktop\\${name || 'craftdeck-config'}.zip`
+      selectSaveZip: async (name) => `C:\\Users\\Demo\\Desktop\\${name || 'craftdeck-config'}.zip`,
+      selectSaveBat: async (name) => `C:\\Users\\Demo\\Desktop\\${name || 'launch'}.bat`
     },
     openExternalHttps: async () => ({ ok: true }),
     settings: {
@@ -474,7 +475,15 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         { id: 'modrinth', label: 'Modrinth 官方', role: 'content', ok: true, latencyMs: 264, statusCode: 200 }
       ],
       exportConfigBundle: async ({ outputPath }) => ({ outputPath, includedFiles: ['launcher-settings.json', 'favorite-servers.json'] }),
-      importConfigBundle: async () => ({ restoredFiles: ['launcher-settings.json', 'favorite-servers.json'], exportedAt: new Date().toISOString() })
+      importConfigBundle: async () => ({ restoredFiles: ['launcher-settings.json', 'favorite-servers.json'], exportedAt: new Date().toISOString() }),
+      classifyDropFiles: async ({ filePaths }) => filePaths.map((filePath) => ({
+        filePath,
+        fileName: filePath.split(/[\\/]/).pop() || filePath,
+        sizeBytes: 1024 * 512,
+        kind: filePath.endsWith('.mrpack') ? 'modpack' : filePath.endsWith('.jar') ? 'mod' : 'resourcepack',
+        detail: '示例文件'
+      })),
+      processStats: async () => null
     },
     instances: {
       readMetadata: async () => ({ instances: { ...metadata } }),
@@ -520,6 +529,7 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       deleteModPreset: async () => [],
       listResourcePacks: async () => [],
       toggleResourcePack: async () => ({}),
+      reorderResourcePack: async () => ({}),
       listShaderPacks: async () => [],
       toggleShaderPack: async () => ({}),
       listConfigs: async () => [
@@ -586,9 +596,13 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       trashSave: async ({ saveName }) => ({ saveName, trashPath: `C:\\trash\\${saveName}` }),
       backupSave: async () => ({ backupPath: 'C:\\backups\\world.zip' }),
       restoreSave: async ({ restoreSaveName }) => ({ saveName: restoreSaveName || 'Restored World', savePath: 'C:\\saves\\Restored World' }),
+      importWorldZip: async ({ worldName }) => ({ saveName: worldName || 'ImportedWorld', savePath: 'C:\\saves\\ImportedWorld' }),
+      exportWorldZip: async ({ outputPath }) => ({ outputPath, fileCount: 12, sizeBytes: 4_200_000 }),
       listDatapacks: async () => [],
       toggleDatapack: async () => ({}),
       trashDatapack: async () => ({}),
+      importLocalDatapack: async ({ filePath }) => ({ fileName: filePath.split(/[\\/]/).pop() || 'dp.zip', destPath: 'C:\\datapacks\\dp.zip' }),
+      exportBat: async ({ outputPath }) => ({ outputPath, missingCount: 0 }),
       listScreenshots: async () => [],
       readScreenshot: async ({ fileName }) => ({ fileName, dataUrl: '', sizeBytes: 0 }),
       copyScreenshot: async () => ({ copied: true }),

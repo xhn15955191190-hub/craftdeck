@@ -25,7 +25,8 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     selectDirectory: () => invoke('dialog:selectDirectory'),
     selectFile: (filters?: Array<{ name: string; extensions: string[] }>) => invoke('dialog:selectFile', filters),
     selectSaveMrpack: (suggestedName?: string) => invoke('dialog:selectSaveMrpack', suggestedName),
-    selectSaveZip: (suggestedName?: string) => invoke('dialog:selectSaveZip', suggestedName)
+    selectSaveZip: (suggestedName?: string) => invoke('dialog:selectSaveZip', suggestedName),
+    selectSaveBat: (suggestedName?: string) => invoke('dialog:selectSaveBat', suggestedName)
   },
   openExternalHttps: (url: string) => invoke('desktop:external-link:open', { url }),
   getPathForFile: (file: File) => {
@@ -116,7 +117,9 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     recommendMemory: (payload?: unknown) => invoke('launcher:memory:recommend', payload),
     speedTest: () => invoke('launcher:network:speedTest'),
     exportConfigBundle: (payload: unknown) => invoke('launcher:configBundle:export', payload),
-    importConfigBundle: (payload: unknown) => invoke('launcher:configBundle:import', payload)
+    importConfigBundle: (payload: unknown) => invoke('launcher:configBundle:import', payload),
+    classifyDropFiles: (payload: unknown) => invoke('launcher:smartDrop:classify', payload),
+    processStats: () => invoke('launcher:runtime:processStats')
   },
   storage: {
     analyze: (payload?: unknown) => invoke('launcher:storage:analyze', payload),
@@ -146,6 +149,7 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     deleteModPreset: (payload: unknown) => invoke('launcher:modPresets:delete', payload),
     listResourcePacks: (payload: unknown) => invoke('launcher:resourcePacks:list', payload),
     toggleResourcePack: (payload: unknown) => invoke('launcher:resourcePacks:toggle', payload),
+    reorderResourcePack: (payload: unknown) => invoke('launcher:resourcePacks:reorder', payload),
     backupResourcePack: (payload: unknown) => invoke('launcher:resourcePacks:backup', payload),
     listShaderPacks: (payload: unknown) => invoke('launcher:shaderPacks:list', payload),
     toggleShaderPack: (payload: unknown) => invoke('launcher:shaderPacks:toggle', payload),
@@ -167,9 +171,13 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     trashSave: (payload: unknown) => invoke('launcher:saves:trash', payload),
     backupSave: (payload: unknown) => invoke('launcher:saves:backup', payload),
     restoreSave: (payload: unknown) => invoke('launcher:saves:restore', payload),
+    importWorldZip: (payload: unknown) => invoke('launcher:saves:importWorldZip', payload),
+    exportWorldZip: (payload: unknown) => invoke('launcher:saves:exportWorldZip', payload),
     listDatapacks: (payload: unknown) => invoke('launcher:datapacks:list', payload),
     toggleDatapack: (payload: unknown) => invoke('launcher:datapacks:toggle', payload),
     trashDatapack: (payload: unknown) => invoke('launcher:datapacks:trash', payload),
+    importLocalDatapack: (payload: unknown) => invoke('launcher:datapacks:importLocal', payload),
+    exportBat: (payload: unknown) => invoke('launcher:instances:exportBat', payload),
     listScreenshots: (payload: unknown) => invoke('launcher:screenshots:list', payload),
     readScreenshot: (payload: unknown) => invoke('launcher:screenshots:read', payload),
     copyScreenshot: (payload: unknown) => invoke('launcher:screenshots:copy', payload),

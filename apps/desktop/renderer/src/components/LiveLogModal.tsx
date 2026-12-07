@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, MagnifyingGlass, TerminalWindow, Trash, X } from '@phosphor-icons/react';
 import type { MinecraftLauncherSnapshot } from '../../../../../src/launcher/launcherSchemas.js';
+import type { LiveProcessMetrics } from '../../../../../src/launcher/processMetrics.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
+import { formatPlaytime } from '../format.js';
 import { Badge, Button } from './UiPrimitives.js';
 
 type LogLevel = 'all' | 'info' | 'warn' | 'error';
@@ -29,7 +31,27 @@ export function LiveLogModal({
   const [level, setLevel] = useState<LogLevel>('all');
   const [query, setQuery] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
+  const [procStats, setProcStats] = useState<LiveProcessMetrics | null>(null);
   const preRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    if (!open || launchStatus.status !== 'running' || !api.launcher.processStats) {
+      setProcStats(null);
+      return;
+    }
+    let live = true;
+    const poll = () => {
+      void api.launcher.processStats?.()
+        .then((stats) => { if (live) setProcStats(stats); })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = setInterval(poll, 4_000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [open, api, launchStatus.status, launchStatus.pid]);
 
   useEffect(() => {
     if (!open) return;
@@ -117,6 +139,12 @@ export function LiveLogModal({
             <TerminalWindow size={16} />
             <strong>实时运行日志</strong>
             <Badge tone={isRunning ? 'accent' : 'neutral'}>{isRunning ? '游戏运行中' : '未在运行'}</Badge>
+            {isRunning && procStats?.memoryMb && (
+              <Badge>{(procStats.memoryMb / 1024).toFixed(2)} GB RAM</Badge>
+            )}
+            {isRunning && procStats?.uptimeSeconds !== undefined && (
+              <Badge>{formatPlaytime(procStats.uptimeSeconds) || '< 1 分钟'}</Badge>
+            )}
             {counts.error > 0 && <Badge tone="negative">错误 {counts.error}</Badge>}
             {counts.warn > 0 && <Badge tone="warning">警告 {counts.warn}</Badge>}
           </div>

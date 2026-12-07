@@ -20,7 +20,8 @@ import {
   readAllInstanceCoverDataUrls,
   saveInstanceCover
 } from '../../../../src/launcher/instanceCoverManager.js';
-import { updateInstanceMetadata } from '../../../../src/launcher/instanceMetadata.js';
+import { mergeInstanceLaunchSettings } from '../../../../src/launcher/instanceManager.js';
+import { readInstanceMetadataStore, updateInstanceMetadata } from '../../../../src/launcher/instanceMetadata.js';
 import {
   applyGlobalOptionsTemplate,
   readGlobalOptionsTemplateStatus,
@@ -28,13 +29,16 @@ import {
   syncInstanceAssets,
   type SyncCategory
 } from '../../../../src/launcher/instanceSync.js';
+import { discoverJavaRuntimes } from '../../../../src/launcher/javaRuntimeManager.js';
 import { discoverMinecraftRoots } from '../../../../src/launcher/launcherDiscovery.js';
 import {
   exportLauncherConfigBundle,
   importLauncherConfigBundle
 } from '../../../../src/launcher/launcherConfigBackup.js';
 import { readLauncherSettings } from '../../../../src/launcher/launcherSettings.js';
+import { exportLaunchBatScript } from '../../../../src/launcher/launchScriptExporter.js';
 import { scanInstalledMinecraftVersions } from '../../../../src/launcher/minecraftScanner.js';
+import { parseInstalledVersion } from '../../../../src/launcher/versionParser.js';
 import {
   deleteModPreset,
   listModPresets,
@@ -47,8 +51,10 @@ import {
   getAccountSkin,
   saveOfflineSkin
 } from '../../../../src/launcher/playerSkinManager.js';
-import { setResourcePackEnabled } from '../../../../src/launcher/resourcePackManager.js';
-import { suggestMemorySettings } from '../../../../src/launcher/runtimeAdvisor.js';
+import { getProcessMetrics } from '../../../../src/launcher/processMetrics.js';
+import { reorderResourcePack, setResourcePackEnabled } from '../../../../src/launcher/resourcePackManager.js';
+import { pickBestJavaRuntime, suggestMemorySettings } from '../../../../src/launcher/runtimeAdvisor.js';
+import { exportWorldZip, getSavesDir, importWorldZip } from '../../../../src/launcher/saveManager.js';
 import {
   getScreenshotsDir,
   listScreenshots,
@@ -66,6 +72,7 @@ import {
   readInstanceServersDat,
   syncFavoriteServersToInstance
 } from '../../../../src/launcher/serversDatManager.js';
+import { classifyDropFiles } from '../../../../src/launcher/smartDropClassifier.js';
 import {
   analyzeLauncherStorage,
   cleanStorageTarget,
@@ -80,6 +87,7 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     getLiveLogs,
     launcherInstancesPath,
     launcherSettingsPath,
+    minecraftLauncher,
     requireTrustedMainWindowFrame
   } = ctx;
 
@@ -646,6 +654,124 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
       const bundlePath = typeof raw.bundlePath === 'string' ? raw.bundlePath.trim() : '';
       if (!bundlePath) throw new Error('请选择要导入的配置备份文件');
       return importLauncherConfigBundle({ dataDir: desktopPaths.dataDir, bundlePath });
+    });
+  });
+
+  // ---------- Universal Smart Drop Classifier ----------
+  ipcMain.handle('launcher:smartDrop:classify', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const filePaths = Array.isArray(raw.filePaths)
+      ? raw.filePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    return classifyDropFiles(filePaths);
+  });
+
+  // ---------- Third-Party Map ZIP Import / Standard World Export ----------
+  ipcMain.handle('launcher:saves:importWorldZip', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+      const zipPath = typeof raw.zipPath === 'string' ? raw.zipPath.trim() : '';
+      const worldName = typeof raw.worldName === 'string' ? raw.worldName : undefined;
+      if (!zipPath) throw new Error('请选择要导入的地图压缩包 (.zip)');
+      const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+      return importWorldZip({ ...req, gameDirectory, zipPath, worldName });
+    });
+  });
+
+  ipcMain.handle('launcher:saves:exportWorldZip', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+    const saveName = typeof raw.saveName === 'string' ? raw.saveName.trim() : '';
+    const outputPath = typeof raw.outputPath === 'string' ? raw.outputPath.trim() : '';
+    if (!saveName || !outputPath) throw new Error('请指定存档与导出路径');
+    const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+    return exportWorldZip({ ...req, gameDirectory, saveName, outputPath });
+  });
+
+  ipcMain.handle('launcher:datapacks:importLocal', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+      const saveName = typeof raw.saveName === 'string' ? raw.saveName.trim() : '';
+      const filePath = typeof raw.filePath === 'string' ? raw.filePath.trim() : '';
+      if (!saveName || saveName.includes('/') || saveName.includes('\\') || saveName === '.' || saveName === '..') {
+        throw new Error('请选择有效的目标世界存档');
+      }
+      if (!filePath || !filePath.toLowerCase().endsWith('.zip')) {
+        throw new Error('仅支持导入 .zip 格式数据包');
+      }
+      const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+      const dpDir = path.join(getSavesDir(req.minecraftRoot, req.versionId, gameDirectory), saveName, 'datapacks');
+      await fs.mkdir(dpDir, { recursive: true });
+      const destName = path.basename(filePath);
+      const destPath = path.join(dpDir, destName);
+      await fs.copyFile(filePath, destPath);
+      return { fileName: destName, destPath };
+    });
+  });
+
+  // ---------- Resource Pack Priority Reordering ----------
+  ipcMain.handle('launcher:resourcePacks:reorder', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+      const fileName = typeof raw.fileName === 'string' ? raw.fileName : '';
+      const direction = raw.direction === 'up' || raw.direction === 'down' ? raw.direction : null;
+      if (!direction) throw new Error('移动方向无效');
+      const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+      return reorderResourcePack({
+        ...req,
+        gameDirectory,
+        packFileName: fileName,
+        direction,
+        backupDir: desktopPaths.resourcePackBackupsDir
+      });
+    });
+  });
+
+  // ---------- Live Game Process Metrics ----------
+  ipcMain.handle('launcher:runtime:processStats', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    const snap = minecraftLauncher.getSnapshot();
+    if (snap.status !== 'running' || !snap.pid) return null;
+    return getProcessMetrics(snap.pid, snap.startedAt);
+  });
+
+  // ---------- Standalone .bat Launch Script Export ----------
+  ipcMain.handle('launcher:instances:exportBat', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+    const outputPath = typeof raw.outputPath === 'string' ? raw.outputPath.trim() : '';
+    if (!outputPath) throw new Error('请选择脚本保存路径');
+    const settings = await readLauncherSettings(launcherSettingsPath);
+    const metadata = (await readInstanceMetadataStore(launcherInstancesPath)).instances[req.versionId];
+    const version = await parseInstalledVersion(req.minecraftRoot, req.versionId);
+    const managedJava = await fullLauncher.readInstanceManagedJavaPath(req.minecraftRoot, req.versionId);
+    const merged = mergeInstanceLaunchSettings(
+      { ...settings, minecraftRoot: req.minecraftRoot, selectedVersionId: req.versionId },
+      metadata
+    );
+    let javaPath = metadata?.customJavaPath?.trim() || managedJava || merged.javaPath;
+    if (!javaPath) {
+      const discovered = await discoverJavaRuntimes({ minecraftRoot: req.minecraftRoot }).catch(() => []);
+      javaPath = pickBestJavaRuntime(version.minecraftVersion, discovered, version.requiredJavaMajor)?.path ?? '';
+    }
+    if (!javaPath) throw new Error('未检测到可用 Java，无法导出启动脚本');
+    const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+    return exportLaunchBatScript({
+      minecraftRoot: req.minecraftRoot,
+      version,
+      settings: { ...merged, javaPath },
+      gameDirectory,
+      outputPath,
+      instanceLabel: metadata?.displayName?.trim() || req.versionId
     });
   });
 }

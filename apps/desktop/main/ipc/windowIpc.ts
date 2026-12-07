@@ -111,6 +111,21 @@ export function registerWindowIpc(ctx: MainIpcContext): void {
     return res.canceled ? null : (res.filePath ?? null);
   });
 
+  ipcMain.handle('dialog:selectSaveBat', async (event, suggestedName?: string) => {
+    requireTrustedMainWindowFrame(event);
+    const win = ctx.mainWindow;
+    if (!win || win.isDestroyed()) return null;
+    const base = typeof suggestedName === 'string' && suggestedName.trim()
+      ? suggestedName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 80)
+      : 'launch-minecraft';
+    const defaultPath = base.endsWith('.bat') ? base : `${base}.bat`;
+    const res = await dialog.showSaveDialog(win, {
+      defaultPath,
+      filters: [{ name: 'Windows 启动脚本 (.bat)', extensions: ['bat'] }]
+    });
+    return res.canceled ? null : (res.filePath ?? null);
+  });
+
   ipcMain.handle('desktop:external-link:open', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const parsed = openExternalSchema.safeParse(payload);

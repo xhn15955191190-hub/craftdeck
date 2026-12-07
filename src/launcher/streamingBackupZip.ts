@@ -125,6 +125,44 @@ export async function writeStreamingZip(
   }
 }
 
+export async function writePlainStreamingZip(
+  outputPath: string,
+  files: readonly ArchiveFileSpec[]
+): Promise<void> {
+  await fs.mkdir(path.dirname(outputPath), { recursive: true });
+  const tempPath = `${outputPath}.tmp-${process.pid}-${randomUUID()}`;
+  const fileStream = createWriteStream(tempPath, { flags: 'wx' });
+  let streamError: unknown;
+  fileStream.on('error', (error) => {
+    streamError ??= error;
+  });
+  const totalSizeBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
+  const needsArchiveZip64 = totalSizeBytes >= 0xf000_0000 || files.length >= 65_000;
+  try {
+    const writer = new ZipWriter(Writable.toWeb(fileStream) as WritableStream<Uint8Array>, {
+      useWebWorkers: false,
+      zip64: needsArchiveZip64
+    });
+    for (const file of files) {
+      assertSafeArchiveEntryName(file.archiveName);
+      await writer.add(
+        file.archiveName,
+        Readable.toWeb(createReadStream(file.sourcePath)) as ReadableStream<Uint8Array>,
+        { zip64: needsArchiveZip64 || file.sizeBytes >= 0xf000_0000 }
+      );
+    }
+    await writer.close();
+    await finished(fileStream);
+    if (streamError) throw streamError;
+    await fs.rename(tempPath, outputPath);
+  } catch (error) {
+    fileStream.destroy();
+    await finished(fileStream).catch(() => undefined);
+    await fs.rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function withBackupZipEntries<T>(
   backupPath: string,
   handler: (entries: readonly Entry[]) => Promise<T>

@@ -19,6 +19,7 @@ import {
   readZipEntryBuffer,
   resolveInside,
   withBackupZipEntries,
+  writePlainStreamingZip,
   writeStreamingZip
 } from './streamingBackupZip.js';
 
@@ -287,6 +288,96 @@ export async function restoreSaveBackup(options: {
     }
     return { saveName, savePath: targetPath };
   });
+}
+
+/**
+ * Imports any third-party Minecraft map/world ZIP (even when level.dat is nested inside a subfolder)
+ * safely into the instance's `saves/` directory without overwriting existing worlds.
+ */
+export async function importWorldZip(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  zipPath: string;
+  worldName?: string;
+}): Promise<RestoreSaveResult> {
+  return withBackupZipEntries(options.zipPath, async (entries) => {
+    const levelEntry = entries.find((entry) => {
+      if (entry.directory) return false;
+      const clean = entry.filename.replace(/\\/g, '/').replace(/^\/+/, '');
+      const lower = clean.toLowerCase();
+      return lower === 'level.dat' || (lower.endsWith('/level.dat') && clean.split('/').length <= 3);
+    });
+    if (!levelEntry) {
+      throw new Error('所选压缩包内未找到 level.dat，不是有效的 Minecraft 世界地图压缩包');
+    }
+    const cleanLevelPath = levelEntry.filename.replace(/\\/g, '/').replace(/^\/+/, '');
+    const slashIdx = cleanLevelPath.lastIndexOf('/');
+    const rootPrefix = slashIdx >= 0 ? cleanLevelPath.slice(0, slashIdx + 1) : '';
+    const inferredFolder = slashIdx >= 0
+      ? cleanLevelPath.slice(0, slashIdx).split('/').pop()
+      : path.basename(options.zipPath, path.extname(options.zipPath));
+    const rawCandidate = (options.worldName?.trim() || (inferredFolder && inferredFolder.toLowerCase() !== 'save' ? inferredFolder : '') || path.basename(options.zipPath, path.extname(options.zipPath)))
+      .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_')
+      .trim() || 'ImportedWorld';
+
+    const savesDir = getSavesDir(options.minecraftRoot, options.versionId, options.gameDirectory);
+    await fs.mkdir(savesDir, { recursive: true });
+    let finalName = validateSaveFolderName(rawCandidate);
+    let targetPath = path.join(savesDir, finalName);
+    let suffix = 2;
+    while (await pathExists(targetPath)) {
+      finalName = validateSaveFolderName(`${rawCandidate}-${suffix}`);
+      targetPath = path.join(savesDir, finalName);
+      suffix += 1;
+    }
+
+    const stagingDir = createRestoreStagingPath(targetPath);
+    try {
+      await fs.mkdir(stagingDir, { recursive: true });
+      for (const entry of entries) {
+        if (entry.directory) continue;
+        const normalized = entry.filename.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (rootPrefix && !normalized.startsWith(rootPrefix)) continue;
+        const relativeName = rootPrefix ? normalized.slice(rootPrefix.length) : normalized;
+        if (!relativeName || relativeName.startsWith('__MACOSX/')) continue;
+        const destFile = resolveInside(stagingDir, relativeName);
+        await extractZipFileEntry(entry, destFile);
+      }
+      await commitStagedDirectory({
+        stagingDir,
+        targetDir: targetPath,
+        overwrite: false,
+        alreadyExistsError: `Save already exists: ${finalName}`
+      });
+    } finally {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    return { saveName: finalName, savePath: targetPath };
+  });
+}
+
+/**
+ * Exports a world as a standard shareable `.zip` (`<saveName>/level.dat`, `<saveName>/region/...`)
+ * that any Minecraft launcher or friend can directly drop into `saves/` or import.
+ */
+export async function exportWorldZip(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  saveName: string;
+  outputPath: string;
+}): Promise<{ outputPath: string; fileCount: number; sizeBytes: number }> {
+  const saveName = validateSaveFolderName(options.saveName);
+  const sourcePath = path.join(getSavesDir(options.minecraftRoot, options.versionId, options.gameDirectory), saveName);
+  await ensureDirectory(sourcePath, 'save');
+  const summary = await collectDirectoryFileSpecs(sourcePath, saveName);
+  await writePlainStreamingZip(options.outputPath, summary.files);
+  return {
+    outputPath: options.outputPath,
+    fileCount: summary.fileCount,
+    sizeBytes: summary.sizeBytes
+  };
 }
 
 export function getSavesDir(minecraftRoot: string, versionId: string, gameDirectory?: string): string {

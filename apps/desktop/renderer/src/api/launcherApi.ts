@@ -46,9 +46,11 @@ import type { LauncherConfigExportResult, LauncherConfigImportResult } from '../
 import type { ModTogglePreset } from '../../../../../src/launcher/modPresetManager.js';
 import type { DownloadSourceProbeResult } from '../../../../../src/launcher/networkSpeedTest.js';
 import type { AccountSkinInfo } from '../../../../../src/launcher/playerSkinManager.js';
+import type { LiveProcessMetrics } from '../../../../../src/launcher/processMetrics.js';
 import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
 import type { ScreenshotEntry } from '../../../../../src/launcher/screenshotManager.js';
 import type { FavoriteServer, ServerPingResult } from '../../../../../src/launcher/serverListManager.js';
+import type { ClassifiedDropFile } from '../../../../../src/launcher/smartDropClassifier.js';
 import type { LauncherStorageReport, StorageCleanResult, StorageCleanTarget } from '../../../../../src/launcher/storageManager.js';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import type { MultiplayerIpcResult } from '../../../../../src/multiplayer/multiplayerSchemas.js';
@@ -79,6 +81,7 @@ export type PackEntry = {
   fileName: string;
   filePath: string;
   enabled: boolean;
+  priority?: number;
   chineseTitle?: string;
   chineseDescription?: string;
   mcmodUrl?: string;
@@ -183,6 +186,7 @@ export interface CraftDeckApi {
     selectFile(filters?: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
     selectSaveMrpack(suggestedName?: string): Promise<string | null>;
     selectSaveZip?(suggestedName?: string): Promise<string | null>;
+    selectSaveBat?(suggestedName?: string): Promise<string | null>;
   };
   openExternalHttps(url: string): Promise<{ ok: boolean }>;
   getPathForFile?(file: File): string;
@@ -264,6 +268,8 @@ export interface CraftDeckApi {
     speedTest?(): Promise<DownloadSourceProbeResult[]>;
     exportConfigBundle?(payload: { outputPath: string }): Promise<LauncherConfigExportResult>;
     importConfigBundle?(payload: { bundlePath: string }): Promise<LauncherConfigImportResult>;
+    classifyDropFiles?(payload: { filePaths: string[] }): Promise<ClassifiedDropFile[]>;
+    processStats?(): Promise<LiveProcessMetrics | null>;
   };
   instances: {
     readMetadata(): Promise<{ instances: Record<string, InstanceMetadata> }>;
@@ -303,6 +309,7 @@ export interface CraftDeckApi {
     deleteModPreset?(payload: { minecraftRoot: string; versionId: string; presetId: string }): Promise<ModTogglePreset[]>;
     listResourcePacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
     toggleResourcePack(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
+    reorderResourcePack?(payload: { minecraftRoot: string; versionId: string; fileName: string; direction: 'up' | 'down' }): Promise<unknown>;
     listShaderPacks(payload: { minecraftRoot: string; versionId: string }): Promise<PackEntry[]>;
     toggleShaderPack(payload: { minecraftRoot: string; versionId: string; fileName: string; enabled: boolean }): Promise<unknown>;
     listConfigs?(payload: { minecraftRoot: string; versionId: string }): Promise<ConfigFileEntry[]>;
@@ -322,9 +329,13 @@ export interface CraftDeckApi {
     trashSave?(payload: { minecraftRoot: string; versionId: string; saveName: string; confirm: boolean }): Promise<{ saveName: string; trashPath: string }>;
     backupSave(payload: { minecraftRoot: string; versionId: string; saveName: string }): Promise<{ backupPath: string }>;
     restoreSave?(payload: { minecraftRoot: string; versionId: string; backupPath: string; restoreSaveName?: string; overwrite?: boolean }): Promise<{ saveName: string; savePath: string }>;
+    importWorldZip?(payload: { minecraftRoot: string; versionId: string; zipPath: string; worldName?: string }): Promise<{ saveName: string; savePath: string }>;
+    exportWorldZip?(payload: { minecraftRoot: string; versionId: string; saveName: string; outputPath: string }): Promise<{ outputPath: string; fileCount: number; sizeBytes: number }>;
     listDatapacks?(payload: { minecraftRoot: string; versionId: string; saveName: string }): Promise<DatapackEntry[]>;
     toggleDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; fileName: string; enabled: boolean }): Promise<unknown>;
     trashDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; fileName: string }): Promise<unknown>;
+    importLocalDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; filePath: string }): Promise<{ fileName: string; destPath: string }>;
+    exportBat?(payload: { minecraftRoot: string; versionId: string; outputPath: string }): Promise<{ outputPath: string; missingCount: number }>;
     listScreenshots?(payload: { minecraftRoot: string; versionId: string }): Promise<ScreenshotEntry[]>;
     readScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string; thumbnail?: boolean }): Promise<{ fileName: string; dataUrl: string; sizeBytes: number }>;
     copyScreenshot?(payload: { minecraftRoot: string; versionId: string; fileName: string }): Promise<{ copied: boolean }>;

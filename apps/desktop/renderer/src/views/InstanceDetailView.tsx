@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, FolderOpen, Image as ImageIcon, MagnifyingGlass, Star, TerminalWindow, Trash, UploadSimple, Warning, X } from '@phosphor-icons/react';
+import { ArrowDown, ArrowUp, Copy, FolderOpen, Image as ImageIcon, MagnifyingGlass, Star, TerminalWindow, Trash, UploadSimple, Warning, X } from '@phosphor-icons/react';
 import type { ContentTaskSnapshot, InstalledContent } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { DatapackEntry } from '../../../../../src/launcher/datapackManager.js';
 import type { CommonGameOptions } from '../../../../../src/launcher/gameOptionsManager.js';
@@ -9,6 +9,7 @@ import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeMan
 import { checkJvmPresetCompatibility, JVM_OPTIMIZATION_PRESETS, type JvmPresetId } from '../../../../../src/launcher/jvmPresets.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import { createBisectSession, recordBisectOutcome, type ModBisectState } from '../../../../../src/launcher/modBisect.js';
+import { diffModLists, normalizeModDiffKey, parseModManifestOrList, type DiffModRecord, type ModDiffReport } from '../../../../../src/launcher/modDiff.js';
 import { formatModManifestText } from '../../../../../src/launcher/modManifestFormat.js';
 import type { ModTogglePreset } from '../../../../../src/launcher/modPresetManager.js';
 import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
@@ -140,6 +141,13 @@ export function InstanceDetailView({
   const [presetNameInput, setPresetNameInput] = useState('');
   const [presetBarOpen, setPresetBarOpen] = useState(false);
 
+  // Mod diff comparison state
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffMode, setDiffMode] = useState<'paste' | 'instance'>('paste');
+  const [diffText, setDiffText] = useState('');
+  const [diffInstanceId, setDiffInstanceId] = useState('');
+  const [diffReport, setDiffReport] = useState<ModDiffReport | null>(null);
+
   const [resourcePacks, setResourcePacks] = useState<PackEntry[]>([]);
   const [shaderPacks, setShaderPacks] = useState<PackEntry[]>([]);
   const [configs, setConfigs] = useState<ConfigFileEntry[]>([]);
@@ -150,7 +158,6 @@ export function InstanceDetailView({
   const [configDraft, setConfigDraft] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
   const [loadingConfig, setLoadingConfig] = useState(false);
-  const [dropActive, setDropActive] = useState(false);
 
   const [saves, setSaves] = useState<SaveEntry[]>([]);
   const [copySaveTarget, setCopySaveTarget] = useState<string | null>(null);
@@ -205,6 +212,8 @@ export function InstanceDetailView({
     setSelectedModFiles(new Set());
     setPresetBarOpen(false);
     setPresetNameInput('');
+    setDiffOpen(false);
+    setDiffReport(null);
     setSelectedConfigPath(null);
     setConfigPreview(null);
     setEditingConfig(false);
@@ -490,6 +499,38 @@ export function InstanceDetailView({
     });
   }
 
+  function toDiffRecords(list: readonly ModListEntry[]): DiffModRecord[] {
+    return list
+      .filter((m) => m.enabled)
+      .map((m) => ({
+        key: normalizeModDiffKey(m.fileName),
+        name: m.chineseTitle?.trim() || m.metadata?.mods?.[0]?.displayName?.trim() || m.name || m.guessedName || m.fileName,
+        version: m.metadata?.mods?.[0]?.version?.trim() || m.version || m.guessedVersion || '',
+        fileName: m.fileName
+      }));
+  }
+
+  async function runModDiff() {
+    const localRecords = toDiffRecords(mods);
+    if (diffMode === 'paste') {
+      const remoteRecords = parseModManifestOrList(diffText);
+      if (!remoteRecords.length) {
+        onNotify('未在粘贴内容中识别到任何 .jar 模组，请粘贴 CraftDeck 导出的模组清单或 .jar 列表');
+        return;
+      }
+      setDiffReport(diffModLists(localRecords, remoteRecords));
+      return;
+    }
+    if (!diffInstanceId) {
+      onNotify('请选择要对比的本机实例');
+      return;
+    }
+    await run(async () => {
+      const other = await api.instances.listMods({ minecraftRoot: settings.minecraftRoot, versionId: diffInstanceId });
+      setDiffReport(diffModLists(localRecords, toDiffRecords(other.mods)));
+    });
+  }
+
   function addTag() {
     const clean = tagInput.trim().slice(0, 24);
     if (!clean) return;
@@ -718,36 +759,6 @@ export function InstanceDetailView({
     }
   }
 
-  async function handleContentDrop(event: React.DragEvent) {
-    event.preventDefault();
-    setDropActive(false);
-    if (contentKind === 'config' || !api.instances.importLocalFiles) return;
-    const files = Array.from(event.dataTransfer?.files ?? []);
-    if (!files.length) return;
-    const filePaths = files
-      .map((f) => api.getPathForFile?.(f) || (f as File & { path?: string }).path || '')
-      .filter(Boolean);
-    if (!filePaths.length) {
-      onNotify('未能读取拖入文件的本地路径，请使用“打开文件夹”手动放入');
-      return;
-    }
-    const targetKind = contentKind === 'mods' ? 'mods' : contentKind === 'rp' ? 'resourcepacks' : 'shaderpacks';
-    await run(async () => {
-      const res = await api.instances.importLocalFiles!({ ...req, kind: targetKind, filePaths });
-      if (targetKind === 'mods') await reloadMods();
-      else if (targetKind === 'resourcepacks') setResourcePacks(await api.instances.listResourcePacks(req));
-      else setShaderPacks(await api.instances.listShaderPacks(req));
-
-      if (res.imported.length > 0 && res.skipped.length === 0) {
-        onNotify(`已导入 ${res.imported.length} 个文件到 ${targetKind}`);
-      } else if (res.imported.length > 0) {
-        onNotify(`已导入 ${res.imported.length} 个文件，跳过 ${res.skipped.length} 个（${res.skipped[0]?.reason ?? ''}）`);
-      } else {
-        onNotify(`未导入文件：${res.skipped[0]?.reason ?? '格式不匹配或已存在'}`);
-      }
-    });
-  }
-
   async function applyModEnabledMask(enabledSet: Set<string>, scopeFiles: readonly string[]) {
     const currentRes = await api.instances.listMods(req);
     const byBase = new Map<string, ModListEntry>();
@@ -886,6 +897,10 @@ export function InstanceDetailView({
     update?: ModUpdateEntry;
     size: number;
     enabled: boolean;
+    priority?: number;
+    canMoveUp?: boolean;
+    canMoveDown?: boolean;
+    movePriority?: (dir: 'up' | 'down') => Promise<void>;
     toggle: () => Promise<void>;
     trash?: () => Promise<void>;
   }> =
@@ -952,6 +967,8 @@ export function InstanceDetailView({
             const display = zhTitle || rawName;
             const englishName = zhTitle && !zhTitle.toLowerCase().includes(rawName.toLowerCase()) ? rawName : undefined;
             const baseSub = (p.type === 'folder' || p.isDirectory) ? '文件夹' : p.fileName;
+            const enabledRpCount = contentKind === 'rp' ? resourcePacks.filter((item) => item.enabled).length : 0;
+            const canReorder = contentKind === 'rp' && p.enabled && enabledRpCount > 1 && Boolean(api.instances.reorderResourcePack);
             return {
               key: p.fileName,
               name: display,
@@ -959,6 +976,15 @@ export function InstanceDetailView({
               sub: p.chineseDescription ? `${p.chineseDescription} · ${baseSub}` : baseSub,
               size: p.sizeBytes,
               enabled: p.enabled,
+              priority: contentKind === 'rp' ? p.priority : undefined,
+              canMoveUp: canReorder && (p.priority ?? 0) > 0,
+              canMoveDown: canReorder && (p.priority ?? enabledRpCount) < enabledRpCount - 1,
+              movePriority: canReorder
+                ? async (direction) => {
+                    await api.instances.reorderResourcePack!({ ...req, fileName: p.fileName, direction });
+                    setResourcePacks(await api.instances.listResourcePacks(req));
+                  }
+                : undefined,
               toggle: async () => {
                 if (contentKind === 'rp') {
                   await api.instances.toggleResourcePack({ ...req, fileName: p.fileName, enabled: !p.enabled });
@@ -1450,6 +1476,24 @@ export function InstanceDetailView({
                     })}>选择目录</Button>
                   </div>
                 </div>
+                {api.instances.exportBat && api.dialogs.selectSaveBat && (
+                  <div className="cd-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="cd-cell-title">导出独立启动脚本 (.bat)</div>
+                      <div className="cd-cell-sub">生成可脱离启动器运行的 Windows 批处理脚本（仅离线占位身份，不含账号凭据）</div>
+                    </div>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
+                      const outputPath = await api.dialogs.selectSaveBat!(`launch-${instance.versionId}`);
+                      if (!outputPath) return;
+                      const out = await api.instances.exportBat!({ ...req, outputPath });
+                      onNotify(
+                        out.missingCount > 0
+                          ? `已导出启动脚本 ${shortPath(out.outputPath, 1)}（注意：当前有 ${out.missingCount} 个缺失文件）`
+                          : `已导出独立启动脚本 ${shortPath(out.outputPath, 1)}`
+                      );
+                    })}>导出 .bat</Button>
+                  </div>
+                )}
                 <div className="cd-row">
                   <div style={{ minWidth: 0 }}>
                     <div className="cd-cell-title">桌面快捷方式</div>
@@ -1579,20 +1623,7 @@ export function InstanceDetailView({
       )}
 
       {tab === 'content' && (
-        <section
-          className={dropActive ? 'is-drop-active' : undefined}
-          style={{ display: 'flex', flexDirection: 'column', gap: 16, borderRadius: 10 }}
-          onDragOver={(e) => {
-            if (contentKind === 'config') return;
-            e.preventDefault();
-            if (!dropActive) setDropActive(true);
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-            setDropActive(false);
-          }}
-          onDrop={(e) => void handleContentDrop(e)}
-        >
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 16, borderRadius: 10 }}>
           <div className="cd-panel-head" style={{ margin: 0, flexWrap: 'wrap', gap: 10 }}>
             <Segment
               label="内容类型"
@@ -1638,6 +1669,20 @@ export function InstanceDetailView({
                       )}
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void copyModManifest()}>
                         复制清单
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          setDiffOpen((v) => !v);
+                          if (!diffInstanceId) {
+                            const firstOther = allInstances.find((i) => i.versionId !== instance.versionId);
+                            if (firstOther) setDiffInstanceId(firstOther.versionId);
+                          }
+                        }}
+                      >
+                        {diffOpen ? '收起对比' : '对比差异'}
                       </Button>
                     </>
                   )}
@@ -1738,6 +1783,80 @@ export function InstanceDetailView({
                 </div>
               </div>
             </div>
+          )}
+
+          {contentKind === 'mods' && diffOpen && (
+            <section className="cd-panel cd-panel--well" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="cd-panel-head" style={{ margin: 0, flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <h2 className="cd-section-title">开黑模组差异对比</h2>
+                  <Segment
+                    label="对比来源"
+                    value={diffMode}
+                    onChange={(m) => { setDiffMode(m); setDiffReport(null); }}
+                    items={[
+                      { id: 'paste', label: '粘贴朋友清单' },
+                      ...(allInstances.length > 1 ? [{ id: 'instance' as const, label: '对比本机实例' }] : [])
+                    ]}
+                  />
+                </div>
+                <Button size="sm" variant="primary" disabled={busy} onClick={() => void runModDiff()}>开始对比</Button>
+              </div>
+              {diffMode === 'paste' ? (
+                <textarea
+                  className="cd-config-editor"
+                  style={{ minHeight: 96, maxHeight: 160 }}
+                  aria-label="粘贴朋友的模组清单"
+                  placeholder="把朋友通过「复制清单」发来的文本（或每行一个 .jar 文件名）粘贴到这里，然后点「开始对比」"
+                  value={diffText}
+                  onChange={(e) => setDiffText(e.target.value)}
+                />
+              ) : (
+                <select
+                  className="cd-select"
+                  value={diffInstanceId}
+                  onChange={(e) => setDiffInstanceId(e.target.value)}
+                >
+                  {allInstances
+                    .filter((i) => i.versionId !== instance.versionId)
+                    .map((i) => (
+                      <option key={i.versionId} value={i.versionId}>
+                        对比实例：{allMetadata[i.versionId]?.displayName?.trim() || i.versionName || i.versionId}（{i.minecraftVersion}）
+                      </option>
+                    ))}
+                </select>
+              )}
+              {diffReport && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div className="cd-chip-row">
+                    <Badge tone="accent">完全一致 {diffReport.matchedCount}</Badge>
+                    <Badge tone={diffReport.missingInLocal.length ? 'negative' : 'neutral'}>你缺少 {diffReport.missingInLocal.length}</Badge>
+                    <Badge tone={diffReport.extraInLocal.length ? 'warning' : 'neutral'}>你多了 {diffReport.extraInLocal.length}</Badge>
+                    <Badge tone={diffReport.versionMismatches.length ? 'warning' : 'neutral'}>版本不同 {diffReport.versionMismatches.length}</Badge>
+                  </div>
+                  {diffReport.missingInLocal.length > 0 && (
+                    <div style={{ fontSize: 12 }}>
+                      <strong style={{ color: 'var(--negative)' }}>你缺少的模组：</strong>
+                      <span className="code">{diffReport.missingInLocal.map((m) => m.name || m.fileName).join('、')}</span>
+                    </div>
+                  )}
+                  {diffReport.versionMismatches.length > 0 && (
+                    <div style={{ fontSize: 12 }}>
+                      <strong>版本不一致：</strong>
+                      <span className="code">
+                        {diffReport.versionMismatches.map((m) => `${m.name}（本地 ${m.localVersion} / 对方 ${m.remoteVersion}）`).join('；')}
+                      </span>
+                    </div>
+                  )}
+                  {diffReport.extraInLocal.length > 0 && (
+                    <div style={{ fontSize: 12 }} className="muted">
+                      <strong>你多出的模组：</strong>
+                      <span className="code">{diffReport.extraInLocal.map((m) => m.name || m.fileName).join('、')}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
           )}
 
           {contentKind === 'mods' && presetBarOpen && api.instances.saveModPreset && (
@@ -2004,6 +2123,9 @@ export function InstanceDetailView({
                               <span className="muted" style={{ fontWeight: 400, fontSize: 12, marginLeft: 6 }}>{row.englishName}</span>
                             )}
                           </span>
+                          {row.priority !== undefined && (
+                            <Badge tone={row.priority === 0 ? 'accent' : 'neutral'}>#{row.priority + 1}</Badge>
+                          )}
                           {row.update && <Badge tone="accent">可更新 {row.update.latestVersion}</Badge>}
                         </div>
                         <div className="cd-cell-sub truncate" title={row.sub}>{row.sub}</div>
@@ -2019,7 +2141,31 @@ export function InstanceDetailView({
                         />
                       </td>
                       <td style={{ textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          {row.movePriority && (
+                            <>
+                              <button
+                                type="button"
+                                className="cd-star-btn"
+                                title="提高加载优先级（上移）"
+                                aria-label={`提高 ${row.name} 加载优先级`}
+                                disabled={busy || !row.canMoveUp}
+                                onClick={() => void run(() => row.movePriority!('up'))}
+                              >
+                                <ArrowUp size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="cd-star-btn"
+                                title="降低加载优先级（下移）"
+                                aria-label={`降低 ${row.name} 加载优先级`}
+                                disabled={busy || !row.canMoveDown}
+                                onClick={() => void run(() => row.movePriority!('down'))}
+                              >
+                                <ArrowDown size={13} />
+                              </button>
+                            </>
+                          )}
                           {row.update && (
                             <button
                               type="button"
@@ -2116,6 +2262,17 @@ export function InstanceDetailView({
               </label>
             </div>
             <div className="cd-actions">
+              {api.instances.importWorldZip && (
+                <Button size="sm" variant="accent" disabled={busy} onClick={() => void run(async () => {
+                  const zipPath = await api.dialogs.selectFile([{ name: '世界地图压缩包 (.zip)', extensions: ['zip'] }]);
+                  if (!zipPath) return;
+                  const imported = await api.instances.importWorldZip!({ ...req, zipPath });
+                  await reloadSaves();
+                  onNotify(`已导入地图存档「${imported.saveName}」`);
+                })}>
+                  导入地图 (.zip)
+                </Button>
+              )}
               {api.instances.restoreSave && (
                 <Button size="sm" disabled={busy} onClick={() => void run(async () => {
                   const backupPath = await api.dialogs.selectFile([{ name: '存档备份 (.zip)', extensions: ['zip'] }]);
@@ -2300,6 +2457,14 @@ export function InstanceDetailView({
                             const out = await api.instances.backupSave({ ...req, saveName: s.saveName });
                             onNotify(`已备份 ${s.saveName} 到 ${shortPath(out.backupPath, 2)}`);
                           })}>备份</button>
+                          {api.instances.exportWorldZip && api.dialogs.selectSaveZip && (
+                            <button type="button" className="cd-text-action" style={{ color: 'var(--muted)' }} disabled={busy} onClick={() => void run(async () => {
+                              const outputPath = await api.dialogs.selectSaveZip!(s.saveName);
+                              if (!outputPath) return;
+                              const out = await api.instances.exportWorldZip!({ ...req, saveName: s.saveName, outputPath });
+                              onNotify(`已导出通用地图 ${shortPath(out.outputPath, 1)}（${formatBytes(out.sizeBytes)}）`);
+                            })}>导出地图</button>
+                          )}
                           {api.instances.copySave && (
                             <button type="button" className="cd-text-action" style={{ color: 'var(--muted)' }} disabled={busy} onClick={() => {
                               setCopySaveTarget(s.saveName);

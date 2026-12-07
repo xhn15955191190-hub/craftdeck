@@ -17,6 +17,8 @@ export type ResourcePackInfo = {
   packFormat?: number;
   description?: string;
   enabled: boolean;
+  /** 0 = highest visual priority (top of in-game selected list); undefined when disabled. */
+  priority?: number;
 };
 
 export type PackToggleResult = {
@@ -67,6 +69,7 @@ export async function listResourcePacks(options: {
     throw error;
   }
 
+  const enabledFilePacks = enabledPacks.filter((entry) => entry !== 'vanilla' && entry !== 'fabric' && entry !== 'mod_resources');
   const packs: ResourcePackInfo[] = [];
   for (const dirent of dirents) {
     if (!dirent.isDirectory() && !(dirent.isFile() && dirent.name.toLowerCase().endsWith('.zip'))) continue;
@@ -74,6 +77,9 @@ export async function listResourcePacks(options: {
     const type = dirent.isDirectory() ? 'folder' : 'zip';
     const summary = type === 'folder' ? await summarizeDirectory(filePath) : await summarizeFile(filePath);
     const metadata = await readPackMcmeta(filePath, type);
+    const matchIndex = enabledFilePacks.findIndex((entry) => isPackEntryMatch(entry, dirent.name));
+    const enabled = matchIndex >= 0;
+    const priority = enabled ? enabledFilePacks.length - 1 - matchIndex : undefined;
     packs.push({
       fileName: dirent.name,
       filePath,
@@ -83,10 +89,77 @@ export async function listResourcePacks(options: {
       hasPackMcmeta: metadata.hasPackMcmeta,
       packFormat: metadata.packFormat,
       description: metadata.description,
-      enabled: enabledPacks.some((entry) => isPackEntryMatch(entry, dirent.name))
+      enabled,
+      ...(priority !== undefined ? { priority } : {})
     });
   }
-  return packs.sort((a, b) => a.fileName.toLowerCase().localeCompare(b.fileName.toLowerCase()));
+  return packs.sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    if (a.priority !== undefined && b.priority !== undefined && a.priority !== b.priority) {
+      return a.priority - b.priority;
+    }
+    return a.fileName.toLowerCase().localeCompare(b.fileName.toLowerCase());
+  });
+}
+
+/**
+ * Reorders an enabled resource pack in `options.txt`.
+ * In Minecraft's `resourcePacks:[...]` array, later entries override earlier entries (higher priority).
+ * Moving `'up'` increases priority (moves toward the end of the array); `'down'` decreases priority.
+ */
+export async function reorderResourcePack(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  packFileName: string;
+  direction: 'up' | 'down';
+  backupDir: string;
+  now?: () => string;
+}): Promise<PackToggleResult> {
+  const packFileName = validatePackFileName(options.packFileName);
+  const optionsPath = getOptionsPath(options.minecraftRoot, options.versionId, options.gameDirectory);
+  const original = await readOptionsText(optionsPath);
+  const enabledPacks = parseResourcePacksLine(original);
+  const idx = enabledPacks.findIndex((entry) => isPackEntryMatch(entry, packFileName));
+  if (idx < 0) {
+    throw new Error('请先启用该材质包再调整加载优先级');
+  }
+
+  const next = [...enabledPacks];
+  const isUserPack = (entry: string) => entry !== 'vanilla' && entry !== 'fabric' && entry !== 'mod_resources';
+  if (options.direction === 'up') {
+    for (let j = idx + 1; j < next.length; j += 1) {
+      if (isUserPack(next[j]!)) {
+        [next[idx], next[j]] = [next[j]!, next[idx]!];
+        break;
+      }
+    }
+  } else {
+    for (let j = idx - 1; j >= 0; j -= 1) {
+      if (isUserPack(next[j]!)) {
+        [next[idx], next[j]] = [next[j]!, next[idx]!];
+        break;
+      }
+    }
+  }
+
+  const nextText = replaceResourcePacksLine(original, next);
+  const backupPath = await backupOptionsFile({
+    sourcePath: optionsPath,
+    backupDir: options.backupDir,
+    versionId: options.versionId,
+    prefix: 'options-resourcepacks',
+    now: options.now
+  });
+  await fs.mkdir(path.dirname(optionsPath), { recursive: true });
+  await fs.writeFile(optionsPath, nextText, 'utf8');
+  return {
+    packFileName,
+    enabled: true,
+    enabledPacks: next,
+    backupPath,
+    optionsPath
+  };
 }
 
 export async function setResourcePackEnabled(options: {

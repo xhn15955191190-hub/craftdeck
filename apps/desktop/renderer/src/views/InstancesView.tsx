@@ -64,7 +64,6 @@ export function InstancesView({
   const [filter, setFilter] = useState<Filter>('all');
   const [selectedTag, setSelectedTag] = useState<string>('');
   const [layout, setLayout] = useState<LayoutMode>('cards');
-  const [dropActive, setDropActive] = useState(false);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -159,23 +158,6 @@ export function InstancesView({
     await importPackFromPath(archivePath);
   }
 
-  async function handlePackDrop(e: React.DragEvent) {
-    e.preventDefault();
-    setDropActive(false);
-    const files = Array.from(e.dataTransfer?.files ?? []);
-    const candidate = files.find((f) => /\.(mrpack|zip)$/i.test(f.name));
-    if (!candidate) {
-      if (files.length > 0) onNotify('仅支持拖入 .mrpack 或 .zip 整合包文件');
-      return;
-    }
-    const filePath = api.getPathForFile?.(candidate) || (candidate as File & { path?: string }).path || '';
-    if (!filePath) {
-      onNotify('无法获取本地文件路径，请点击右上角“导入整合包”选择文件');
-      return;
-    }
-    await importPackFromPath(filePath);
-  }
-
   async function toggleFavorite(versionId: string) {
     const next = !metadata[versionId]?.favorite;
     try {
@@ -199,19 +181,7 @@ export function InstancesView({
   const runningId = launchStatus?.status === 'running' ? launchStatus.versionId : undefined;
 
   return (
-    <div
-      className={`cd-view ${dropActive ? 'is-drop-active' : ''}`}
-      data-testid="view-instances"
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!dropActive) setDropActive(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-        setDropActive(false);
-      }}
-      onDrop={(e) => void handlePackDrop(e)}
-    >
+    <div className="cd-view" data-testid="view-instances">
       <div className="cd-title-row">
         <div>
           <h1 className="cd-title">实例</h1>

@@ -2192,6 +2192,54 @@ button.cd-readiness-cell:hover {
   color: var(--ink);
 }
 
+/* ---------- Global Smart Drop Overlay ---------- */
+
+.cd-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(17, 19, 24, 0.42);
+  pointer-events: none;
+}
+
+.cd-drop-overlay-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 40px;
+  border: 2px dashed var(--accent);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: center;
+  box-shadow: var(--shadow-float); /* overlay taste-skill-ignore */
+}
+
+.cd-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(17, 19, 24, 0.36);
+}
+
+.cd-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-float); /* overlay taste-skill-ignore */
+}
+
 @media (max-width: 860px) {
   .cd-config-layout {
     grid-template-columns: minmax(0, 1fr);

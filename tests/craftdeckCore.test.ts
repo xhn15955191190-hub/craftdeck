@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { readBackupArchiveEntries } from '../src/desktop/backupService.js';
+import { readBackupArchiveEntries, writeZipArchive } from '../src/desktop/backupService.js';
 import { resolveStableLauncherPath } from '../src/desktop/launcherShortcutMigration.js';
 import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
 import { ContentCoordinator } from '../src/launcher/content/contentCoordinator.js';
@@ -13,7 +13,7 @@ import { formatPlaytime, sanitizeInstanceId } from '../apps/desktop/renderer/src
 import { analyzeCrashLocally } from '../src/launcher/crashAnalyzer.js';
 import { instanceMetadataSchema } from '../src/launcher/instanceMetadata.js';
 import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
-import { setResourcePackEnabled } from '../src/launcher/resourcePackManager.js';
+import { listResourcePacks, reorderResourcePack, setResourcePackEnabled } from '../src/launcher/resourcePackManager.js';
 import { listShaderPacks, setShaderPackEnabled } from '../src/launcher/shaderPackManager.js';
 import { checkLauncherUpdate, compareSemver } from '../src/launcher/appUpdater.js';
 import { readConfigFileForEdit, saveConfigFile } from '../src/launcher/configManager.js';
@@ -24,15 +24,19 @@ import { applyGlobalOptionsTemplate, saveGlobalOptionsTemplate, syncInstanceAsse
 import { discoverMinecraftRoots } from '../src/launcher/launcherDiscovery.js';
 import { exportLauncherConfigBundle, importLauncherConfigBundle } from '../src/launcher/launcherConfigBackup.js';
 import { buildWorldConnectArgs } from '../src/launcher/launchCommandBuilder.js';
+import { renderWindowsLaunchBat } from '../src/launcher/launchScriptExporter.js';
 import { checkJvmPresetCompatibility } from '../src/launcher/jvmPresets.js';
 import { createBisectSession, recordBisectOutcome } from '../src/launcher/modBisect.js';
+import { diffModLists, normalizeModDiffKey, parseModManifestOrList } from '../src/launcher/modDiff.js';
 import { deleteModPreset, formatModManifestText, listModPresets, saveModPreset } from '../src/launcher/modPresetManager.js';
 import { NBT_TAG, parseNbtBuffer, serializeNbtCompound } from '../src/launcher/nbtLite.js';
 import { testDownloadSourcesLatency } from '../src/launcher/networkSpeedTest.js';
-import { autoBackupLatestSaveOnLaunch, listSaves } from '../src/launcher/saveManager.js';
+import { parseWindowsTasklistMemoryMb } from '../src/launcher/processMetrics.js';
+import { autoBackupLatestSaveOnLaunch, exportWorldZip, importWorldZip, listSaves } from '../src/launcher/saveManager.js';
 import { listScreenshots, readScreenshotDataUrl, trashScreenshot } from '../src/launcher/screenshotManager.js';
 import { parseServerAddressInput, removeFavoriteServer, upsertFavoriteServer } from '../src/launcher/serverListManager.js';
 import { readInstanceServersDat, syncFavoriteServersToInstance } from '../src/launcher/serversDatManager.js';
+import { classifyDropFiles } from '../src/launcher/smartDropClassifier.js';
 import { analyzeLauncherStorage, cleanStorageTarget } from '../src/launcher/storageManager.js';
 import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
 import { createDefaultMultiplayerKernel } from '../src/multiplayer/kernel/createDefaultKernel.js';
@@ -843,5 +847,108 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(imp.restoredFiles).toContain('favorite-servers.json');
     const restoredSettings = JSON.parse(await fs.readFile(path.join(dataDst, 'launcher-settings.json'), 'utf8')) as { playerName: string };
     expect(restoredSettings.playerName).toBe('SteveCN');
+  });
+
+  it('handles universal smart drop classification, third-party map zip import/export, mod diff, RP priority reorder, process RAM parsing, and .bat export', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-smartdrop-'));
+    const gameDir = path.join(tmp, 'versions', 'Fabric-1.21.4');
+    await fs.mkdir(path.join(gameDir, 'resourcepacks'), { recursive: true });
+
+    // 1. Universal Smart Drop classification across all 6 file types
+    const mrpackPath = path.join(tmp, 'FabulouslyOptimized.mrpack');
+    const cfPackZip = path.join(tmp, 'CreatePack.zip');
+    const worldZip = path.join(tmp, 'ParkourMap.zip');
+    const shaderZip = path.join(tmp, 'Complementary.zip');
+    const rpZip = path.join(tmp, 'Faithful32.zip');
+    const dpZip = path.join(tmp, 'Terralith.zip');
+    const modJar = path.join(tmp, 'sodium-0.6.0.jar');
+
+    await fs.writeFile(mrpackPath, 'mrpack');
+    await fs.writeFile(modJar, 'jar');
+    await writeZipArchive(cfPackZip, [{ name: 'manifest.json', data: Buffer.from('{"minecraft":{"version":"1.20.1"}}') }]);
+    await writeZipArchive(worldZip, [
+      { name: 'MyParkour/level.dat', data: serializeNbtCompound({ Data: { type: NBT_TAG.Compound, value: { LevelName: { type: NBT_TAG.String, value: '跑酷地图' } } } }, { gzip: true }) },
+      { name: 'MyParkour/region/r.0.0.mca', data: Buffer.from('region-bytes') }
+    ]);
+    await writeZipArchive(shaderZip, [{ name: 'shaders/gbuffers_terrain.fsh', data: Buffer.from('void main(){}') }]);
+    await writeZipArchive(rpZip, [
+      { name: 'pack.mcmeta', data: Buffer.from('{"pack":{"pack_format":34,"description":"RP"}}') },
+      { name: 'assets/minecraft/textures/block/stone.png', data: Buffer.from('png') }
+    ]);
+    await writeZipArchive(dpZip, [
+      { name: 'pack.mcmeta', data: Buffer.from('{"pack":{"pack_format":48,"description":"DP"}}') },
+      { name: 'data/terralith/worldgen/biome/test.json', data: Buffer.from('{}') }
+    ]);
+
+    const classified = await classifyDropFiles([mrpackPath, cfPackZip, worldZip, shaderZip, rpZip, dpZip, modJar]);
+    expect(classified.map((c) => c.kind)).toEqual(['modpack', 'modpack', 'world', 'shaderpack', 'resourcepack', 'datapack', 'mod']);
+    expect(classified[2]?.suggestedName).toBe('MyParkour');
+
+    // 2. Third-party nested map ZIP import + collision suffix + standard world export
+    const imp1 = await importWorldZip({ minecraftRoot: tmp, versionId: 'Fabric-1.21.4', gameDirectory: gameDir, zipPath: worldZip });
+    expect(imp1.saveName).toBe('MyParkour');
+    const imp2 = await importWorldZip({ minecraftRoot: tmp, versionId: 'Fabric-1.21.4', gameDirectory: gameDir, zipPath: worldZip });
+    expect(imp2.saveName).toBe('MyParkour-2');
+    const exportedMapPath = path.join(tmp, 'shared-map.zip');
+    const exp = await exportWorldZip({
+      minecraftRoot: tmp,
+      versionId: 'Fabric-1.21.4',
+      gameDirectory: gameDir,
+      saveName: 'MyParkour',
+      outputPath: exportedMapPath
+    });
+    expect(exp.fileCount).toBe(2);
+    const expEntries = await readBackupArchiveEntries(exportedMapPath);
+    expect(expEntries.has('MyParkour/level.dat')).toBe(true);
+
+    // 3. Mod diff comparison against friend's exported manifest
+    const friendManifest = formatModManifestText({
+      instanceTitle: 'FriendPack',
+      minecraftVersion: '1.21.4',
+      loaderLabel: 'Fabric',
+      mods: [
+        { name: 'Sodium', version: '0.6.5', fileName: 'sodium-fabric-0.6.5.jar', enabled: true },
+        { name: 'Lithium', version: '0.14.0', fileName: 'lithium-fabric-0.14.0.jar', enabled: true },
+        { name: 'Iris', version: '1.8.0', fileName: 'iris-1.8.0.jar', enabled: true }
+      ]
+    });
+    const parsedFriend = parseModManifestOrList(friendManifest);
+    const localMods = [
+      { key: normalizeModDiffKey('sodium-fabric-0.6.0.jar'), name: 'Sodium', version: '0.6.0', fileName: 'sodium-fabric-0.6.0.jar' },
+      { key: normalizeModDiffKey('lithium-fabric-0.14.0.jar'), name: 'Lithium', version: '0.14.0', fileName: 'lithium-fabric-0.14.0.jar' },
+      { key: normalizeModDiffKey('modmenu-11.0.0.jar'), name: 'Mod Menu', version: '11.0.0', fileName: 'modmenu-11.0.0.jar' }
+    ];
+    const diff = diffModLists(localMods, parsedFriend);
+    expect(diff.matchedCount).toBe(1);
+    expect(diff.missingInLocal.map((m) => m.name)).toEqual(['Iris']);
+    expect(diff.extraInLocal.map((m) => m.name)).toEqual(['Mod Menu']);
+    expect(diff.versionMismatches).toHaveLength(1);
+    expect(diff.versionMismatches[0]).toMatchObject({ localVersion: '0.6.0', remoteVersion: '0.6.5' });
+
+    // 4. Resource pack load priority reorder (up/down)
+    const rpBackupDir = path.join(tmp, 'rp-backups');
+    await fs.copyFile(rpZip, path.join(gameDir, 'resourcepacks', 'Base.zip'));
+    await fs.copyFile(rpZip, path.join(gameDir, 'resourcepacks', 'UI.zip'));
+    await setResourcePackEnabled({ minecraftRoot: tmp, versionId: 'Fabric-1.21.4', gameDirectory: gameDir, packFileName: 'Base.zip', enabled: true, backupDir: rpBackupDir });
+    await setResourcePackEnabled({ minecraftRoot: tmp, versionId: 'Fabric-1.21.4', gameDirectory: gameDir, packFileName: 'UI.zip', enabled: true, backupDir: rpBackupDir });
+    let rps = await listResourcePacks({ minecraftRoot: tmp, versionId: 'Fabric-1.21.4', gameDirectory: gameDir });
+    expect(rps[0]?.fileName).toBe('UI.zip');
+    expect(rps[0]?.priority).toBe(0);
+    await reorderResourcePack({ minecraftRoot: tmp, versionId: 'Fabric-1.21.4', gameDirectory: gameDir, packFileName: 'Base.zip', direction: 'up', backupDir: rpBackupDir });
+    rps = await listResourcePacks({ minecraftRoot: tmp, versionId: 'Fabric-1.21.4', gameDirectory: gameDir });
+    expect(rps[0]?.fileName).toBe('Base.zip');
+    expect(rps[0]?.priority).toBe(0);
+
+    // 5. Process metrics Windows tasklist parser & .bat launch script renderer
+    expect(parseWindowsTasklistMemoryMb('"javaw.exe","4820","Console","1","2,458,120 K"')).toBe(2401);
+    const bat = renderWindowsLaunchBat({
+      instanceLabel: 'Fabric 1.21.4',
+      cwd: 'C:\\Games\\My Pack\\.minecraft',
+      command: 'C:\\Program Files\\Java\\bin\\javaw.exe',
+      args: ['-Xmx4096M', '-Dtitle=100%Ready', 'net.minecraft.client.main.Main']
+    });
+    expect(bat).toContain('chcp 65001 >nul');
+    expect(bat).toContain('"C:\\Program Files\\Java\\bin\\javaw.exe"');
+    expect(bat).toContain('100%%Ready');
   });
 });

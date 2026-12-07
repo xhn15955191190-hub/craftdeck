@@ -23,6 +23,7 @@ import type {
   PreLaunchHealthCheckResult
 } from '../../../../../src/launcher/preLaunchHealthCheck.js';
 import type { LocalCrashAnalysis } from '../../../../../src/launcher/crashAnalyzer.js';
+import type { LiveProcessMetrics } from '../../../../../src/launcher/processMetrics.js';
 import type { FavoriteServer, ServerPingResult } from '../../../../../src/launcher/serverListManager.js';
 import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
 import type { CraftDeckApi, ModListEntry, NavTabId, SaveEntry } from '../api/launcherApi.js';
@@ -104,8 +105,29 @@ export function HomeView({
   const [discoveredRoots, setDiscoveredRoots] = useState<DiscoveredMinecraftRoot[]>([]);
   const [crashHint, setCrashHint] = useState<LocalCrashAnalysis | null>(null);
   const [disablingSuspect, setDisablingSuspect] = useState(false);
+  const [procStats, setProcStats] = useState<LiveProcessMetrics | null>(null);
 
   const selected = instances.find((item) => item.versionId === settings.selectedVersionId) ?? instances[0];
+  const isRunning = launchStatus.status === 'running';
+
+  useEffect(() => {
+    if (!isRunning || !api.launcher.processStats) {
+      setProcStats(null);
+      return;
+    }
+    let live = true;
+    const poll = () => {
+      void api.launcher.processStats?.()
+        .then((stats) => { if (live) setProcStats(stats); })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = setInterval(poll, 4_000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [api, isRunning, launchStatus.pid]);
 
   useEffect(() => {
     if (launchStatus.status !== 'error' || !selected || !settings.minecraftRoot) {
@@ -133,7 +155,6 @@ export function HomeView({
       .catch(() => undefined);
     return () => { live = false; };
   }, [api, selected, settings.minecraftRoot]);
-  const isRunning = launchStatus.status === 'running';
   const activeAccount = accounts?.activeAccountId
     ? accounts.accounts.find((a) => a.id === accounts.activeAccountId)
     : undefined;
@@ -594,9 +615,9 @@ export function HomeView({
           <div className={`cd-status-banner ${launchStatus.status === 'error' ? 'cd-status-banner--error' : ''}`} role="status" style={{ flexWrap: 'wrap', gap: 10 }}>
             <div style={{ minWidth: 0, flex: '1 1 260px' }}>
               <strong>{isRunning ? '游戏正在运行' : '上次游戏异常退出'}</strong>
-              <span style={{ marginLeft: 10, fontSize: 13 }}>
+              <span style={{ marginLeft: 10, fontSize: 13 }} className="num">
                 {isRunning
-                  ? `实例 ${launchStatus.versionId ?? selectedName} · 启动于 ${formatClock(launchStatus.startedAt)} · PID ${launchStatus.pid ?? '—'}`
+                  ? `实例 ${launchStatus.versionId ?? selectedName} · 启动于 ${formatClock(launchStatus.startedAt)}${procStats?.uptimeSeconds !== undefined ? ` · 已运行 ${formatPlaytime(procStats.uptimeSeconds) || '< 1 分钟'}` : ''}${procStats?.memoryMb ? ` · 内存 ${(procStats.memoryMb / 1024).toFixed(2)} GB / ${(maxMemory / 1024).toFixed(1)} GB` : ` · PID ${launchStatus.pid ?? '—'}`}`
                   : (crashHint?.summary || launchStatus.lastError || (launchStatus.exitCode != null ? `退出代码 ${launchStatus.exitCode}` : '请查看崩溃日志'))}
               </span>
               {!isRunning && crashHint?.suspectedMods?.[0] && (

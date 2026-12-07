@@ -1,4 +1,5 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import type { ClassifiedDropFile } from '../../../../src/launcher/smartDropClassifier.js';
 import { DownloadCapsule } from './components/DownloadCapsule.js';
 import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
@@ -11,6 +12,7 @@ import type { DetailTab } from './views/InstanceDetailView.js';
 const AccountDrawer = lazy(() => import('./components/AccountDrawer.js').then((m) => ({ default: m.AccountDrawer })));
 const CommandPalette = lazy(() => import('./components/CommandPalette.js').then((m) => ({ default: m.CommandPalette })));
 const LiveLogModal = lazy(() => import('./components/LiveLogModal.js').then((m) => ({ default: m.LiveLogModal })));
+const SmartDropModal = lazy(() => import('./components/SmartDropModal.js').then((m) => ({ default: m.SmartDropModal })));
 const DownloadView = lazy(() => import('./views/DownloadView.js').then((m) => ({ default: m.DownloadView })));
 const InstancesView = lazy(() => import('./views/InstancesView.js').then((m) => ({ default: m.InstancesView })));
 const MultiplayerView = lazy(() => import('./views/MultiplayerView.js').then((m) => ({ default: m.MultiplayerView })));
@@ -24,6 +26,9 @@ export function App() {
   const [launching, setLaunching] = useState(false);
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab>('overview');
   const [downloadJump, setDownloadJump] = useState<{ tab: 'game' | 'content'; kind?: SearchKind; seq: number } | null>(null);
+  const [globalDragActive, setGlobalDragActive] = useState(false);
+  const [droppedItems, setDroppedItems] = useState<ClassifiedDropFile[] | null>(null);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -35,6 +40,56 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer?.types?.includes('Files'));
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setGlobalDragActive(true);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setGlobalDragActive(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setGlobalDragActive(false);
+      if (!state.api.launcher.classifyDropFiles) return;
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      const filePaths = files
+        .map((f) => state.api.getPathForFile?.(f) || (f as File & { path?: string }).path || '')
+        .filter(Boolean);
+      if (!filePaths.length) {
+        state.showToast('未能读取拖入文件的本地路径，请使用按钮选择文件');
+        return;
+      }
+      void state.api.launcher
+        .classifyDropFiles({ filePaths })
+        .then((classified) => {
+          if (classified.length > 0) setDroppedItems(classified);
+        })
+        .catch((error) => state.showToast(formatErrorMessage(error, '识别拖入文件失败')));
+    };
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [state.api, state.showToast]);
 
   if (!state.ready || !state.settings) {
     return (
@@ -329,7 +384,31 @@ export function App() {
             onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
           />
         )}
+        {droppedItems && (
+          <SmartDropModal
+            api={state.api}
+            settings={settings}
+            instances={state.instances}
+            metadata={state.metadata}
+            items={droppedItems}
+            onClose={() => setDroppedItems(null)}
+            onPackInstallStarted={(snap) => state.setPackInstall(snap)}
+            onRefresh={state.refresh}
+            onNotify={state.showToast}
+          />
+        )}
       </Suspense>
+
+      {globalDragActive && (
+        <div className="cd-drop-overlay" aria-hidden="true">
+          <div className="cd-drop-overlay-box">
+            <strong style={{ fontSize: 16 }}>松开文件即可智能识别并安装</strong>
+            <span className="muted" style={{ fontSize: 13 }}>
+              支持整合包 (.mrpack / .zip)、模组 (.jar)、地图存档、光影包、材质包与数据包
+            </span>
+          </div>
+        </div>
+      )}
 
       {state.toast && (
         <div className="cd-toast" role="status" data-testid="craftdeck-toast">
