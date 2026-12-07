@@ -165,10 +165,9 @@ export function App() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
         updateVersion={state.updateInfo?.hasUpdate ? state.updateInfo.latestVersion : undefined}
         onOpenUpdate={() => {
-          if (state.updateInfo?.downloadUrl) {
-            void state.api.openExternalHttps(state.updateInfo.downloadUrl);
-          } else {
-            state.setTab('settings');
+          state.setTab('settings');
+          if (state.api.updater?.download && state.updateDownload.status !== 'downloading' && state.updateDownload.status !== 'ready') {
+            void state.downloadUpdate();
           }
         }}
         task={
@@ -342,7 +341,11 @@ export function App() {
               javaRuntimes={state.javaRuntimes}
               accounts={state.accounts}
               updateInfo={state.updateInfo}
+              updateDownload={state.updateDownload}
               onCheckUpdates={() => state.checkForUpdates(false)}
+              onDownloadUpdate={state.downloadUpdate}
+              onCancelUpdateDownload={state.cancelUpdateDownload}
+              onInstallUpdate={state.installDownloadedUpdate}
               onUpdateSettings={state.updateSettings}
               onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
               onRefresh={state.refresh}
@@ -439,6 +442,9 @@ export function App() {
             onToggleMute={voice.toggleMute}
             onToggleDeafen={voice.toggleDeafen}
             onSetVadThreshold={voice.setVadThreshold}
+            onSetTalkMode={voice.setTalkMode}
+            onSetPttPressed={voice.setPttPressed}
+            onSetChimeEnabled={voice.setChimeEnabled}
             onSetMicLoopback={voice.setMicLoopback}
             onSetPeerVolume={voice.setPeerVolume}
             onSetPeerLocalMuted={voice.setPeerLocalMuted}

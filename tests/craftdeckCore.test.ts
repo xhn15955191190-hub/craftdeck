@@ -16,7 +16,13 @@ import { instanceMetadataSchema } from '../src/launcher/instanceMetadata.js';
 import { launcherSettingsSchema } from '../src/launcher/launcherSchemas.js';
 import { listResourcePacks, reorderResourcePack, setResourcePackEnabled } from '../src/launcher/resourcePackManager.js';
 import { listShaderPacks, setShaderPackEnabled } from '../src/launcher/shaderPackManager.js';
-import { checkLauncherUpdate, compareSemver } from '../src/launcher/appUpdater.js';
+import {
+  checkLauncherUpdate,
+  compareSemver,
+  downloadLauncherUpdateInstaller,
+  isTrustedInstallerDownloadUrl,
+  verifyDownloadedUpdateInstaller
+} from '../src/launcher/appUpdater.js';
 import { readConfigFileForEdit, saveConfigFile } from '../src/launcher/configManager.js';
 import { listSaveDatapacks, toggleSaveDatapack, trashSaveDatapack } from '../src/launcher/datapackManager.js';
 import { ensureDefaultChineseLanguage, readGameOptions, saveGameOptions } from '../src/launcher/gameOptionsManager.js';
@@ -1236,5 +1242,35 @@ describe('CraftDeck core architecture & decoupling', () => {
       { type: MQTT_PACKET.CONNACK, returnCode: 5 },
       { type: MQTT_PACKET.SUBACK, returnCode: 0x80 }
     ]);
+
+    // 9. In-app update installer URL validation, streaming download, MZ verification & path confinement
+    expect(isTrustedInstallerDownloadUrl('https://github.com/demo/craftdeck/releases/download/v0.2.0/CraftDeck.exe', 'demo/craftdeck')).toBe(true);
+    expect(isTrustedInstallerDownloadUrl('https://evil.example.com/CraftDeck.exe', 'demo/craftdeck')).toBe(false);
+    expect(isTrustedInstallerDownloadUrl('https://github.com/demo/craftdeck/releases/download/v0.2.0/notes.txt', 'demo/craftdeck')).toBe(false);
+
+    const updatesDir = path.join(tmp, 'updates');
+    const fakeExe = Buffer.alloc(2048);
+    fakeExe[0] = 0x4d; // 'M'
+    fakeExe[1] = 0x5a; // 'Z'
+    let sawProgress = false;
+    const dl = await downloadLauncherUpdateInstaller({
+      downloadUrl: 'https://github.com/demo/craftdeck/releases/download/v0.2.0/CraftDeck-Setup-0.2.0.exe',
+      version: '0.2.0',
+      updatesDir,
+      repoSlug: 'demo/craftdeck',
+      onProgress: (p) => { if (p.percent === 100) sawProgress = true; },
+      fetcher: vi.fn(async () => new Response(fakeExe, { status: 200, headers: { 'content-length': String(fakeExe.length) } })) as unknown as typeof fetch
+    });
+    expect(sawProgress).toBe(true);
+    expect(await verifyDownloadedUpdateInstaller(dl.filePath, updatesDir)).toBeTruthy();
+
+    // Non-PE response must be rejected and cleaned up
+    await expect(downloadLauncherUpdateInstaller({
+      downloadUrl: 'https://github.com/demo/craftdeck/releases/download/v0.2.1/CraftDeck-Setup-0.2.1.exe',
+      version: '0.2.1',
+      updatesDir,
+      repoSlug: 'demo/craftdeck',
+      fetcher: vi.fn(async () => new Response('<html>404</html>'.repeat(100), { status: 200 })) as unknown as typeof fetch
+    })).rejects.toThrow('MZ');
   });
 });

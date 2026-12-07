@@ -245,7 +245,12 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     applyOfflinePack: (payload: unknown) => invoke('launcher:skins:applyOfflinePack', payload)
   },
   updater: {
-    check: (payload?: unknown) => invoke('launcher:updater:check', payload)
+    check: (payload?: unknown) => invoke('launcher:updater:check', payload),
+    status: () => invoke('launcher:updater:status'),
+    download: () => invoke('launcher:updater:download'),
+    cancel: () => invoke('launcher:updater:cancel'),
+    install: () => invoke('launcher:updater:install'),
+    onProgress: (listener: (state: unknown) => void) => subscribe('launcher:updater:progress', listener)
   },
   voice: {
     setHotkey: (payload: unknown) => invoke('voice:hotkey:set', payload),

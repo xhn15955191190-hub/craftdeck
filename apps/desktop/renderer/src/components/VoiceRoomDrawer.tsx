@@ -11,8 +11,8 @@ import {
 } from '@phosphor-icons/react';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import { generateShortVoiceRoomCode } from '../../../../../src/launcher/mqttLite.js';
-import type { VoiceRoomSnapshot } from '../voice/voiceRoomClient.js';
-import { Badge, Button, ToggleSwitch } from './UiPrimitives.js';
+import type { VoiceRoomSnapshot, VoiceTalkMode } from '../voice/voiceRoomClient.js';
+import { Badge, Button, Segment, ToggleSwitch } from './UiPrimitives.js';
 
 export function VoiceRoomDrawer({
   open,
@@ -34,6 +34,9 @@ export function VoiceRoomDrawer({
   onToggleMute,
   onToggleDeafen,
   onSetVadThreshold,
+  onSetTalkMode,
+  onSetPttPressed,
+  onSetChimeEnabled,
   onSetMicLoopback,
   onSetPeerVolume,
   onSetPeerLocalMuted,
@@ -59,6 +62,9 @@ export function VoiceRoomDrawer({
   onToggleMute: () => void;
   onToggleDeafen: () => void;
   onSetVadThreshold: (v: number) => void;
+  onSetTalkMode: (m: VoiceTalkMode) => void;
+  onSetPttPressed: (p: boolean) => void;
+  onSetChimeEnabled: (e: boolean) => void;
   onSetMicLoopback: (v: boolean) => void;
   onSetPeerVolume: (peerId: string, volume: number) => void;
   onSetPeerLocalMuted: (peerId: string, muted: boolean) => void;
@@ -271,7 +277,13 @@ export function VoiceRoomDrawer({
                           <span className={`cd-dot ${peer.muted || peer.localMuted ? 'cd-dot--negative' : peer.speaking ? 'cd-dot--accent' : ''}`} />
                           <span className="cd-cell-title truncate">{peer.name}</span>
                           {peer.speaking && <Badge tone="accent">说话中</Badge>}
-                          {peer.connectionState === 'connected' ? null : (
+                          {peer.connectionState === 'connected' ? (
+                            peer.rttMs !== undefined ? (
+                              <Badge tone={peer.rttMs > 180 ? 'warning' : 'neutral'}>
+                                {peer.rttMs} ms · {peer.transportType === 'relay' ? 'TURN' : '直连'}
+                              </Badge>
+                            ) : null
+                          ) : (
                             <Badge tone="warning">{peer.connectionState === 'failed' ? 'NAT 未连通' : '连线中'}</Badge>
                           )}
                         </div>
@@ -303,30 +315,80 @@ export function VoiceRoomDrawer({
             </section>
 
             <section className="cd-panel cd-panel--well" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <label className="cd-field">
-                <span style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>降噪门限（过滤键盘声：{snapshot.vadThreshold}）</span>
-                  <span className="faint num">当前输入 {snapshot.micLevel}</span>
-                </span>
-                <div className="cd-meter">
-                  <div className="cd-meter-fill" style={{ width: `${Math.min(100, snapshot.micLevel)}%` }} />
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={50}
-                  value={snapshot.vadThreshold}
-                  onChange={(e) => onSetVadThreshold(Number(e.target.value))}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13, fontWeight: 500 }}>发言模式</span>
+                <Segment
+                  label="语音发言模式"
+                  value={snapshot.talkMode}
+                  onChange={onSetTalkMode}
+                  items={[
+                    { id: 'vad', label: '自由麦 (VAD)' },
+                    { id: 'ptt', label: '按键说话 (PTT)' }
+                  ]}
                 />
-              </label>
+              </div>
 
+              {snapshot.talkMode === 'ptt' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <Button
+                    variant={snapshot.pttPressed ? 'accent' : 'secondary'}
+                    disabled={snapshot.muted}
+                    onPointerDown={() => onSetPttPressed(true)}
+                    onPointerUp={() => onSetPttPressed(false)}
+                    onPointerLeave={() => onSetPttPressed(false)}
+                    onPointerCancel={() => onSetPttPressed(false)}
+                  >
+                    <Microphone size={15} />
+                    <span>{snapshot.pttPressed ? '正在发言…松开闭麦' : '按住说话（或在窗口内长按 V 键）'}</span>
+                  </Button>
+                  <div className="cd-meter">
+                    <div className="cd-meter-fill" style={{ width: `${Math.min(100, snapshot.micLevel)}%` }} />
+                  </div>
+                </div>
+              ) : (
+                <label className="cd-field">
+                  <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>降噪门限（过滤键盘声：{snapshot.vadThreshold}）</span>
+                    <span className="faint num">当前输入 {snapshot.micLevel}</span>
+                  </span>
+                  <div className="cd-meter">
+                    <div className="cd-meter-fill" style={{ width: `${Math.min(100, snapshot.micLevel)}%` }} />
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={40}
+                    value={snapshot.vadThreshold}
+                    onChange={(e) => onSetVadThreshold(Number(e.target.value))}
+                  />
+                </label>
+              )}
+
+              <div className="cd-switch-row" style={{ alignItems: 'center' }}>
+                <span style={{ fontSize: 13 }}>进出房 / 开闭麦轻提示音</span>
+                <ToggleSwitch label="语音提示音" checked={snapshot.chimeEnabled} onChange={onSetChimeEnabled} />
+              </div>
               <div className="cd-switch-row" style={{ alignItems: 'center' }}>
                 <span style={{ fontSize: 13 }}>麦克风监听自测（听到自己声音）</span>
                 <ToggleSwitch label="麦克风自测" checked={snapshot.micLoopback} onChange={onSetMicLoopback} />
               </div>
-              <div className="cd-switch-row" style={{ alignItems: 'center' }}>
-                <span style={{ fontSize: 13 }}>全局一键闭麦快捷键（Ctrl+Shift+M）</span>
-                <ToggleSwitch label="全局一键闭麦快捷键" checked={hotkeyEnabled} onChange={onToggleHotkey} />
+              <div className="cd-switch-row" style={{ alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 13 }}>全局一键闭麦（{settings.voiceMuteHotkey || 'Ctrl+Shift+M'}）</span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <select
+                    className="cd-select"
+                    style={{ width: 126, height: 28, fontSize: 12, padding: '0 8px' }}
+                    aria-label="选择全局闭麦快捷键"
+                    value={settings.voiceMuteHotkey || 'CommandOrControl+Shift+M'}
+                    onChange={(e) => void onUpdateSettings({ voiceMuteHotkey: e.target.value }).then(() => onNotify(`全局闭麦键已设为 ${e.target.value}`))}
+                  >
+                    <option value="CommandOrControl+Shift+M">Ctrl+Shift+M</option>
+                    <option value="F9">F9</option>
+                    <option value="F10">F10</option>
+                    <option value="Alt+M">Alt+M</option>
+                  </select>
+                  <ToggleSwitch label="全局一键闭麦快捷键" checked={hotkeyEnabled} onChange={onToggleHotkey} />
+                </div>
               </div>
               <div className="cd-switch-row" style={{ alignItems: 'center' }}>
                 <span style={{ fontSize: 13 }}>游戏内左上角说话人浮窗</span>

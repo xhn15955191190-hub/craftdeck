@@ -1,7 +1,7 @@
 import React, { useEffect, useState, type ReactNode } from 'react';
 import { MULTIPLAYER_ABOUT_NOTICES } from '../../../../../src/multiplayer/aboutNotices.js';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
-import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
+import type { LauncherUpdateCheckResult, LauncherUpdateDownloadState } from '../../../../../src/launcher/appUpdater.js';
 import type { JavaRuntimeInfo } from '../../../../../src/launcher/javaRuntimeManager.js';
 import { checkJvmPresetCompatibility, JVM_OPTIMIZATION_PRESETS, type JvmPresetId } from '../../../../../src/launcher/jvmPresets.js';
 import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
@@ -53,7 +53,11 @@ export function SettingsView({
   javaRuntimes,
   accounts,
   updateInfo,
+  updateDownload,
   onCheckUpdates,
+  onDownloadUpdate,
+  onCancelUpdateDownload,
+  onInstallUpdate,
   onUpdateSettings,
   onOpenAccountDrawer,
   onRefresh,
@@ -64,7 +68,11 @@ export function SettingsView({
   javaRuntimes: JavaRuntimeInfo[];
   accounts?: LauncherAccountCatalog | null;
   updateInfo?: LauncherUpdateCheckResult | null;
+  updateDownload?: LauncherUpdateDownloadState;
   onCheckUpdates?: () => Promise<LauncherUpdateCheckResult | null>;
+  onDownloadUpdate?: () => Promise<void>;
+  onCancelUpdateDownload?: () => Promise<void>;
+  onInstallUpdate?: () => Promise<void>;
   onUpdateSettings: (patch: Partial<LauncherSettings>) => Promise<unknown>;
   onOpenAccountDrawer: () => void;
   onRefresh?: () => Promise<void>;
@@ -829,8 +837,8 @@ export function SettingsView({
           description="CraftDeck 0.1.0，MIT 协议。第三方组件的完整许可证随程序放在 licenses 目录。"
           testId="settings-open-source-notices"
         >
-          <div className="cd-switch-row" style={{ alignItems: 'center', paddingBottom: 10, borderBottom: '1px solid var(--border)' }}>
-            <div style={{ minWidth: 0 }}>
+          <div className="cd-switch-row" style={{ alignItems: 'center', paddingBottom: 10, borderBottom: '1px solid var(--border)', flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ minWidth: 0, flex: '1 1 240px' }}>
               <div className="cd-switch-row-title">
                 启动器版本检查
                 {updateInfo?.hasUpdate ? (
@@ -840,21 +848,52 @@ export function SettingsView({
                 )}
               </div>
               <p className="cd-subline">
-                {updateInfo?.hasUpdate
-                  ? `发现新版 ${updateInfo.releaseName || `v${updateInfo.latestVersion}`}，点击右侧前往下载。`
-                  : '启动时自动静默检查 GitHub Releases 新版本。'}
+                {updateDownload?.status === 'downloading'
+                  ? `正在下载 v${updateDownload.version ?? updateInfo?.latestVersion ?? ''}：${formatBytes(updateDownload.downloadedBytes)}${updateDownload.totalBytes ? ` / ${formatBytes(updateDownload.totalBytes)}（${updateDownload.percent}%）` : ''}`
+                  : updateDownload?.status === 'ready'
+                    ? `v${updateDownload.version ?? updateInfo?.latestVersion ?? ''} 安装包已下载并校验通过，点击右侧立即升级。`
+                    : updateInfo?.hasUpdate
+                      ? `发现新版 ${updateInfo.releaseName || `v${updateInfo.latestVersion}`}，支持应用内直接下载并唤起安装器升级。`
+                      : '启动时自动静默检查 GitHub Releases 新版本。'}
               </p>
+              {updateDownload?.status === 'downloading' && (
+                <div className="cd-meter" style={{ marginTop: 8 }}>
+                  <div className="cd-meter-fill" style={{ width: `${Math.max(3, updateDownload.percent)}%` }} />
+                </div>
+              )}
+              {updateDownload?.status === 'error' && updateDownload.error && (
+                <p className="cd-cell-sub" style={{ color: 'var(--negative)', margin: '4px 0 0' }}>
+                  {updateDownload.error}
+                </p>
+              )}
             </div>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flex: 'none' }}>
-              {updateInfo?.hasUpdate && updateInfo.downloadUrl && (
-                <Button size="sm" variant="accent" onClick={() => void api.openExternalHttps(updateInfo.downloadUrl!)}>
-                  下载新版
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none', flexWrap: 'wrap' }}>
+              {updateDownload?.status === 'ready' && onInstallUpdate ? (
+                <Button size="sm" variant="accent" onClick={() => void onInstallUpdate()}>
+                  立即安装并重启更新
                 </Button>
+              ) : updateDownload?.status === 'downloading' && onCancelUpdateDownload ? (
+                <Button size="sm" variant="ghost" onClick={() => void onCancelUpdateDownload()}>
+                  取消下载
+                </Button>
+              ) : updateInfo?.hasUpdate && (
+                <>
+                  {onDownloadUpdate && api.updater?.download && (
+                    <Button size="sm" variant="accent" onClick={() => void onDownloadUpdate()}>
+                      应用内下载新版
+                    </Button>
+                  )}
+                  {updateInfo.downloadUrl && (
+                    <Button size="sm" variant="ghost" onClick={() => void api.openExternalHttps(updateInfo.downloadUrl!)}>
+                      浏览器打开
+                    </Button>
+                  )}
+                </>
               )}
               {onCheckUpdates && (
                 <Button
                   size="sm"
-                  disabled={checkingUpdate}
+                  disabled={checkingUpdate || updateDownload?.status === 'downloading'}
                   onClick={async () => {
                     setCheckingUpdate(true);
                     try { await onCheckUpdates(); } finally { setCheckingUpdate(false); }

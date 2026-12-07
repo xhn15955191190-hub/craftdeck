@@ -709,7 +709,12 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         latestVersion: '0.1.0',
         hasUpdate: false,
         checkedAt: new Date().toISOString()
-      })
+      }),
+      status: async () => ({ status: 'idle', downloadedBytes: 0, totalBytes: 0, percent: 0 }),
+      download: async () => ({ status: 'ready', version: '0.1.0', filePath: 'C:\\Mock\\CraftDeck-Setup.exe', downloadedBytes: 1024, totalBytes: 1024, percent: 100 }),
+      cancel: async () => ({ status: 'canceled', downloadedBytes: 0, totalBytes: 0, percent: 0 }),
+      install: async () => ({ launched: true, filePath: 'C:\\Mock\\CraftDeck-Setup.exe' }),
+      onProgress: () => () => undefined
     },
     storage: {
       analyze: async () => ({

@@ -22,6 +22,9 @@ import {
   encodeMqttSubscribe,
   MQTT_PACKET
 } from '../../../../../src/launcher/mqttLite.js';
+import { playVoiceChime, type VoiceChimeKind } from './voiceChimes.js';
+
+export type VoiceTalkMode = 'vad' | 'ptt';
 
 export type VoicePeerState = {
   id: string;
@@ -31,6 +34,8 @@ export type VoicePeerState = {
   speaking: boolean;
   volume: number; // 0..200 (%)
   connectionState: RTCPeerConnectionState | 'connecting';
+  rttMs?: number;
+  transportType?: 'p2p' | 'relay';
 };
 
 export type VoiceRoomStatus = 'idle' | 'connecting' | 'connected' | 'error';
@@ -42,6 +47,9 @@ export type VoiceRoomSnapshot = {
   muted: boolean;
   deafened: boolean;
   speaking: boolean;
+  talkMode: VoiceTalkMode;
+  pttPressed: boolean;
+  chimeEnabled: boolean;
   micLevel: number; // 0..100
   vadThreshold: number; // 0..40
   micLoopback: boolean;
@@ -70,6 +78,8 @@ type PeerRecord = {
   speaking: boolean;
   volume: number;
   connectionState: RTCPeerConnectionState | 'connecting';
+  rttMs?: number;
+  transportType?: 'p2p' | 'relay';
   pc: RTCPeerConnection;
   audioEl?: HTMLAudioElement;
   sourceNode?: MediaStreamAudioSourceNode;
@@ -144,6 +154,7 @@ export class VoiceRoomClient {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private meterTimer: ReturnType<typeof setInterval> | null = null;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
   private iceServers: RTCIceServer[] = DEFAULT_STUN_SERVERS;
   private outputDeviceId = '';
 
@@ -159,6 +170,9 @@ export class VoiceRoomClient {
   private muted = false;
   private deafened = false;
   private speaking = false;
+  private talkMode: VoiceTalkMode = 'vad';
+  private pttPressed = false;
+  private chimeEnabled = true;
   private micLevel = 0;
   private vadThreshold = 8;
   private micLoopback = false;
@@ -187,6 +201,9 @@ export class VoiceRoomClient {
       muted: this.muted,
       deafened: this.deafened,
       speaking: this.speaking,
+      talkMode: this.talkMode,
+      pttPressed: this.pttPressed,
+      chimeEnabled: this.chimeEnabled,
       micLevel: this.micLevel,
       vadThreshold: this.vadThreshold,
       micLoopback: this.micLoopback,
@@ -197,7 +214,9 @@ export class VoiceRoomClient {
         localMuted: p.localMuted,
         speaking: p.speaking,
         volume: p.volume,
-        connectionState: p.connectionState
+        connectionState: p.connectionState,
+        ...(p.rttMs !== undefined ? { rttMs: p.rttMs } : {}),
+        ...(p.transportType ? { transportType: p.transportType } : {})
       })),
       ...(this.errorMessage ? { error: this.errorMessage } : {})
     };
@@ -259,6 +278,8 @@ export class VoiceRoomClient {
       this.status = 'connected';
       this.startAudioMetering();
       this.startHeartbeat();
+      this.startStatsPolling();
+      this.maybeChime('join');
       this.sendSignal({ type: 'join', from: this.clientId, name: this.displayName, muted: this.muted });
       this.emit();
     } catch (error) {
@@ -492,6 +513,7 @@ export class VoiceRoomClient {
         const muted = msg.muted === true;
         if (!existing && this.peers.size >= MAX_PEERS) return;
         const peer = this.ensurePeer(from, name, muted);
+        if (!existing) this.maybeChime('join');
         this.sendSignal({
           type: 'presence',
           from: this.clientId,
@@ -537,6 +559,7 @@ export class VoiceRoomClient {
       case 'leave': {
         if (existing) {
           this.removePeer(from);
+          this.maybeChime('leave');
           this.emit();
         }
         break;
@@ -800,8 +823,12 @@ export class VoiceRoomClient {
         if (!this.muted && lvl >= this.vadThreshold) {
           this.lastAboveVadAt = now;
         }
-        const gateOpen = !this.muted && (this.vadThreshold === 0 || now - this.lastAboveVadAt < 400);
-        const nextSpeaking = gateOpen && lvl >= Math.max(4, this.vadThreshold);
+        const gateOpen = !this.muted && (
+          this.talkMode === 'ptt'
+            ? this.pttPressed
+            : (this.vadThreshold === 0 || now - this.lastAboveVadAt < 400)
+        );
+        const nextSpeaking = gateOpen && (this.talkMode === 'ptt' ? lvl >= 3 : lvl >= Math.max(4, this.vadThreshold));
 
         // Smoothly gate outbound Web Audio gain (localAnalyser sits UPSTREAM so it never deadlocks!)
         if (this.vadGateGain && this.audioCtx) {
@@ -854,13 +881,91 @@ export class VoiceRoomClient {
     }, 12_000);
   }
 
+  private maybeChime(kind: VoiceChimeKind): void {
+    if (!this.chimeEnabled || this.deafened) return;
+    playVoiceChime(this.audioCtx, kind);
+  }
+
+  private startStatsPolling(): void {
+    if (this.statsTimer) clearInterval(this.statsTimer);
+    this.statsTimer = setInterval(() => {
+      if (this.closed || this.status !== 'connected' || this.peers.size === 0) return;
+      void Promise.all(
+        Array.from(this.peers.values()).map(async (peer) => {
+          if (peer.pc.connectionState !== 'connected') return false;
+          try {
+            const report = await peer.pc.getStats();
+            let activePair: { currentRoundTripTime?: number; localCandidateId?: string; remoteCandidateId?: string } | null = null;
+            const candidates = new Map<string, { candidateType?: string }>();
+            report.forEach((stat) => {
+              if (stat.type === 'local-candidate' || stat.type === 'remote-candidate') {
+                candidates.set(stat.id, stat as { candidateType?: string });
+              } else if (stat.type === 'candidate-pair') {
+                const pair = stat as { state?: string; nominated?: boolean; currentRoundTripTime?: number; localCandidateId?: string; remoteCandidateId?: string };
+                if (pair.state === 'succeeded' && (pair.nominated || !activePair)) {
+                  activePair = pair;
+                }
+              }
+            });
+            if (!activePair) return false;
+            const pair = activePair as { currentRoundTripTime?: number; localCandidateId?: string; remoteCandidateId?: string };
+            const nextRtt = typeof pair.currentRoundTripTime === 'number' && Number.isFinite(pair.currentRoundTripTime)
+              ? Math.max(1, Math.round(pair.currentRoundTripTime * 1000))
+              : peer.rttMs;
+            const localType = pair.localCandidateId ? candidates.get(pair.localCandidateId)?.candidateType : undefined;
+            const remoteType = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId)?.candidateType : undefined;
+            const nextTransport: 'p2p' | 'relay' = (localType === 'relay' || remoteType === 'relay') ? 'relay' : 'p2p';
+            const changed = peer.rttMs !== nextRtt || peer.transportType !== nextTransport;
+            peer.rttMs = nextRtt;
+            peer.transportType = nextTransport;
+            return changed;
+          } catch {
+            return false;
+          }
+        })
+      ).then((flags) => {
+        if (!this.closed && flags.some(Boolean)) this.emit();
+      });
+    }, 3_000);
+  }
+
   public setMuted(next: boolean): void {
+    const changed = this.muted !== next;
     this.muted = next;
     if (this.vadGateGain && this.audioCtx && next) {
       this.vadGateGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.01);
     }
     if (next) this.speaking = false;
+    if (changed) this.maybeChime(next ? 'mute' : 'unmute');
     this.sendSignal({ type: 'state', from: this.clientId, name: this.displayName, muted: next });
+    this.emit();
+  }
+
+  public setTalkMode(mode: VoiceTalkMode): void {
+    this.talkMode = mode;
+    if (mode === 'ptt') {
+      this.pttPressed = false;
+      if (this.vadGateGain && this.audioCtx) {
+        this.vadGateGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.01);
+      }
+      this.speaking = false;
+    }
+    this.emit();
+  }
+
+  public setPttPressed(pressed: boolean): void {
+    if (this.talkMode !== 'ptt' || this.pttPressed === pressed) return;
+    this.pttPressed = pressed;
+    if (this.vadGateGain && this.audioCtx) {
+      const target = !this.muted && pressed ? 1 : 0;
+      this.vadGateGain.gain.setTargetAtTime(target, this.audioCtx.currentTime, 0.01);
+    }
+    if (!pressed) this.speaking = false;
+    this.emit();
+  }
+
+  public setChimeEnabled(enabled: boolean): void {
+    this.chimeEnabled = enabled;
     this.emit();
   }
 
@@ -918,6 +1023,7 @@ export class VoiceRoomClient {
     if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
     if (this.meterTimer) { clearInterval(this.meterTimer); this.meterTimer = null; }
+    if (this.statsTimer) { clearInterval(this.statsTimer); this.statsTimer = null; }
 
     for (const id of Array.from(this.peers.keys())) {
       this.removePeer(id);

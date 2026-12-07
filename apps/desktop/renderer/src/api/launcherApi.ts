@@ -36,7 +36,7 @@ import type { InstanceMetadata, InstanceMetadataPatch } from '../../../../../src
 import type { LocalCrashAnalysis, DiagnosticKind } from '../../../../../src/launcher/crashAnalyzer.js';
 import type { PreLaunchHealthCheckResult } from '../../../../../src/launcher/preLaunchHealthCheck.js';
 import type { LaunchProfile, LaunchProfileInput, LaunchProfilePatch } from '../../../../../src/launcher/launchProfileManager.js';
-import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
+import type { LauncherUpdateCheckResult, LauncherUpdateDownloadState } from '../../../../../src/launcher/appUpdater.js';
 import type { ConfigEditData, ConfigSaveResult } from '../../../../../src/launcher/configManager.js';
 import type { DatapackEntry } from '../../../../../src/launcher/datapackManager.js';
 import type { CommonGameOptions, CommonGameOptionsPatch } from '../../../../../src/launcher/gameOptionsManager.js';
@@ -388,6 +388,11 @@ export interface CraftDeckApi {
   };
   updater?: {
     check(payload?: { repoSlug?: string }): Promise<LauncherUpdateCheckResult>;
+    status?(): Promise<LauncherUpdateDownloadState>;
+    download?(): Promise<LauncherUpdateDownloadState>;
+    cancel?(): Promise<LauncherUpdateDownloadState>;
+    install?(): Promise<{ launched: boolean; filePath: string }>;
+    onProgress?(cb: (state: LauncherUpdateDownloadState) => void): () => void;
   };
   storage?: {
     analyze(payload?: { minecraftRoot?: string }): Promise<LauncherStorageReport>;

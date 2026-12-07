@@ -1,9 +1,17 @@
+import { spawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app, clipboard, ipcMain, nativeImage, shell } from 'electron';
 import { validateLauncherModListRequest } from '../../../../src/desktop/ipcValidation.js';
-import { checkLauncherUpdate, DEFAULT_UPDATE_REPO } from '../../../../src/launcher/appUpdater.js';
+import {
+  checkLauncherUpdate,
+  DEFAULT_UPDATE_REPO,
+  downloadLauncherUpdateInstaller,
+  isTrustedInstallerDownloadUrl,
+  verifyDownloadedUpdateInstaller,
+  type LauncherUpdateDownloadState
+} from '../../../../src/launcher/appUpdater.js';
 import { readConfigFileForEdit, saveConfigFile } from '../../../../src/launcher/configManager.js';
 import {
   listSaveDatapacks,
@@ -375,13 +383,146 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     });
   });
 
-  // ---------- Launcher Self-Update Checker ----------
+  // ---------- Launcher Self-Update Checker & In-App Installer ----------
+  const updatesDir = path.join(desktopPaths.dataDir, 'updates');
+  let lastVerifiedUpdate: { version: string; downloadUrl: string } | null = null;
+  let updateDownloadAbort: AbortController | null = null;
+  let updateDownloadState: LauncherUpdateDownloadState = {
+    status: 'idle',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0
+  };
+
+  const emitUpdateDownloadState = (next: LauncherUpdateDownloadState) => {
+    updateDownloadState = next;
+    const win = ctx.mainWindow;
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('launcher:updater:progress', next);
+    }
+  };
+
   ipcMain.handle('launcher:updater:check', async (event) => {
     requireTrustedMainWindowFrame(event);
-    return checkLauncherUpdate({
+    const res = await checkLauncherUpdate({
       currentVersion: app.getVersion() || '0.1.0',
       repoSlug: DEFAULT_UPDATE_REPO
     });
+    if (res.hasUpdate && res.downloadUrl && isTrustedInstallerDownloadUrl(res.downloadUrl, DEFAULT_UPDATE_REPO)) {
+      lastVerifiedUpdate = { version: res.latestVersion, downloadUrl: res.downloadUrl };
+    }
+    return res;
+  });
+
+  ipcMain.handle('launcher:updater:status', (event) => {
+    requireTrustedMainWindowFrame(event);
+    return updateDownloadState;
+  });
+
+  ipcMain.handle('launcher:updater:download', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    if (updateDownloadState.status === 'downloading') {
+      return updateDownloadState;
+    }
+    if (!lastVerifiedUpdate) {
+      const checked = await checkLauncherUpdate({
+        currentVersion: app.getVersion() || '0.1.0',
+        repoSlug: DEFAULT_UPDATE_REPO
+      });
+      if (!checked.hasUpdate || !checked.downloadUrl || !isTrustedInstallerDownloadUrl(checked.downloadUrl, DEFAULT_UPDATE_REPO)) {
+        throw new Error('当前没有可自动下载的 Windows 安装包更新');
+      }
+      lastVerifiedUpdate = { version: checked.latestVersion, downloadUrl: checked.downloadUrl };
+    }
+
+    const target = lastVerifiedUpdate;
+    const ac = new AbortController();
+    updateDownloadAbort = ac;
+    emitUpdateDownloadState({
+      status: 'downloading',
+      version: target.version,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: 0
+    });
+
+    try {
+      const downloaded = await downloadLauncherUpdateInstaller({
+        downloadUrl: target.downloadUrl,
+        version: target.version,
+        updatesDir,
+        repoSlug: DEFAULT_UPDATE_REPO,
+        signal: ac.signal,
+        onProgress: ({ downloadedBytes, totalBytes, percent }) => {
+          emitUpdateDownloadState({
+            status: 'downloading',
+            version: target.version,
+            downloadedBytes,
+            totalBytes,
+            percent
+          });
+        }
+      });
+      emitUpdateDownloadState({
+        status: 'ready',
+        version: target.version,
+        filePath: downloaded.filePath,
+        downloadedBytes: downloaded.sizeBytes,
+        totalBytes: downloaded.sizeBytes,
+        percent: 100
+      });
+      return updateDownloadState;
+    } catch (error) {
+      const canceled = ac.signal.aborted;
+      emitUpdateDownloadState({
+        status: canceled ? 'canceled' : 'error',
+        version: target.version,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        ...(canceled ? {} : { error: error instanceof Error ? error.message : '下载更新失败' })
+      });
+      if (canceled) return updateDownloadState;
+      throw error;
+    } finally {
+      if (updateDownloadAbort === ac) updateDownloadAbort = null;
+    }
+  });
+
+  ipcMain.handle('launcher:updater:cancel', (event) => {
+    requireTrustedMainWindowFrame(event);
+    if (updateDownloadAbort) {
+      updateDownloadAbort.abort();
+      updateDownloadAbort = null;
+    }
+    emitUpdateDownloadState({
+      status: 'canceled',
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: 0
+    });
+    return updateDownloadState;
+  });
+
+  ipcMain.handle('launcher:updater:install', async (event) => {
+    requireTrustedMainWindowFrame(event);
+    if (process.platform !== 'win32') {
+      throw new Error('应用内安装器仅支持 Windows');
+    }
+    if (updateDownloadState.status !== 'ready' || !updateDownloadState.filePath) {
+      throw new Error('请先完成新版安装包下载');
+    }
+    const verifiedPath = await verifyDownloadedUpdateInstaller(updateDownloadState.filePath, updatesDir);
+    const child = spawn(verifiedPath, [], {
+      detached: true,
+      stdio: 'ignore',
+      shell: false
+    });
+    child.unref();
+    setTimeout(() => {
+      app.quit();
+    }, 350);
+    return { launched: true, filePath: verifiedPath };
   });
 
   // ---------- Visual Game Options (options.txt) ----------

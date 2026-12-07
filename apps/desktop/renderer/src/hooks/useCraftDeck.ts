@@ -11,7 +11,7 @@ import type {
   MinecraftLauncherSnapshot
 } from '../../../../../src/launcher/launcherSchemas.js';
 import type { PreLaunchHealthCheckResult } from '../../../../../src/launcher/preLaunchHealthCheck.js';
-import type { LauncherUpdateCheckResult } from '../../../../../src/launcher/appUpdater.js';
+import type { LauncherUpdateCheckResult, LauncherUpdateDownloadState } from '../../../../../src/launcher/appUpdater.js';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import { getCraftDeckApi, type NavTabId } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
@@ -76,6 +76,12 @@ export function useCraftDeck() {
   const [activeSkinDataUrl, setActiveSkinDataUrl] = useState<string | undefined>(undefined);
   const [instanceCovers, setInstanceCovers] = useState<Record<string, string>>({});
   const [updateInfo, setUpdateInfo] = useState<LauncherUpdateCheckResult | null>(null);
+  const [updateDownload, setUpdateDownload] = useState<LauncherUpdateDownloadState>({
+    status: 'idle',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0
+  });
   const [toast, setToast] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
 
@@ -535,6 +541,42 @@ export function useCraftDeck() {
     }
   }, [api, showToast]);
 
+  useEffect(() => {
+    const off = api.updater?.onProgress?.((next) => setUpdateDownload(next));
+    void api.updater?.status?.().then((cur) => { if (cur) setUpdateDownload(cur); }).catch(() => undefined);
+    return () => { off?.(); };
+  }, [api]);
+
+  const downloadUpdate = useCallback(async () => {
+    if (!api.updater?.download) return;
+    try {
+      const res = await api.updater.download();
+      setUpdateDownload(res);
+      if (res.status === 'ready') {
+        showToast(`新版 v${res.version ?? ''} 已下载并校验完成，点击「立即安装并重启更新」即可升级`);
+      }
+    } catch (error) {
+      showToast(formatErrorMessage(error, '下载更新安装包失败'));
+    }
+  }, [api, showToast]);
+
+  const cancelUpdateDownload = useCallback(async () => {
+    if (!api.updater?.cancel) return;
+    const res = await api.updater.cancel().catch(() => null);
+    if (res) setUpdateDownload(res);
+    showToast('已取消更新下载');
+  }, [api, showToast]);
+
+  const installDownloadedUpdate = useCallback(async () => {
+    if (!api.updater?.install) return;
+    try {
+      await api.updater.install();
+      showToast('正在启动安装程序并退出当前版本…');
+    } catch (error) {
+      showToast(formatErrorMessage(error, '启动更新安装程序失败'));
+    }
+  }, [api, showToast]);
+
   const dismissFailedTasks = useCallback(() => {
     setGameInstall((prev) => (prev?.status === 'failed' ? null : prev));
     setContentInstall((prev) => (prev?.status === 'failed' ? null : prev));
@@ -577,6 +619,10 @@ export function useCraftDeck() {
     refreshCovers,
     updateInfo,
     checkForUpdates,
+    updateDownload,
+    downloadUpdate,
+    cancelUpdateDownload,
+    installDownloadedUpdate,
     toast,
     showToast,
     refresh,

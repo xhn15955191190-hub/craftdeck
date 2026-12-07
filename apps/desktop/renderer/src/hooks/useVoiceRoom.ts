@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import { generateShortVoiceRoomCode } from '../../../../../src/launcher/mqttLite.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
-import { VoiceRoomClient, type VoiceRoomSnapshot } from '../voice/voiceRoomClient.js';
+import { VoiceRoomClient, type VoiceRoomSnapshot, type VoiceTalkMode } from '../voice/voiceRoomClient.js';
 
 const INITIAL_SNAPSHOT: VoiceRoomSnapshot = {
   status: 'idle',
@@ -11,6 +11,9 @@ const INITIAL_SNAPSHOT: VoiceRoomSnapshot = {
   muted: false,
   deafened: false,
   speaking: false,
+  talkMode: 'vad',
+  pttPressed: false,
+  chimeEnabled: true,
   micLevel: 0,
   vadThreshold: 8,
   micLoopback: false,
@@ -138,6 +141,37 @@ export function useVoiceRoom({
     void api.voice?.updateOverlay({ visible, speakers }).catch(() => undefined);
   }, [api, snapshot.status, snapshot.speaking, snapshot.muted, snapshot.peers, overlayEnabled, displayName]);
 
+  // Window-scoped Push-to-Talk key hold listener (Hold 'V' when not typing in an input)
+  useEffect(() => {
+    if (snapshot.status !== 'connected' || snapshot.talkMode !== 'ptt') return;
+    const isTypingTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+      if (e.code === 'KeyV') {
+        clientRef.current?.setPttPressed(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'KeyV') {
+        clientRef.current?.setPttPressed(false);
+      }
+    };
+    const onBlur = () => clientRef.current?.setPttPressed(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      clientRef.current?.setPttPressed(false);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [snapshot.status, snapshot.talkMode]);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -162,6 +196,9 @@ export function useVoiceRoom({
     toggleMute,
     toggleDeafen,
     setVadThreshold: (v: number) => clientRef.current?.setVadThreshold(v),
+    setTalkMode: (m: VoiceTalkMode) => clientRef.current?.setTalkMode(m),
+    setPttPressed: (p: boolean) => clientRef.current?.setPttPressed(p),
+    setChimeEnabled: (e: boolean) => clientRef.current?.setChimeEnabled(e),
     setMicLoopback: (v: boolean) => clientRef.current?.setMicLoopback(v),
     setPeerVolume: (id: string, vol: number) => clientRef.current?.setPeerVolume(id, vol),
     setPeerLocalMuted: (id: string, muted: boolean) => clientRef.current?.setPeerLocalMuted(id, muted)
