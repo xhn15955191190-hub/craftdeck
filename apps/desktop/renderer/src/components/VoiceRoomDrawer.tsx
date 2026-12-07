@@ -349,7 +349,7 @@ export function VoiceRoomDrawer({
           {advancedOpen && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <p className="cd-cell-sub" style={{ margin: 0 }}>
-                默认使用免配置公共信令直连；如遇校园网或对称 NAT 连不上，可部署仓库内的 <span className="code">docs/voice-relay-cloudflare-worker.js</span>（Cloudflare 免费额度 0 元）并填入下方。
+                默认使用免配置公共信令直连；如遇校园网或对称 NAT 连不上，可按 <span className="code">deploy/voice-relay/README.md</span> 2 分钟免费部署 Cloudflare 信令 + 1 TB/月 TURN 穿透并填入下方。
               </p>
               <label className="cd-field">
                 <span>自定义信令 WebSocket 地址（可选）</span>

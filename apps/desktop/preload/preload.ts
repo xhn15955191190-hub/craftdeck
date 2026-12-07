@@ -250,6 +250,7 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
   voice: {
     setHotkey: (payload: unknown) => invoke('voice:hotkey:set', payload),
     updateOverlay: (payload: unknown) => invoke('voice:overlay:update', payload),
+    fetchRelayIce: (payload: unknown) => invoke('voice:relay:ice', payload),
     onToggleMute: (listener: () => void) => subscribe('voice:hotkey:toggleMute', () => listener())
   },
   reportRendererCrash: (payload: unknown) => invoke('renderer:crash', payload)

@@ -63,16 +63,25 @@ export function useVoiceRoom({
     const clean = roomCode.trim().toUpperCase() || generateShortVoiceRoomCode();
     const chosenIn = devices?.inputDeviceId ?? inputDeviceId;
     const chosenOut = devices?.outputDeviceId ?? outputDeviceId;
+    const buildDefaultRelay =
+      ((import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env?.VITE_DEFAULT_VOICE_SIGNALING_URL ?? '').trim();
+    const effectiveSignalingUrl = settings?.voiceSignalingUrl?.trim() || buildDefaultRelay;
+    let extraIceServers: RTCIceServer[] = [];
+    if (effectiveSignalingUrl && api.voice?.fetchRelayIce) {
+      const res = await api.voice.fetchRelayIce({ signalingUrl: effectiveSignalingUrl }).catch(() => ({ iceServers: [] }));
+      extraIceServers = res.iceServers ?? [];
+    }
     try {
       await clientRef.current!.join({
         roomCode: clean,
         displayName,
         inputDeviceId: chosenIn || undefined,
         outputDeviceId: chosenOut || undefined,
-        signalingUrl: settings?.voiceSignalingUrl,
+        signalingUrl: effectiveSignalingUrl || undefined,
         turnUrl: settings?.voiceTurnUrl,
         turnUsername: settings?.voiceTurnUsername,
         turnCredential: settings?.voiceTurnCredential,
+        extraIceServers,
         vadThreshold: clientRef.current!.getSnapshot().vadThreshold
       });
       onNotify(`已加入语音房间 ${clean}`);
@@ -81,7 +90,7 @@ export function useVoiceRoom({
       onNotify(error instanceof Error ? error.message : '加入语音房间失败');
       return null;
     }
-  }, [displayName, settings, inputDeviceId, outputDeviceId, onNotify]);
+  }, [api, displayName, settings, inputDeviceId, outputDeviceId, onNotify]);
 
   const leaveRoom = useCallback(async () => {
     await clientRef.current?.leave();

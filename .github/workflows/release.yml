@@ -1,0 +1,66 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '可选发布版本号（例如 v0.1.1），留空则使用 package.json 版本'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit & security tests
+        run: npx vitest run --maxWorkers=2
+
+      - name: Build desktop bundle
+        env:
+          # 可选：在 GitHub Secrets 中配置你自己的 Cloudflare Worker 语音中继，即可预置到发给朋友的安装包中
+          VITE_DEFAULT_VOICE_SIGNALING_URL: ${{ secrets.VITE_DEFAULT_VOICE_SIGNALING_URL }}
+        run: npm run desktop:build
+
+      - name: Package Windows NSIS installer
+        run: npx electron-builder --config apps/desktop/electron-builder.json -c.directories.output=release/dist
+
+      - name: Run packaged Electron E2E smoke test
+        run: npm run test:e2e
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: craftdeck-windows-installer
+          path: |
+            release/dist/CraftDeck Setup *.exe
+            release/dist/CraftDeck Setup *.exe.blockmap
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/dist/CraftDeck Setup *.exe
+            release/dist/CraftDeck Setup *.exe.blockmap

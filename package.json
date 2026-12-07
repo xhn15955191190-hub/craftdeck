@@ -1,7 +1,13 @@
 {
   "name": "craftdeck-launcher",
   "version": "0.1.0",
-  "description": "CraftDeck — standalone minimalist Minecraft desktop launcher with optional Terracotta peer-to-peer multiplayer.",
+  "description": "CraftDeck — 极简、开箱即用的跨版本 Minecraft 桌面启动器，内置开黑语音房与可选 P2P 联机。",
+  "author": "CraftDeck Contributors",
+  "homepage": "https://github.com/xhn15955191190-hub/craftdeck",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xhn15955191190-hub/craftdeck.git"
+  },
   "type": "module",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0",
@@ -16,6 +22,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.desktop.json",
     "test": "vitest run",
+    "test:e2e": "node tests/e2e/electronSmoke.mjs",
     "dev:ui": "vite --config apps/desktop/vite.config.ts",
     "desktop:prepare": "node node_modules/electron/install.js",
     "desktop:build:main": "tsc -p tsconfig.desktop.json",
@@ -55,6 +62,7 @@
     "@vitejs/plugin-react": "6.1.2",
     "electron": "^43.8.4",
     "electron-builder": "^26.15.3",
+    "playwright-core": "^1.65.2",
     "tsx": "^4.23.15",
     "typescript": "^5.7.2",
     "vite": "8.3.4",

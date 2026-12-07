@@ -89,6 +89,32 @@ export function disposeVoiceIpc(): void {
   lastOverlayHtml = '';
 }
 
+function isSafePublicRelayUrl(raw: string): URL | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'wss:' && u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      host === 'localhost'
+      || host === '::1'
+      || host === '0.0.0.0'
+      || host.endsWith('.local')
+      || host.endsWith('.internal')
+      || /^127\./.test(host)
+      || /^10\./.test(host)
+      || /^192\.168\./.test(host)
+      || /^169\.254\./.test(host)
+      || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      || /^(fc|fd|fe80)/i.test(host)
+    ) {
+      return null;
+    }
+    return u;
+  } catch {
+    return null;
+  }
+}
+
 export function registerVoiceIpc(ctx: MainIpcContext): void {
   const { requireTrustedMainWindowFrame } = ctx;
 
@@ -211,5 +237,47 @@ export function registerVoiceIpc(ctx: MainIpcContext): void {
       overlayWindow.showInactive();
     }
     return { visible: true };
+  });
+
+  ipcMain.handle('voice:relay:ice', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const signalingUrl = typeof raw.signalingUrl === 'string' ? raw.signalingUrl.trim() : '';
+    const parsed = isSafePublicRelayUrl(signalingUrl);
+    if (!parsed) return { iceServers: [] };
+
+    const turnEndpoint = new URL(`https://${parsed.host}/turn`);
+    const token = parsed.searchParams.get('token');
+    if (token) turnEndpoint.searchParams.set('token', token);
+
+    try {
+      const res = await fetch(turnEndpoint.toString(), {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(4_000)
+      });
+      if (!res.ok) return { iceServers: [] };
+      const json = (await res.json()) as { iceServers?: unknown };
+      const list = Array.isArray(json?.iceServers) ? json.iceServers : [];
+      const sanitized = list
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .slice(0, 8)
+        .map((item) => {
+          const urlsRaw = Array.isArray(item.urls) ? item.urls : typeof item.urls === 'string' ? [item.urls] : [];
+          const urls = urlsRaw
+            .filter((u): u is string => typeof u === 'string' && /^(turns?|stuns?):[^\s"'<>]+$/i.test(u.trim()))
+            .slice(0, 6);
+          if (!urls.length) return null;
+          return {
+            urls,
+            ...(typeof item.username === 'string' && item.username.length <= 256 ? { username: item.username } : {}),
+            ...(typeof item.credential === 'string' && item.credential.length <= 512 ? { credential: item.credential } : {})
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+      return { iceServers: sanitized };
+    } catch {
+      return { iceServers: [] };
+    }
   });
 }

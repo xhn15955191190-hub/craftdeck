@@ -396,6 +396,7 @@ export interface CraftDeckApi {
   voice?: {
     setHotkey(payload: { enabled: boolean; accelerator?: string }): Promise<{ registered: boolean; accelerator: string }>;
     updateOverlay(payload: { visible: boolean; speakers: Array<{ name: string; speaking: boolean; muted: boolean }> }): Promise<{ visible: boolean }>;
+    fetchRelayIce?(payload: { signalingUrl: string }): Promise<{ iceServers: Array<{ urls: string[]; username?: string; credential?: string }> }>;
     onToggleMute(cb: () => void): () => void;
   };
 }

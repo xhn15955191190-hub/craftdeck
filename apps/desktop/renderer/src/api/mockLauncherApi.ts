@@ -738,6 +738,7 @@ export function createMockCraftDeckApi(): CraftDeckApi {
     voice: {
       setHotkey: async ({ enabled, accelerator }) => ({ registered: enabled, accelerator: accelerator ?? 'CommandOrControl+Shift+M' }),
       updateOverlay: async ({ visible }) => ({ visible }),
+      fetchRelayIce: async () => ({ iceServers: [] }),
       onToggleMute: () => () => undefined
     }
   };

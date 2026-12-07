@@ -1,0 +1,11 @@
+name = "craftdeck-voice-relay"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[durable_objects.bindings]]
+name = "VOICE_ROOMS"
+class_name = "VoiceRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["VoiceRoomDO"]

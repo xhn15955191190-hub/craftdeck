@@ -58,6 +58,7 @@ export type VoiceJoinOptions = {
   turnUrl?: string;
   turnUsername?: string;
   turnCredential?: string;
+  extraIceServers?: RTCIceServer[];
   vadThreshold?: number;
 };
 
@@ -223,6 +224,9 @@ export class VoiceRoomClient {
     this.clientId = randomId('cd');
 
     this.iceServers = [...DEFAULT_STUN_SERVERS];
+    if (options.extraIceServers?.length) {
+      this.iceServers.push(...options.extraIceServers);
+    }
     if (options.turnUrl?.trim()) {
       this.iceServers.push({
         urls: options.turnUrl.trim(),
