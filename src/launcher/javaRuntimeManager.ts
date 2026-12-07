@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';
+import { createGameEnvironment } from './launchIdentity.js';
 import {
   javaExecutableNames,
   pathEnvironmentDelimiter
@@ -122,9 +123,12 @@ export async function readJavaVersion(
   const output = await new Promise<string>((resolve, reject) => {
     const child = spawn(checkedPath, ['-version'], {
       shell: false,
-      windowsHide: true
+      windowsHide: true,
+      env: createGameEnvironment(process.env)
     });
     const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const MAX_PROBE_BYTES = 64 * 1024;
     let settled = false;
     const settle = (action: () => void) => {
       if (settled) return;
@@ -132,7 +136,16 @@ export async function readJavaVersion(
       clearTimeout(timer);
       action();
     };
-    const onData = (chunk: Buffer) => { if (!settled) chunks.push(Buffer.from(chunk)); };
+    const onData = (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_PROBE_BYTES) {
+        try { child.kill?.(); } catch { /* ignore */ }
+        settle(() => reject(new Error('java -version output exceeded safety limit')));
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    };
     child.stdout?.on('data', onData);
     child.stderr?.on('data', onData);
     const timer = setTimeout(() => {
@@ -189,7 +202,11 @@ export function resolveJavaVersionExecutable(
   javaPath: string,
   platform: NodeJS.Platform = process.platform
 ): string {
-  const absolutePath = path.resolve(javaPath);
+  const trimmed = javaPath.trim();
+  if (!trimmed || trimmed.includes('\0') || /^(\\\\|\/\/)/.test(trimmed)) {
+    throw new Error('javaPath must be a local file path');
+  }
+  const absolutePath = path.resolve(trimmed);
   const executable = path.basename(absolutePath).toLowerCase();
   if (!isJavaExecutableName(executable)) {
     throw new Error('javaPath must point to a java or javaw executable');
@@ -197,9 +214,19 @@ export function resolveJavaVersionExecutable(
   if (!isFile(absolutePath)) {
     throw new Error('javaPath must point to an existing Java executable');
   }
+  // Verify canonical realpath target also ends in a java/javaw executable (blocks symlink spoofing)
+  const canonical = fs.realpathSync(absolutePath);
+  if (!isJavaExecutableName(path.basename(canonical).toLowerCase())) {
+    throw new Error('javaPath target must resolve to a java or javaw executable');
+  }
   if (executable === 'javaw.exe' || executable === 'javaw') {
     const sibling = path.join(path.dirname(absolutePath), platform === 'win32' ? 'java.exe' : 'java');
-    if (isFile(sibling)) return path.resolve(sibling);
+    if (isFile(sibling)) {
+      const siblingCanon = fs.realpathSync(sibling);
+      if (isJavaExecutableName(path.basename(siblingCanon).toLowerCase())) {
+        return path.resolve(sibling);
+      }
+    }
   }
   return absolutePath;
 }

@@ -113,6 +113,7 @@ export function InstancesView({
   if (activeDetail) {
     return (
       <InstanceDetailView
+        key={activeDetail.versionId}
         api={api}
         settings={settings}
         instance={activeDetail}

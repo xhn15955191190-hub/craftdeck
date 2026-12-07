@@ -19,8 +19,13 @@ export type ArchiveFileSpec = {
   sizeBytes: number;
 };
 
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const MAX_STREAM_ARCHIVE_ENTRIES = 60_000;
+const MAX_STREAM_ENTRY_BYTES = 1024 * 1024 * 1024; // 1 GiB per file
+const MAX_STREAM_TOTAL_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB total archive budget
+
 export function assertSafeArchiveEntryName(name: string): void {
-  if (!name || name.includes('\0') || name.includes('\\')) {
+  if (!name || name.includes('\0') || name.includes('\\') || name.includes(':')) {
     throw new Error(`Unsafe archive path: ${name}`);
   }
   if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) {
@@ -29,7 +34,7 @@ export function assertSafeArchiveEntryName(name: string): void {
   const trimmed = name.endsWith('/') ? name.slice(0, -1) : name;
   if (!trimmed) throw new Error(`Unsafe archive path: ${name}`);
   const parts = trimmed.split('/');
-  if (parts.some((part) => !part || part === '.' || part === '..')) {
+  if (parts.some((part) => !part || part === '.' || part === '..' || /[. ]$/.test(part) || WINDOWS_RESERVED_NAME_RE.test(part))) {
     throw new Error(`Unsafe archive path: ${name}`);
   }
   const normalized = path.posix.normalize(trimmed);
@@ -181,7 +186,11 @@ export async function withBackupZipEntries<T>(
     await reader.init();
     const entries: Entry[] = [];
     const seen = new Set<string>();
+    let declaredTotalBytes = 0;
     for await (const raw of zip.getEntriesGenerator()) {
+      if (entries.length >= MAX_STREAM_ARCHIVE_ENTRIES) {
+        throw new Error('Archive exceeds maximum entry count.');
+      }
       assertSafeArchiveEntryName(raw.filename);
       const mode = ((raw.externalFileAttributes ?? 0) >>> 16) & 0xf000;
       if (mode === 0xa000) {
@@ -193,6 +202,14 @@ export async function withBackupZipEntries<T>(
       if (!raw.directory) {
         if (![0, 8].includes(raw.compressionMethod)) {
           throw new Error(`Unsupported compression method in archive entry: ${raw.filename}`);
+        }
+        const entrySize = (raw as FileEntry).uncompressedSize ?? 0;
+        if (entrySize > MAX_STREAM_ENTRY_BYTES) {
+          throw new Error(`Archive entry exceeds size limit: ${raw.filename}`);
+        }
+        declaredTotalBytes += entrySize;
+        if (declaredTotalBytes > MAX_STREAM_TOTAL_BYTES) {
+          throw new Error('Archive total uncompressed size exceeds safety limit.');
         }
         const key = process.platform === 'win32' ? raw.filename.toLowerCase() : raw.filename;
         if (seen.has(key)) {
@@ -237,15 +254,27 @@ export async function readZipEntryBuffer(entry: Entry, maxBytes = 1024 * 1024): 
   return Buffer.concat(chunks, total);
 }
 
-export async function extractZipFileEntry(entry: Entry, targetFilePath: string): Promise<void> {
+export async function extractZipFileEntry(
+  entry: Entry,
+  targetFilePath: string,
+  maxBytes = MAX_STREAM_ENTRY_BYTES
+): Promise<void> {
   if (entry.directory) return;
   const fileEntry = entry as FileEntry;
+  if (Number.isSafeInteger(fileEntry.uncompressedSize) && fileEntry.uncompressedSize > maxBytes) {
+    throw new Error(`Archive entry exceeds size limit: ${entry.filename}`);
+  }
   await fs.mkdir(path.dirname(targetFilePath), { recursive: true });
   const handle = await fs.open(targetFilePath, 'w');
+  let writtenTotal = 0;
   try {
     await fileEntry.getData(
       new WritableStream<Uint8Array>({
         write: async (chunk) => {
+          writtenTotal += chunk.byteLength;
+          if (writtenTotal > maxBytes) {
+            throw new Error(`Archive entry exceeds size limit: ${entry.filename}`);
+          }
           let offset = 0;
           while (offset < chunk.byteLength) {
             const written = await handle.write(chunk, offset, chunk.byteLength - offset);
@@ -256,9 +285,12 @@ export async function extractZipFileEntry(entry: Entry, targetFilePath: string):
       }),
       { useWebWorkers: false, checkSignature: true, checkOverlappingEntry: true }
     );
-  } finally {
-    await handle.close();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await fs.rm(targetFilePath, { force: true }).catch(() => undefined);
+    throw error;
   }
+  await handle.close();
 }
 
 export async function commitStagedDirectory(options: {

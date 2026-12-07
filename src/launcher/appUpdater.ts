@@ -40,7 +40,12 @@ export async function checkLauncherUpdate(options: {
   const checkedAt = new Date().toISOString();
   const repoSlug = (options.repoSlug || DEFAULT_UPDATE_REPO).trim();
   const fetcher = options.fetcher ?? fetch;
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug)) {
+  const [owner, repo] = repoSlug.split('/');
+  const validSlug =
+    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug)
+    && owner !== '.' && owner !== '..'
+    && repo !== '.' && repo !== '..';
+  if (!validSlug) {
     return {
       currentVersion: options.currentVersion,
       latestVersion: options.currentVersion,
@@ -83,9 +88,12 @@ export async function checkLauncherUpdate(options: {
       assets?: Array<{ name?: string; browser_download_url?: string }>;
     };
     const latestTag = (data.tag_name || options.currentVersion).replace(/^v/i, '');
-    const exeAsset = data.assets?.find((a) => a.name && /\.exe$/i.test(a.name) && /^https:\/\//i.test(a.browser_download_url ?? ''));
+    const expectedRepoPrefix = `https://github.com/${repoSlug.toLowerCase()}/releases/`;
+    const isTrustedReleaseUrl = (url?: string): boolean =>
+      Boolean(url && url.toLowerCase().startsWith(expectedRepoPrefix));
+    const exeAsset = data.assets?.find((a) => a.name && /\.exe$/i.test(a.name) && isTrustedReleaseUrl(a.browser_download_url));
     const downloadUrl = exeAsset?.browser_download_url
-      ?? (data.html_url && /^https:\/\//i.test(data.html_url) ? data.html_url : `https://github.com/${repoSlug}/releases`);
+      ?? (isTrustedReleaseUrl(data.html_url) ? data.html_url : `https://github.com/${repoSlug}/releases`);
     return {
       currentVersion: options.currentVersion,
       latestVersion: latestTag,

@@ -4,11 +4,31 @@ import type { LauncherSettings, ParsedMinecraftVersion } from './launcherSchemas
 import { buildLaunchCommand } from './launchCommandBuilder.js';
 import { offlineLaunchIdentity } from './launchIdentity.js';
 
-function quoteBatArg(arg: string): string {
+function assertSafeBatToken(value: string, label: string): void {
+  if (/[\r\n\u0000]/.test(value)) {
+    throw new Error(`Unsafe control character in ${label}`);
+  }
+  if (value.includes('"')) {
+    throw new Error(`Unsafe double-quote in ${label}`);
+  }
+}
+
+function sanitizeBatLabel(label: string): string {
+  return label
+    .replace(/[\r\n\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[&|<>^%"!()]/g, ' ')
+    .trim()
+    .slice(0, 120) || 'Minecraft';
+}
+
+function quoteBatArg(arg: string, label = 'argument'): string {
+  assertSafeBatToken(arg, label);
   // Escape percent signs so Windows cmd doesn't expand env vars unintentionally
   const safe = arg.replace(/%/g, '%%');
-  if (/[\s"&|<>^()=;!]/.test(safe)) {
-    return `"${safe.replace(/"/g, '\\"')}"`;
+  if (/[\s&|<>^()=;!~`]/.test(safe)) {
+    // Double any trailing backslashes so the closing quote isn't escaped in CommandLineToArgvW
+    const escapedTrailing = safe.replace(/(\\+)$/, '$1$1');
+    return `"${escapedTrailing}"`;
   }
   return safe;
 }
@@ -19,16 +39,18 @@ export function renderWindowsLaunchBat(options: {
   command: string;
   args: readonly string[];
 }): string {
-  const cmdLine = [quoteBatArg(options.command), ...options.args.map(quoteBatArg)].join(' ');
+  const safeLabel = sanitizeBatLabel(options.instanceLabel);
+  const cmdLine = [quoteBatArg(options.command, 'command'), ...options.args.map((a) => quoteBatArg(a, 'arg'))].join(' ');
   const lines = [
     '@echo off',
+    'setlocal DisableDelayedExpansion',
     'chcp 65001 >nul',
-    `title CraftDeck - ${options.instanceLabel.replace(/[&|<>^%"]/g, ' ')}`,
+    `title CraftDeck - ${safeLabel}`,
     'echo ======================================================',
-    `echo  CraftDeck 独立启动脚本: ${options.instanceLabel.replace(/[&|<>^%"]/g, ' ')}`,
+    `echo  CraftDeck 独立启动脚本: ${safeLabel}`,
     'echo  提示: 本脚本仅含离线占位身份，不包含正版或外置登录凭据',
     'echo ======================================================',
-    `cd /d ${quoteBatArg(options.cwd)}`,
+    `cd /d ${quoteBatArg(options.cwd, 'cwd')}`,
     cmdLine,
     'if errorlevel 1 (',
     '  echo.',

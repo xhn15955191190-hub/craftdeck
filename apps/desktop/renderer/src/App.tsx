@@ -43,6 +43,7 @@ export function App() {
     api: state.api,
     settings: state.settings,
     displayName: activeDisplayName,
+    meterActive: voiceDrawerOpen,
     onNotify: state.showToast
   });
 
@@ -429,6 +430,10 @@ export function App() {
             onToggleHotkey={voice.setHotkeyEnabled}
             overlayEnabled={voice.overlayEnabled}
             onToggleOverlay={voice.setOverlayEnabled}
+            inputDeviceId={voice.inputDeviceId}
+            onChangeInputDevice={voice.setInputDeviceId}
+            outputDeviceId={voice.outputDeviceId}
+            onChangeOutputDevice={voice.setOutputDeviceId}
             onJoin={voice.joinRoom}
             onLeave={voice.leaveRoom}
             onToggleMute={voice.toggleMute}
@@ -444,6 +449,7 @@ export function App() {
 
         {droppedItems && (
           <SmartDropModal
+            key={droppedItems.map((i) => i.filePath).join('|')}
             api={state.api}
             settings={settings}
             instances={state.instances}

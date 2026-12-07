@@ -21,7 +21,11 @@ export const DESKTOP_RENDERER_CSP = [
 export function applyDesktopContentSecurityPolicyHeader(
   responseHeaders: Record<string, string | string[]> | undefined
 ): Record<string, string | string[]> {
-  const next: Record<string, string | string[]> = { ...(responseHeaders ?? {}) };
+  const next: Record<string, string | string[]> = {};
+  for (const [key, value] of Object.entries(responseHeaders ?? {})) {
+    if (key.toLowerCase() === 'content-security-policy') continue;
+    next[key] = value;
+  }
   next['Content-Security-Policy'] = [DESKTOP_RENDERER_CSP];
   return next;
 }

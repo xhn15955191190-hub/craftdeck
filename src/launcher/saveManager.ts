@@ -148,7 +148,15 @@ export async function copySave(options: {
   const targetPath = path.join(savesDir, newSaveName);
   await ensureDirectory(sourcePath, 'save');
   if (await exists(targetPath)) throw new Error(`Save already exists: ${newSaveName}`);
-  await fs.cp(sourcePath, targetPath, { recursive: true, force: false, errorOnExist: true });
+  await fs.cp(sourcePath, targetPath, {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+    filter: async (src) => {
+      const stat = await fs.lstat(src).catch(() => null);
+      return Boolean(stat && !stat.isSymbolicLink());
+    }
+  });
   return { saveName: newSaveName, savePath: targetPath };
 }
 
@@ -412,10 +420,22 @@ function validateSaveBackupEntries(entries: readonly Entry[]): void {
   }
 }
 
-function validateSaveFolderName(value: string): string {
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+export function validateSaveFolderName(value: string): string {
   const trimmed = value.trim();
-  if (!trimmed || trimmed.includes('\0') || trimmed.includes('/') || trimmed.includes('\\') || trimmed === '.' || trimmed === '..') {
-    throw new Error('saveName must be a folder name, not a path');
+  if (
+    !trimmed
+    || trimmed.includes('\0')
+    || trimmed.includes('/')
+    || trimmed.includes('\\')
+    || trimmed.includes(':')
+    || trimmed === '.'
+    || trimmed === '..'
+    || /[. ]$/.test(trimmed)
+    || WINDOWS_RESERVED_NAME_RE.test(trimmed)
+  ) {
+    throw new Error('saveName must be a valid folder name, not a path or reserved device name');
   }
   return trimmed;
 }
@@ -425,14 +445,16 @@ async function summarizeDirectory(sourceDir: string): Promise<{ sizeBytes: numbe
   let latest = 0;
   const dirents = await fs.readdir(sourceDir, { withFileTypes: true });
   for (const dirent of dirents) {
+    if (dirent.isSymbolicLink()) continue;
     const sourcePath = path.join(sourceDir, dirent.name);
-    const stat = await fs.stat(sourcePath);
+    const stat = await fs.lstat(sourcePath);
+    if (stat.isSymbolicLink()) continue;
     latest = Math.max(latest, stat.mtimeMs);
-    if (dirent.isDirectory()) {
+    if (stat.isDirectory()) {
       const child = await summarizeDirectory(sourcePath);
       sizeBytes += child.sizeBytes;
       latest = Math.max(latest, new Date(child.lastModified).getTime());
-    } else if (dirent.isFile()) {
+    } else if (stat.isFile()) {
       sizeBytes += stat.size;
     }
   }
@@ -529,27 +551,57 @@ export async function updateSaveLevelDat(options: {
 }): Promise<{ backupPath: string; updated: NonNullable<Awaited<ReturnType<typeof readLevelDatMetadata>>> }> {
   const saveName = validateSaveFolderName(options.saveName);
   const savePath = path.join(getSavesDir(options.minecraftRoot, options.versionId, options.gameDirectory), saveName);
+  const sessionLockPath = path.join(savePath, 'session.lock');
+  if (await exists(sessionLockPath)) {
+    // On Windows, an active Minecraft process holds an OS file lock on session.lock
+    try {
+      const fh = await fs.open(sessionLockPath, 'r+');
+      try {
+        const probe = Buffer.alloc(1);
+        await fh.read(probe, 0, 1, 0);
+      } finally {
+        await fh.close();
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EBUSY' || code === 'EACCES' || code === 'EPERM') {
+        throw new Error('该世界存档正被运行中的 Minecraft 占用，请先退出世界再编辑规则');
+      }
+    }
+  }
+
   const levelDatPath = path.join(savePath, 'level.dat');
   const raw = await fs.readFile(levelDatPath);
   const parsed = parseNbtBuffer(raw);
   const data = getNbtCompound(parsed.root, 'Data') ?? parsed.root;
+  const playerComp = getNbtCompound(data, 'Player');
 
   if (typeof options.patch.levelName === 'string' && options.patch.levelName.trim()) {
     data.LevelName = { type: NBT_TAG.String, value: options.patch.levelName.trim().slice(0, 80) };
   }
-  if (
+  const hasNewGameType =
     options.patch.gameType === 0
     || options.patch.gameType === 1
     || options.patch.gameType === 2
-    || options.patch.gameType === 3
-  ) {
-    data.GameType = { type: NBT_TAG.Int, value: options.patch.gameType };
+    || options.patch.gameType === 3;
+  if (hasNewGameType) {
+    data.GameType = { type: NBT_TAG.Int, value: options.patch.gameType! };
+    if (playerComp) {
+      playerComp.playerGameType = { type: NBT_TAG.Int, value: options.patch.gameType! };
+    }
   }
   if (typeof options.patch.allowCommands === 'boolean') {
     data.allowCommands = { type: NBT_TAG.Byte, value: options.patch.allowCommands ? 1 : 0 };
   }
   if (typeof options.patch.hardcore === 'boolean') {
     data.hardcore = { type: NBT_TAG.Byte, value: options.patch.hardcore ? 1 : 0 };
+    // Rescuing a dead hardcore world: if player is stuck in Spectator (3), switch back to Survival (or chosen gameType)
+    if (options.patch.hardcore === false && playerComp && !hasNewGameType) {
+      const curPlayerMode = getNbtNumber(playerComp, 'playerGameType');
+      if (curPlayerMode === 3) {
+        playerComp.playerGameType = { type: NBT_TAG.Int, value: 0 };
+      }
+    }
   }
   if (options.patch.clearWeather) {
     data.raining = { type: NBT_TAG.Byte, value: 0 };
@@ -558,8 +610,11 @@ export async function updateSaveLevelDat(options: {
     data.thunderTime = { type: NBT_TAG.Int, value: 120_000 };
   }
 
+  // Preserve the original pre-edit level.dat backup; never overwrite it on subsequent edits
   const backupPath = path.join(savePath, 'level.dat_craftdeck_bak');
-  await fs.writeFile(backupPath, raw);
+  if (!(await exists(backupPath))) {
+    await fs.writeFile(backupPath, raw);
+  }
 
   const nextBuf = serializeNbtCompound(parsed.root, { name: parsed.name, gzip: true });
   const tmpPath = `${levelDatPath}.craftdeck-tmp-${Date.now()}`;

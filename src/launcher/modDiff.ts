@@ -26,12 +26,17 @@ function stripDisabled(fileName: string): string {
 }
 
 export function normalizeModDiffKey(nameOrFile: string): string {
-  const clean = stripDisabled(nameOrFile)
-    .replace(/\.jar$/i, '')
-    .replace(/[-_+ ]+(fabric|forge|neoforge|quilt|mc|universal|client|server)\b.*$/i, '')
+  const base = stripDisabled(nameOrFile).replace(/\.jar$/i, '');
+  const clean = base
+    .replace(/[-_+ ]+(fabric|forge|neoforge|quilt)(?:[-_+ ]+\d.*|$)/i, '')
+    .replace(/[-_+ ]+mc\d+\.\d+.*$/i, '')
     .replace(/[-_+ ]+v?\d+\.\d+.*$/i, '');
-  const norm = clean.toLowerCase().replace(/[^a-z0-9]+/g, '');
-  return norm || nameOrFile.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const asciiNorm = clean.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (asciiNorm) return asciiNorm;
+  const fallbackAscii = base.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (fallbackAscii) return fallbackAscii;
+  // Preserve non-ASCII (e.g., Chinese) jar filenames instead of silently dropping them
+  return base.toLowerCase().replace(/\s+/g, '');
 }
 
 function guessVersionFromFile(fileName: string): string {

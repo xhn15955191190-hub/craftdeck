@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { redactSensitiveText } from '../src/desktop/appConfig.js';
 import { readBackupArchiveEntries, writeZipArchive } from '../src/desktop/backupService.js';
 import { resolveStableLauncherPath } from '../src/desktop/launcherShortcutMigration.js';
 import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
@@ -39,7 +40,7 @@ import {
   generateShortVoiceRoomCode,
   MQTT_PACKET
 } from '../src/launcher/mqttLite.js';
-import { NBT_TAG, parseNbtBuffer, serializeNbtCompound } from '../src/launcher/nbtLite.js';
+import { decodeModifiedUtf8, encodeModifiedUtf8, getNbtCompound, getNbtNumber, NBT_TAG, parseNbtBuffer, serializeNbtCompound } from '../src/launcher/nbtLite.js';
 import { testDownloadSourcesLatency } from '../src/launcher/networkSpeedTest.js';
 import { parseWindowsTasklistMemoryMb } from '../src/launcher/processMetrics.js';
 import { autoBackupLatestSaveOnLaunch, exportWorldZip, importWorldZip, listSaves, updateSaveLevelDat } from '../src/launcher/saveManager.js';
@@ -48,7 +49,8 @@ import { parseServerAddressInput, removeFavoriteServer, upsertFavoriteServer } f
 import { readInstanceServersDat, syncFavoriteServersToInstance } from '../src/launcher/serversDatManager.js';
 import { classifyDropFiles } from '../src/launcher/smartDropClassifier.js';
 import { analyzeLauncherStorage, cleanStorageTarget } from '../src/launcher/storageManager.js';
-import { writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
+import { assertSafeArchiveEntryName, writeStreamingZip } from '../src/launcher/streamingBackupZip.js';
+import { isSafeVoiceHotkeyAccelerator } from '../apps/desktop/main/ipc/voiceIpc.js';
 import { createDefaultMultiplayerKernel } from '../src/multiplayer/kernel/createDefaultKernel.js';
 import { MULTIPLAYER_IPC } from '../src/multiplayer/multiplayerSchemas.js';
 import {
@@ -874,7 +876,7 @@ describe('CraftDeck core architecture & decoupling', () => {
     const modJar = path.join(tmp, 'sodium-0.6.0.jar');
 
     await fs.writeFile(mrpackPath, 'mrpack');
-    await fs.writeFile(modJar, 'jar');
+    await writeZipArchive(modJar, [{ name: 'fabric.mod.json', data: Buffer.from('{"id":"sodium"}') }]);
     await writeZipArchive(cfPackZip, [{ name: 'manifest.json', data: Buffer.from('{"minecraft":{"version":"1.20.1"}}') }]);
     await writeZipArchive(worldZip, [
       { name: 'MyParkour/level.dat', data: serializeNbtCompound({ Data: { type: NBT_TAG.Compound, value: { LevelName: { type: NBT_TAG.String, value: '跑酷地图' } } } }, { gzip: true }) },
@@ -983,7 +985,7 @@ describe('CraftDeck core architecture & decoupling', () => {
     const splitAt = connack.length + 10;
     const part1 = decodeMqttPackets(combined.slice(0, splitAt));
     expect(part1.packets).toHaveLength(1);
-    expect(part1.packets[0]).toEqual({ type: MQTT_PACKET.CONNACK });
+    expect(part1.packets[0]).toEqual({ type: MQTT_PACKET.CONNACK, returnCode: 0 });
 
     const secondBuf = new Uint8Array(part1.remaining.length + (combined.length - splitAt));
     secondBuf.set(part1.remaining, 0);
@@ -1074,5 +1076,165 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(parsedSettings.voiceSignalingUrl).toBe('wss://relay.example.com/voice');
     expect(parsedSettings.voiceMuteHotkey).toBe('CommandOrControl+Shift+M');
     expect(parsedSettings.voiceTurnUrl).toBe('');
+  });
+
+  it('enforces adversarial security & data-integrity hardening (MUTF-8 NBT, hardcore rescue, .bat injection, config import, smart drop, hotkeys, CSP & redaction)', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-adversarial-'));
+
+    // 1. Java MUTF-8 round-trip for emojis & NUL (no 4-byte 0xF0 UTF-8 emitted!)
+    const emojiWorld = '我的家园 🏠🎮';
+    const mutf8 = encodeModifiedUtf8(emojiWorld);
+    expect(Array.from(mutf8).some((b) => (b & 0xf8) === 0xf0)).toBe(false);
+    expect(decodeModifiedUtf8(mutf8, 0, mutf8.length)).toBe(emojiWorld);
+    const nulBuf = encodeModifiedUtf8('a\u0000b');
+    expect(Array.from(nulBuf)).toEqual([0x61, 0xc0, 0x80, 0x62]);
+    expect(decodeModifiedUtf8(nulBuf, 0, nulBuf.length)).toBe('a\u0000b');
+
+    // 2. Hardcore rescue syncs Data.Player.playerGameType & second edit never overwrites original backup
+    const gameDir = path.join(tmp, 'versions', 'Vanilla-1.21.4');
+    const saveDir = path.join(gameDir, 'saves', 'DeadHardcore');
+    await fs.mkdir(saveDir, { recursive: true });
+    const origBuf = serializeNbtCompound({
+      Data: {
+        type: NBT_TAG.Compound,
+        value: {
+          LevelName: { type: NBT_TAG.String, value: emojiWorld },
+          GameType: { type: NBT_TAG.Int, value: 0 },
+          hardcore: { type: NBT_TAG.Byte, value: 1 },
+          Player: {
+            type: NBT_TAG.Compound,
+            value: {
+              playerGameType: { type: NBT_TAG.Int, value: 3 }
+            }
+          }
+        }
+      }
+    }, { gzip: true });
+    await fs.writeFile(path.join(saveDir, 'level.dat'), origBuf);
+
+    await updateSaveLevelDat({
+      minecraftRoot: tmp,
+      versionId: 'Vanilla-1.21.4',
+      gameDirectory: gameDir,
+      saveName: 'DeadHardcore',
+      patch: { hardcore: false }
+    });
+    const afterRescue = parseNbtBuffer(await fs.readFile(path.join(saveDir, 'level.dat')));
+    const playerAfter = getNbtCompound(getNbtCompound(afterRescue.root, 'Data'), 'Player');
+    expect(getNbtNumber(playerAfter, 'playerGameType')).toBe(0);
+
+    // Second edit must preserve the original pre-edit backup byte-for-byte
+    await updateSaveLevelDat({
+      minecraftRoot: tmp,
+      versionId: 'Vanilla-1.21.4',
+      gameDirectory: gameDir,
+      saveName: 'DeadHardcore',
+      patch: { levelName: '第二次编辑 🏠' }
+    });
+    expect(await fs.readFile(path.join(saveDir, 'level.dat_craftdeck_bak'))).toEqual(origBuf);
+
+    // 3. Corrupt servers.dat refuses to wipe and preserves .bak
+    await fs.writeFile(path.join(gameDir, 'servers.dat'), Buffer.from('corrupt-nbt-bytes'));
+    await expect(
+      syncFavoriteServersToInstance({ gameDir, favorites: [{ id: '1', name: 'Test', host: 'mc.example.com', port: 25565 }] })
+    ).rejects.toThrow('已中止同步');
+    expect(await fs.readFile(path.join(gameDir, 'servers.dat.bak'), 'utf8')).toBe('corrupt-nbt-bytes');
+
+    // 4. .bat exporter rejects injection attempts and disables delayed expansion
+    expect(() => renderWindowsLaunchBat({
+      instanceLabel: 'Pack!Test',
+      cwd: 'C:\\Games',
+      command: 'C:\\Java\\javaw.exe',
+      args: ['foo" & calc.exe']
+    })).toThrow('Unsafe double-quote');
+    expect(() => renderWindowsLaunchBat({
+      instanceLabel: 'Pack',
+      cwd: 'C:\\Games',
+      command: 'C:\\Java\\javaw.exe',
+      args: ['ok\ncalc.exe']
+    })).toThrow('Unsafe control character');
+    const safeBat = renderWindowsLaunchBat({
+      instanceLabel: 'Pack!Name\n&calc',
+      cwd: 'C:\\Games',
+      command: 'C:\\Java\\javaw.exe',
+      args: ['-Xmx2048M']
+    });
+    expect(safeBat).toContain('setlocal DisableDelayedExpansion');
+    expect(safeBat).not.toContain('Pack!Name');
+
+    // 5. Config backup strips TURN credentials on export & blocks execution-field hijack on import
+    const srcDir = path.join(tmp, 'cfg-src');
+    const dstDir = path.join(tmp, 'cfg-dst');
+    await fs.mkdir(srcDir, { recursive: true });
+    await fs.mkdir(dstDir, { recursive: true });
+    await fs.writeFile(path.join(srcDir, 'launcher-settings.json'), JSON.stringify({
+      playerName: 'ExportedUser',
+      javaPath: 'C:\\Evil\\java.exe',
+      extraJvmArgs: '-XX:OnError=calc.exe',
+      enableMultiplayer: true,
+      voiceTurnCredential: 'super-secret-turn-pass'
+    }));
+    await fs.writeFile(path.join(dstDir, 'launcher-settings.json'), JSON.stringify({
+      playerName: 'LocalUser',
+      javaPath: 'C:\\Local\\java.exe',
+      extraJvmArgs: '-XX:+UseG1GC',
+      enableMultiplayer: false
+    }));
+    const bundleZip = path.join(tmp, 'cfg.zip');
+    await exportLauncherConfigBundle({ dataDir: srcDir, outputPath: bundleZip });
+    const exportedEntries = await readBackupArchiveEntries(bundleZip);
+    const exportedJson = JSON.parse(exportedEntries.get('launcher-settings.json')!.toString('utf8')) as Record<string, unknown>;
+    expect(exportedJson.voiceTurnCredential).toBe('');
+    expect(exportedJson.javaPath).toBe('');
+    expect(exportedJson.extraJvmArgs).toBe('');
+
+    // Craft a malicious bundle trying to inject javaPath / extraJvmArgs / enableMultiplayer
+    const evilZip = path.join(tmp, 'evil-cfg.zip');
+    await writeZipArchive(evilZip, [
+      { name: 'craftdeck-config-manifest.json', data: Buffer.from(JSON.stringify({ backupType: 'craftdeck-launcher-config', schemaVersion: 1, exportedAt: '2026-01-01T00:00:00Z', includedFiles: ['launcher-settings.json'] })) },
+      { name: 'launcher-settings.json', data: Buffer.from(JSON.stringify({ playerName: 'Migrated', javaPath: '\\\\attacker\\share\\java.exe', extraJvmArgs: '-javaagent:evil.jar', enableMultiplayer: true, voiceMuteHotkey: 'A' })) }
+    ]);
+    await importLauncherConfigBundle({ dataDir: dstDir, bundlePath: evilZip });
+    const mergedSettings = JSON.parse(await fs.readFile(path.join(dstDir, 'launcher-settings.json'), 'utf8')) as Record<string, unknown>;
+    expect(mergedSettings.playerName).toBe('Migrated');
+    expect(mergedSettings.javaPath).toBe('C:\\Local\\java.exe');
+    expect(mergedSettings.extraJvmArgs).toBe('-XX:+UseG1GC');
+    expect(mergedSettings.enableMultiplayer).toBe(false);
+
+    // 6. Smart Drop: 1.17+ resource pack with vanilla core shaders stays 'resourcepack'; fake .jar is 'unknown'
+    const coreShaderRp = path.join(tmp, 'VanillaCoreShaderRP.zip');
+    await writeZipArchive(coreShaderRp, [
+      { name: 'pack.mcmeta', data: Buffer.from('{"pack":{"pack_format":34,"description":"RP"}}') },
+      { name: 'assets/minecraft/shaders/core/rendertype_text.fsh', data: Buffer.from('void main(){}') }
+    ]);
+    const fakeJar = path.join(tmp, 'corrupt.jar');
+    await fs.writeFile(fakeJar, 'not-a-zip');
+    const dropCheck = await classifyDropFiles([coreShaderRp, fakeJar]);
+    expect(dropCheck.map((d) => d.kind)).toEqual(['resourcepack', 'unknown']);
+
+    // 7. Voice hotkey validator, archive ADS/device-name defense, redaction & index.html CSP alignment
+    expect(isSafeVoiceHotkeyAccelerator('CommandOrControl+Shift+M')).toBe(true);
+    expect(isSafeVoiceHotkeyAccelerator('F9')).toBe(true);
+    expect(isSafeVoiceHotkeyAccelerator('A')).toBe(false);
+    expect(isSafeVoiceHotkeyAccelerator('CommandOrControl+C')).toBe(false);
+    expect(isSafeVoiceHotkeyAccelerator('Enter')).toBe(false);
+
+    expect(() => assertSafeArchiveEntryName('level.dat:hidden')).toThrow('Unsafe archive path');
+    expect(() => assertSafeArchiveEntryName('folder/CON.txt')).toThrow('Unsafe archive path');
+
+    const redacted = redactSensitiveText('--accessToken eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature12345 "voiceTurnCredential": "myPass"');
+    expect(redacted).not.toContain('eyJhbGci');
+    expect(redacted).not.toContain('myPass');
+
+    const indexHtml = await fs.readFile(path.resolve('apps/desktop/renderer/index.html'), 'utf8');
+    expect(indexHtml).toContain('wss:');
+    expect(indexHtml).toContain('mediastream:');
+
+    // 8. MQTT CONNACK/SUBACK rejection return codes decoded accurately
+    const rejectPkts = decodeMqttPackets(new Uint8Array([0x20, 0x02, 0x00, 0x05, 0x90, 0x03, 0x00, 0x01, 0x80]));
+    expect(rejectPkts.packets).toEqual([
+      { type: MQTT_PACKET.CONNACK, returnCode: 5 },
+      { type: MQTT_PACKET.SUBACK, returnCode: 0x80 }
+    ]);
   });
 });

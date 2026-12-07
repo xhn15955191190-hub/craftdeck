@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { redactSensitiveText } from '../desktop/appConfig.js';
@@ -60,6 +61,22 @@ export async function listConfigFiles(options: {
   return files.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
 }
 
+async function resolveAndVerifyRegularConfigFile(versionPath: string, relativePath: string): Promise<{ filePath: string; stat: import('node:fs').Stats }> {
+  const filePath = resolveConfigFilePath(versionPath, relativePath);
+  const lstat = await fs.lstat(filePath);
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+    throw new Error('config path must point to a regular non-symlink file');
+  }
+  const canonicalRoot = await fs.realpath(versionPath);
+  const canonicalTarget = await fs.realpath(filePath);
+  const normRoot = process.platform === 'win32' ? canonicalRoot.toLowerCase() : canonicalRoot;
+  const normTarget = process.platform === 'win32' ? canonicalTarget.toLowerCase() : canonicalTarget;
+  if (normTarget !== normRoot && !normTarget.startsWith(`${normRoot}${path.sep}`)) {
+    throw new Error('config path resolves outside the instance directory');
+  }
+  return { filePath, stat: lstat };
+}
+
 export async function previewConfigFile(options: {
   minecraftRoot: string;
   versionId: string;
@@ -69,9 +86,7 @@ export async function previewConfigFile(options: {
 }): Promise<ConfigPreview> {
   const versionPath = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
   const relativePath = validateConfigRelativePath(options.relativePath);
-  const filePath = resolveConfigFilePath(versionPath, relativePath);
-  const stat = await fs.stat(filePath);
-  if (!stat.isFile()) throw new Error('config path must point to a file');
+  const { filePath, stat } = await resolveAndVerifyRegularConfigFile(versionPath, relativePath);
   const raw = await fs.readFile(filePath, 'utf8');
   const redacted = redactConfigText(raw);
   const maxChars = options.maxChars ?? 40_000;
@@ -97,9 +112,7 @@ export async function backupConfigFile(options: {
 }): Promise<ConfigBackupResult> {
   const versionPath = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
   const relativePath = validateConfigRelativePath(options.relativePath);
-  const filePath = resolveConfigFilePath(versionPath, relativePath);
-  const stat = await fs.stat(filePath);
-  if (!stat.isFile()) throw new Error('config path must point to a file');
+  const { filePath } = await resolveAndVerifyRegularConfigFile(versionPath, relativePath);
   const createdAt = options.now?.() ?? new Date().toISOString();
   const backupName = `config-${sanitizeFilePart(options.versionId)}-${sanitizeFilePart(relativePath.replace(/[\\/]+/g, '_'))}-${formatTimestamp(createdAt)}${path.extname(relativePath)}`;
   const backupPath = path.join(options.backupDir, backupName);
@@ -118,9 +131,7 @@ export async function readConfigFileForEdit(options: {
 }): Promise<ConfigEditData> {
   const versionPath = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
   const relativePath = validateConfigRelativePath(options.relativePath);
-  const filePath = resolveConfigFilePath(versionPath, relativePath);
-  const stat = await fs.stat(filePath);
-  if (!stat.isFile()) throw new Error('config path must point to a file');
+  const { filePath, stat } = await resolveAndVerifyRegularConfigFile(versionPath, relativePath);
   if (stat.size > MAX_EDIT_CONFIG_BYTES) {
     throw new Error('该配置文件超过 512 KB，请使用外部编辑器打开修改。');
   }
@@ -150,9 +161,7 @@ export async function saveConfigFile(options: {
   }
   const versionPath = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
   const relativePath = validateConfigRelativePath(options.relativePath);
-  const filePath = resolveConfigFilePath(versionPath, relativePath);
-  const stat = await fs.stat(filePath);
-  if (!stat.isFile()) throw new Error('config path must point to a file');
+  const { filePath } = await resolveAndVerifyRegularConfigFile(versionPath, relativePath);
   const backup = await backupConfigFile({
     minecraftRoot: options.minecraftRoot,
     versionId: options.versionId,
@@ -161,9 +170,9 @@ export async function saveConfigFile(options: {
     backupDir: options.backupDir,
     now: options.now
   });
-  const tmpPath = `${filePath}.craftdeck-tmp-${Date.now()}`;
+  const tmpPath = `${filePath}.craftdeck-tmp-${randomUUID()}`;
   try {
-    await fs.writeFile(tmpPath, options.content, 'utf8');
+    await fs.writeFile(tmpPath, options.content, { encoding: 'utf8', flag: 'wx' });
     await fs.rename(tmpPath, filePath);
   } catch (error) {
     await fs.rm(tmpPath, { force: true }).catch(() => undefined);

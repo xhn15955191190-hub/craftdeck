@@ -31,6 +31,35 @@ const MODPACK_MARKERS = new Set([
   'instance.cfg'
 ]);
 
+const MAX_INSPECT_ZIP_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_SCAN_ENTRIES = 25_000;
+
+function sanitizeSuggestedName(raw: string, fallback: string): string {
+  const clean = raw
+    .trim()
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+    .replace(/^\.+|\.+$/g, '')
+    .trim()
+    .slice(0, 64);
+  if (!clean || clean === '.' || clean === '..') return fallback.slice(0, 64) || 'world';
+  return clean;
+}
+
+async function hasZipMagic(filePath: string): Promise<boolean> {
+  try {
+    const fh = await fs.open(filePath, 'r');
+    try {
+      const head = Buffer.alloc(4);
+      const { bytesRead } = await fh.read(head, 0, 4, 0);
+      return bytesRead >= 4 && head[0] === 0x50 && head[1] === 0x4b && (head[2] === 0x03 || head[2] === 0x05) && (head[3] === 0x04 || head[3] === 0x06);
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 async function inspectZipFileEntries(filePath: string): Promise<string[]> {
   const reader = new NodeRandomAccessReader(filePath);
   const zip = new ZipReader(reader, {
@@ -39,11 +68,20 @@ async function inspectZipFileEntries(filePath: string): Promise<string[]> {
     checkOverlappingEntry: false
   });
   const names: string[] = [];
+  let scanned = 0;
   try {
     await reader.init();
     for await (const entry of zip.getEntriesGenerator()) {
-      names.push(entry.filename.replace(/\\/g, '/'));
-      if (names.length >= 4_000) break;
+      scanned += 1;
+      const norm = entry.filename.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (norm && !norm.includes('\0') && !norm.split('/').some((seg) => seg === '..')) {
+        // Always retain shallow markers (depth <= 3) even in massive packs/maps
+        const depth = norm.split('/').length;
+        if (names.length < 4_000 || depth <= 3) {
+          names.push(norm);
+        }
+      }
+      if (scanned >= MAX_SCAN_ENTRIES) break;
     }
     return names;
   } finally {
@@ -58,12 +96,15 @@ async function inspectZipFileEntries(filePath: string): Promise<string[]> {
 export async function classifyDropFile(filePath: string): Promise<ClassifiedDropFile> {
   const cleanPath = filePath.trim();
   const fileName = path.basename(cleanPath);
-  const stat = await fs.stat(cleanPath).catch(() => undefined);
-  if (!stat?.isFile()) {
-    return { filePath: cleanPath, fileName, sizeBytes: 0, kind: 'unknown', detail: '文件不存在或不是普通文件' };
+  if (!cleanPath || cleanPath.includes('\0') || /^(\\\\|\/\/)/.test(cleanPath)) {
+    return { filePath: cleanPath, fileName, sizeBytes: 0, kind: 'unknown', detail: '仅支持本地文件路径' };
+  }
+  const stat = await fs.lstat(cleanPath).catch(() => undefined);
+  if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+    return { filePath: cleanPath, fileName, sizeBytes: 0, kind: 'unknown', detail: '文件不存在或不是本地普通文件' };
   }
   const ext = path.extname(fileName).toLowerCase();
-  const baseName = fileName.slice(0, fileName.length - ext.length) || fileName;
+  const baseName = sanitizeSuggestedName(fileName.slice(0, fileName.length - ext.length) || fileName, 'item');
 
   if (ext === '.mrpack') {
     return {
@@ -77,6 +118,15 @@ export async function classifyDropFile(filePath: string): Promise<ClassifiedDrop
   }
 
   if (ext === '.jar') {
+    if (stat.size < 22 || !(await hasZipMagic(cleanPath))) {
+      return {
+        filePath: cleanPath,
+        fileName,
+        sizeBytes: stat.size,
+        kind: 'unknown',
+        detail: '损坏或无效的 .jar 文件（非有效压缩格式）'
+      };
+    }
     return {
       filePath: cleanPath,
       fileName,
@@ -132,6 +182,16 @@ export async function classifyDropFile(filePath: string): Promise<ClassifiedDrop
       sizeBytes: stat.size,
       kind: 'unknown',
       detail: `不支持的文件格式（${ext || '无扩展名'}）`
+    };
+  }
+
+  if (stat.size > MAX_INSPECT_ZIP_BYTES) {
+    return {
+      filePath: cleanPath,
+      fileName,
+      sizeBytes: stat.size,
+      kind: 'unknown',
+      detail: '压缩包超过 2 GB 上限，请手动导入'
     };
   }
 
@@ -203,7 +263,7 @@ export async function classifyDropFile(filePath: string): Promise<ClassifiedDrop
   if (levelDatEntry) {
     const clean = levelDatEntry.replace(/^\/+/, '');
     const parts = clean.split('/');
-    const suggestedName = parts.length >= 2 && parts[0] && parts[0].toLowerCase() !== 'save'
+    const rawSuggested = parts.length >= 2 && parts[0] && parts[0].toLowerCase() !== 'save'
       ? parts[parts.length - 2]!
       : baseName;
     return {
@@ -212,20 +272,23 @@ export async function classifyDropFile(filePath: string): Promise<ClassifiedDrop
       sizeBytes: stat.size,
       kind: 'world',
       detail: 'Minecraft 世界地图存档（含 level.dat）',
-      suggestedName
+      suggestedName: sanitizeSuggestedName(rawSuggested, baseName)
     };
   }
 
-  // 3. Shader pack (contains shaders/ directory or shaders.properties)
-  const hasShaders = lowerEntries.some(
+  // 3. Top-level OptiFine/Iris shader pack (shaders/ at root or single wrapper folder, NOT assets/minecraft/shaders/)
+  const hasPackMcmeta = topLevelFiles.has('pack.mcmeta')
+    || lowerEntries.some((e) => e.endsWith('/pack.mcmeta') && e.split('/').length <= 2);
+  const hasAssets = lowerEntries.some((e) => e.startsWith('assets/') || /^[^/]+\/assets\//.test(e));
+  const hasTopLevelShaderPack = lowerEntries.some(
     (e) =>
       e.startsWith('shaders/')
-      || e.includes('/shaders/')
-      || e.endsWith('shaders.properties')
-      || e.endsWith('.fsh')
-      || e.endsWith('.vsh')
+      || /^[^/]+\/shaders\//.test(e)
+      || e === 'shaders.properties'
+      || /^[^/]+\/shaders\.properties$/.test(e)
   );
-  if (hasShaders) {
+
+  if (hasTopLevelShaderPack && !(hasPackMcmeta && hasAssets)) {
     return {
       filePath: cleanPath,
       fileName,
@@ -235,12 +298,9 @@ export async function classifyDropFile(filePath: string): Promise<ClassifiedDrop
     };
   }
 
-  // 4. Resource pack vs Datapack (both have pack.mcmeta)
-  const hasPackMcmeta = topLevelFiles.has('pack.mcmeta')
-    || lowerEntries.some((e) => e.endsWith('/pack.mcmeta') && e.split('/').length <= 2);
+  // 4. Resource pack vs Datapack (both have pack.mcmeta; supports 1.17+ resourcepacks containing assets/minecraft/shaders/*.fsh!)
   if (hasPackMcmeta) {
-    const hasData = lowerEntries.some((e) => e.startsWith('data/') || e.includes('/data/'));
-    const hasAssets = lowerEntries.some((e) => e.startsWith('assets/') || e.includes('/assets/'));
+    const hasData = lowerEntries.some((e) => e.startsWith('data/') || /^[^/]+\/data\//.test(e));
     if (hasData && !hasAssets) {
       return {
         filePath: cleanPath,
@@ -256,6 +316,17 @@ export async function classifyDropFile(filePath: string): Promise<ClassifiedDrop
       sizeBytes: stat.size,
       kind: 'resourcepack',
       detail: '材质资源包（将安装到 resourcepacks）'
+    };
+  }
+
+  // Fallback for shaderpacks packaged with bare .fsh/.vsh and no pack.mcmeta
+  if (lowerEntries.some((e) => e.endsWith('.fsh') || e.endsWith('.vsh'))) {
+    return {
+      filePath: cleanPath,
+      fileName,
+      sizeBytes: stat.size,
+      kind: 'shaderpack',
+      detail: '光影包（将安装到 shaderpacks）'
     };
   }
 

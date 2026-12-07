@@ -21,6 +21,7 @@ export type DecodedMqttPacket = {
   type: number;
   topic?: string;
   payload?: string;
+  returnCode?: number;
 };
 
 function encodeRemainingLength(len: number): number[] {
@@ -139,6 +140,10 @@ export function decodeMqttPackets(buffer: Uint8Array): {
           : '';
         packets.push({ type, topic, payload });
       }
+    } else if (type === MQTT_PACKET.CONNACK && remLen >= 2) {
+      packets.push({ type, returnCode: buffer[frameStart + 1] });
+    } else if (type === MQTT_PACKET.SUBACK && remLen >= 3) {
+      packets.push({ type, returnCode: buffer[frameStart + 2] });
     } else {
       packets.push({ type });
     }

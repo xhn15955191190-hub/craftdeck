@@ -18,12 +18,19 @@
  *    （可选）同时在 Cloudflare Dashboard -> Calls -> TURN Keys 生成免费 TURN 凭据填入下方即可 100% 穿透对称 NAT。
  */
 
+const MAX_PEERS_PER_ROOM = 24;
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const room = (url.searchParams.get('room') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-    if (!room || request.headers.get('Upgrade') !== 'websocket') {
+    const upgrade = (request.headers.get('Upgrade') || '').toLowerCase();
+    if (!room || upgrade !== 'websocket') {
       return new Response('CraftDeck Voice Signaling Relay OK', { status: 200 });
+    }
+    // 可选鉴权：在 Cloudflare Worker 环境变量设置 RELAY_TOKEN 后，连接 URL 需携带 ?token=xxx
+    if (env.RELAY_TOKEN && url.searchParams.get('token') !== env.RELAY_TOKEN) {
+      return new Response('Unauthorized', { status: 401 });
     }
     const id = env.VOICE_ROOMS.idFromName(room);
     return env.VOICE_ROOMS.get(id).fetch(request);
@@ -35,7 +42,10 @@ export class VoiceRoomDO {
     this.state = state;
   }
 
-  async fetch(request) {
+  async fetch() {
+    if (this.state.getWebSockets().length >= MAX_PEERS_PER_ROOM) {
+      return new Response('Room full', { status: 429 });
+    }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.state.acceptWebSocket(server);
@@ -44,22 +54,59 @@ export class VoiceRoomDO {
 
   async webSocketMessage(ws, message) {
     if (typeof message !== 'string' || message.length > 65536) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.from !== 'string') return;
+    const fromId = parsed.from.slice(0, 64);
+    const attachment = ws.deserializeAttachment?.() || {};
+    if (!attachment.clientId) {
+      ws.serializeAttachment?.({ clientId: fromId });
+    }
+    const targetId = typeof parsed.to === 'string' ? parsed.to.slice(0, 64) : '';
+
     for (const peer of this.state.getWebSockets()) {
-      if (peer !== ws) {
-        try {
-          peer.send(message);
-        } catch {
-          /* ignore closed socket */
-        }
+      if (peer === ws) continue;
+      if (targetId) {
+        const peerAtt = peer.deserializeAttachment?.() || {};
+        if (peerAtt.clientId && peerAtt.clientId !== targetId) continue;
+      }
+      try {
+        peer.send(message);
+      } catch {
+        /* ignore closed socket */
       }
     }
   }
 
-  async webSocketClose(ws) {
+  notifyLeave(ws) {
+    const att = ws.deserializeAttachment?.() || {};
+    if (att.clientId) {
+      const leaveMsg = JSON.stringify({ type: 'leave', from: att.clientId });
+      for (const peer of this.state.getWebSockets()) {
+        if (peer === ws) continue;
+        try {
+          peer.send(leaveMsg);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     try {
       ws.close();
     } catch {
       /* ignore */
     }
+  }
+
+  async webSocketClose(ws) {
+    this.notifyLeave(ws);
+  }
+
+  async webSocketError(ws) {
+    this.notifyLeave(ws);
   }
 }

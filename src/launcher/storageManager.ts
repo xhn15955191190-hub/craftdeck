@@ -148,6 +148,20 @@ export async function analyzeLauncherStorage(options: {
   };
 }
 
+async function isRealSubDirectoryInside(parentDir: string, childDir: string): Promise<boolean> {
+  try {
+    const lstat = await fs.lstat(childDir);
+    if (lstat.isSymbolicLink() || !lstat.isDirectory()) return false;
+    const realParent = await fs.realpath(parentDir);
+    const realChild = await fs.realpath(childDir);
+    const normP = process.platform === 'win32' ? realParent.toLowerCase() : realParent;
+    const normC = process.platform === 'win32' ? realChild.toLowerCase() : realChild;
+    return normC.startsWith(`${normP}${path.sep}`);
+  } catch {
+    return false;
+  }
+}
+
 export async function cleanStorageTarget(options: {
   minecraftRoot: string;
   gameDirs: string[];
@@ -169,8 +183,10 @@ export async function cleanStorageTarget(options: {
   if (options.target === 'trash') {
     for (const dir of uniqueGameDirs) {
       const trashDir = path.join(dir, '.companion-trash');
+      if (!(await isRealSubDirectoryInside(dir, trashDir))) continue;
       const dirents = await fs.readdir(trashDir, { withFileTypes: true }).catch(() => []);
       for (const dirent of dirents) {
+        if (dirent.isSymbolicLink()) continue;
         const res = await countAndRemovePath(path.join(trashDir, dirent.name));
         deletedFiles += res.files;
         freedBytes += res.bytes;
@@ -183,31 +199,35 @@ export async function cleanStorageTarget(options: {
     for (const dir of uniqueGameDirs) {
       // Remove archived .log.gz / .log.1 etc., keep active latest.log
       const logsDir = path.join(dir, 'logs');
-      const logEntries = await fs.readdir(logsDir, { withFileTypes: true }).catch(() => []);
-      for (const entry of logEntries) {
-        if (!entry.isFile()) continue;
-        if (entry.name.toLowerCase() === 'latest.log') continue;
-        if (/\.(gz|log|txt)$/i.test(entry.name)) {
-          const res = await countAndRemovePath(path.join(logsDir, entry.name));
-          deletedFiles += res.files;
-          freedBytes += res.bytes;
+      if (await isRealSubDirectoryInside(dir, logsDir)) {
+        const logEntries = await fs.readdir(logsDir, { withFileTypes: true }).catch(() => []);
+        for (const entry of logEntries) {
+          if (entry.isSymbolicLink() || !entry.isFile()) continue;
+          if (entry.name.toLowerCase() === 'latest.log') continue;
+          if (/\.(gz|log|txt)$/i.test(entry.name)) {
+            const res = await countAndRemovePath(path.join(logsDir, entry.name));
+            deletedFiles += res.files;
+            freedBytes += res.bytes;
+          }
         }
       }
       // Keep newest 3 crash reports, remove older ones
       const crashDir = path.join(dir, 'crash-reports');
-      const crashEntries = await fs.readdir(crashDir, { withFileTypes: true }).catch(() => []);
-      const crashFiles: Array<{ fullPath: string; mtimeMs: number }> = [];
-      for (const entry of crashEntries) {
-        if (!entry.isFile()) continue;
-        const fullPath = path.join(crashDir, entry.name);
-        const stat = await fs.stat(fullPath).catch(() => undefined);
-        if (stat) crashFiles.push({ fullPath, mtimeMs: stat.mtimeMs });
-      }
-      crashFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (const old of crashFiles.slice(3)) {
-        const res = await countAndRemovePath(old.fullPath);
-        deletedFiles += res.files;
-        freedBytes += res.bytes;
+      if (await isRealSubDirectoryInside(dir, crashDir)) {
+        const crashEntries = await fs.readdir(crashDir, { withFileTypes: true }).catch(() => []);
+        const crashFiles: Array<{ fullPath: string; mtimeMs: number }> = [];
+        for (const entry of crashEntries) {
+          if (entry.isSymbolicLink() || !entry.isFile()) continue;
+          const fullPath = path.join(crashDir, entry.name);
+          const stat = await fs.lstat(fullPath).catch(() => undefined);
+          if (stat && !stat.isSymbolicLink()) crashFiles.push({ fullPath, mtimeMs: stat.mtimeMs });
+        }
+        crashFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const old of crashFiles.slice(3)) {
+          const res = await countAndRemovePath(old.fullPath);
+          deletedFiles += res.files;
+          freedBytes += res.bytes;
+        }
       }
     }
     return { target: 'logs', deletedFiles, freedBytes };
@@ -216,13 +236,15 @@ export async function cleanStorageTarget(options: {
   // target === 'backups': keep newest N files in each backup directory
   const keepRecent = Math.max(1, options.keepRecentBackups ?? 3);
   for (const dir of options.backupDirs) {
+    const dirStat = await fs.lstat(dir).catch(() => null);
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
     const files: Array<{ fullPath: string; mtimeMs: number }> = [];
     for (const entry of entries) {
-      if (!entry.isFile()) continue;
+      if (entry.isSymbolicLink() || !entry.isFile()) continue;
       const fullPath = path.join(dir, entry.name);
-      const stat = await fs.stat(fullPath).catch(() => undefined);
-      if (stat) files.push({ fullPath, mtimeMs: stat.mtimeMs });
+      const stat = await fs.lstat(fullPath).catch(() => undefined);
+      if (stat && !stat.isSymbolicLink()) files.push({ fullPath, mtimeMs: stat.mtimeMs });
     }
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (const old of files.slice(keepRecent)) {

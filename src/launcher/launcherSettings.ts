@@ -42,7 +42,11 @@ export function validateMinecraftRoot(value: string): string {
 }
 
 export function validateJavaPath(value: string): string {
-  const absolutePath = path.resolve(value);
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes('\0') || /^(\\\\|\/\/)/.test(trimmed)) {
+    throw new Error('javaPath must be a local file path');
+  }
+  const absolutePath = path.resolve(trimmed);
   const fileName = path.basename(absolutePath).toLowerCase();
   const allowed = process.platform === 'win32'
     ? ['java.exe', 'javaw.exe']
@@ -53,6 +57,10 @@ export function validateJavaPath(value: string): string {
   const stat = fs.statSync(absolutePath);
   if (!stat.isFile()) {
     throw new Error('javaPath must point to an existing Java executable');
+  }
+  const canonical = fs.realpathSync(absolutePath);
+  if (!allowed.includes(path.basename(canonical).toLowerCase())) {
+    throw new Error('javaPath target must resolve to java.exe or javaw.exe');
   }
   return absolutePath;
 }

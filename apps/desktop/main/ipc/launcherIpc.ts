@@ -1,6 +1,9 @@
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { ipcMain, shell } from 'electron';
+import { redactSensitiveText } from '../../../../src/desktop/appConfig.js';
 import {
   validateLauncherCrashReportRequest,
   validateLauncherJavaPathRequest,
@@ -16,7 +19,7 @@ import { mergeInstanceLaunchSettings } from '../../../../src/launcher/instanceMa
 import { discoverJavaRuntimes, readJavaVersion, type JavaRuntimeInfo } from '../../../../src/launcher/javaRuntimeManager.js';
 import { installTemurinWindowsJre } from '../../../../src/launcher/installation/temurinRuntimeInstall.js';
 import type { LauncherSettings } from '../../../../src/launcher/launcherSchemas.js';
-import { readLauncherSettings, saveLauncherSettings } from '../../../../src/launcher/launcherSettings.js';
+import { readLauncherSettings, saveLauncherSettings, validateJavaPath } from '../../../../src/launcher/launcherSettings.js';
 import {
   listCrashReports,
   readCrashReport,
@@ -125,13 +128,16 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     if (major !== 8 && major !== 17 && major !== 21) {
       throw new Error('目前仅支持一键下载 Java 8、Java 17 或 Java 21');
     }
+    if (minecraftLauncher.getSnapshot().status === 'running') {
+      throw new Error('游戏正在运行，请先关闭 Minecraft 再安装或重装 Java');
+    }
     if (javaInstallInFlight) {
       throw new Error('已有 Java 下载任务正在进行中，请稍候');
     }
     const settings = await readHydratedSettings();
     const minecraftRoot = settings.minecraftRoot;
     const destinationRoot = path.join(minecraftRoot, 'runtime');
-    const task = (async () => {
+    const task = fullLauncher.withResourceMutation(async () => {
       const installed = await installTemurinWindowsJre({
         major,
         destinationRoot,
@@ -144,7 +150,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
         javaPath: installed.javaPath,
         releaseName: installed.asset.releaseName
       };
-    })();
+    });
     javaInstallInFlight = task;
     try {
       return await task;
@@ -173,7 +179,8 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       { ...settings, minecraftRoot: request.minecraftRoot, selectedVersionId: request.versionId },
       metadata
     );
-    const explicitCandidateJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
+    const rawExplicitJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath.trim() : '';
+    const explicitCandidateJava = rawExplicitJava ? validateJavaPath(rawExplicitJava) : '';
     const managedJavaPath = await fullLauncher.readInstanceManagedJavaPath(request.minecraftRoot, request.versionId);
     // Match startGame precedence: customJavaPath > explicit payload > managed record.javaPath > global settings.javaPath > auto-discover
     const preferredJava = metadata?.customJavaPath?.trim()
@@ -222,7 +229,8 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       { ...settings, minecraftRoot: request.minecraftRoot, selectedVersionId: request.versionId },
       metadata
     );
-    const explicitCandidateJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath : '';
+    const rawExplicitJava = payload?.javaPath && payload.javaPath !== settings.javaPath ? payload.javaPath.trim() : '';
+    const explicitCandidateJava = rawExplicitJava ? validateJavaPath(rawExplicitJava) : '';
     const managedJavaPath = await fullLauncher.readInstanceManagedJavaPath(request.minecraftRoot, request.versionId);
     const preferredJava = metadata?.customJavaPath?.trim()
       || explicitCandidateJava.trim()
@@ -248,10 +256,10 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     });
   });
 
-  ipcMain.handle('launcher:scanVersions', async (event, payload?: { minecraftRoot?: string }) => {
+  ipcMain.handle('launcher:scanVersions', async (event) => {
     requireTrustedMainWindowFrame(event);
     const settings = await readHydratedSettings();
-    const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
+    const minecraftRoot = settings.minecraftRoot || defaultMinecraftRoot;
     const gameDirectories = await fullLauncher.knownGameDirectories(minecraftRoot);
     return scanInstalledMinecraftVersions({ minecraftRoot, gameDirectories });
   });
@@ -299,36 +307,67 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     return minecraftLauncher.getSnapshot();
   });
 
+  const SAFE_OPEN_FILE_EXTS = new Set(['.log', '.txt']);
+  const openSafeManagedTarget = async (allowedRoot: string, rawTarget: string): Promise<string> => {
+    if (!rawTarget || rawTarget.includes('\0') || /^(\\\\|\/\/)/.test(rawTarget)) {
+      throw new Error('目标路径无效');
+    }
+    const request = validateLauncherManagedPathRequest({ minecraftRoot: allowedRoot, targetPath: rawTarget });
+    const lstat = await fs.lstat(request.targetPath);
+    if (lstat.isSymbolicLink()) {
+      throw new Error('拒绝打开符号链接路径');
+    }
+    const realRoot = await fs.realpath(request.minecraftRoot);
+    const realTarget = await fs.realpath(request.targetPath);
+    const normRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+    const normTarget = process.platform === 'win32' ? realTarget.toLowerCase() : realTarget;
+    if (normTarget !== normRoot && !normTarget.startsWith(`${normRoot}${path.sep}`)) {
+      throw new Error('目标路径超出受管目录范围');
+    }
+    if (!lstat.isDirectory()) {
+      const ext = path.extname(realTarget).toLowerCase();
+      if (!SAFE_OPEN_FILE_EXTS.has(ext)) {
+        throw new Error('仅允许打开目录或纯文本/日志文件');
+      }
+    }
+    return shell.openPath(realTarget);
+  };
+
   ipcMain.handle('launcher:openPath', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
-    const request = validateLauncherManagedPathRequest(payload);
-    return shell.openPath(request.targetPath);
+    const settings = await readHydratedSettings();
+    const allowedRoot = settings.minecraftRoot || defaultMinecraftRoot;
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const targetPath = typeof raw.targetPath === 'string' ? raw.targetPath : '';
+    return openSafeManagedTarget(allowedRoot, targetPath);
   });
 
   ipcMain.handle('launcher:openLatestLog', async (event, payload?: { minecraftRoot?: string; versionPath?: string; versionId?: string }) => {
     requireTrustedMainWindowFrame(event);
-    const settings = await readLauncherSettings(launcherSettingsPath);
-    const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
+    const settings = await readHydratedSettings();
+    const minecraftRoot = settings.minecraftRoot || defaultMinecraftRoot;
     const gameDirectory = await resolveGameDirectory(minecraftRoot, payload?.versionId);
-    const latest = gameDirectory
-      ? path.join(gameDirectory, 'logs', 'latest.log')
-      : payload?.versionPath
-        ? path.join(payload.versionPath, 'logs', 'latest.log')
-        : path.join(minecraftRoot, 'logs', 'latest.log');
-    return shell.openPath(latest);
+    if (gameDirectory) {
+      return openSafeManagedTarget(gameDirectory, path.join(gameDirectory, 'logs', 'latest.log'));
+    }
+    const latest = payload?.versionPath
+      ? path.join(payload.versionPath, 'logs', 'latest.log')
+      : path.join(minecraftRoot, 'logs', 'latest.log');
+    return openSafeManagedTarget(minecraftRoot, latest);
   });
 
   ipcMain.handle('launcher:openCrashReports', async (event, payload?: { minecraftRoot?: string; versionPath?: string; versionId?: string }) => {
     requireTrustedMainWindowFrame(event);
-    const settings = await readLauncherSettings(launcherSettingsPath);
-    const minecraftRoot = payload?.minecraftRoot || settings.minecraftRoot;
+    const settings = await readHydratedSettings();
+    const minecraftRoot = settings.minecraftRoot || defaultMinecraftRoot;
     const gameDirectory = await resolveGameDirectory(minecraftRoot, payload?.versionId);
-    if (gameDirectory) return shell.openPath(path.join(gameDirectory, 'crash-reports'));
+    if (gameDirectory) {
+      return openSafeManagedTarget(gameDirectory, path.join(gameDirectory, 'crash-reports'));
+    }
     const targetPath = payload?.versionPath
       ? path.join(payload.versionPath, 'crash-reports')
       : path.join(minecraftRoot, 'crash-reports');
-    const request = validateLauncherManagedPathRequest({ minecraftRoot, targetPath });
-    return shell.openPath(request.targetPath);
+    return openSafeManagedTarget(minecraftRoot, targetPath);
   });
 
   ipcMain.handle('launcher:openInstanceContentDir', async (event, payload?: { minecraftRoot?: string; versionId?: string; kind?: string }) => {
@@ -399,7 +438,11 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
       minecraftRoot: payload?.minecraftRoot || settings.minecraftRoot,
       versionId: payload?.versionId || settings.selectedVersionId
     });
-    const kind = payload?.kind ?? 'latest-log';
+    const rawKind = payload?.kind;
+    const kind: DiagnosticKind =
+      rawKind === 'crash-report' || rawKind === 'launch-failure' || rawKind === 'mod-conflict' || rawKind === 'latest-log'
+        ? rawKind
+        : 'latest-log';
     const gameDirectory = await resolveGameDirectory(request.minecraftRoot, request.versionId);
     const latestLog = await readGameLogFile({ ...request, gameDirectory, logName: 'latest.log', maxChars: 80_000 });
     const crashReport = payload?.fileName
@@ -441,14 +484,28 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     requireTrustedMainWindowFrame(event);
     try {
       const record = (payload ?? {}) as { name?: unknown; stack?: unknown; componentStack?: unknown; at?: unknown };
+      const home = os.homedir();
+      const scrub = (s: string): string => {
+        let out = redactSensitiveText(s);
+        if (home && home.length >= 3) {
+          out = out.replace(new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '<HOME>');
+        }
+        return out;
+      };
       const clean = {
-        name: typeof record.name === 'string' ? record.name.slice(0, 200) : 'Error',
-        stack: typeof record.stack === 'string' ? record.stack.slice(0, 4_000) : undefined,
-        componentStack: typeof record.componentStack === 'string' ? record.componentStack.slice(0, 4_000) : undefined,
+        name: typeof record.name === 'string' ? scrub(record.name.slice(0, 200)) : 'Error',
+        stack: typeof record.stack === 'string' ? scrub(record.stack.slice(0, 4_000)) : undefined,
+        componentStack: typeof record.componentStack === 'string' ? scrub(record.componentStack.slice(0, 4_000)) : undefined,
         at: typeof record.at === 'string' ? record.at.slice(0, 64) : new Date().toISOString()
       };
       await fs.mkdir(desktopPaths.logsDir, { recursive: true });
-      await fs.appendFile(path.join(desktopPaths.logsDir, 'renderer-crashes.jsonl'), `${JSON.stringify(clean)}\n`, 'utf8');
+      const logPath = path.join(desktopPaths.logsDir, 'renderer-crashes.jsonl');
+      const existingStat = await fs.stat(logPath).catch(() => null);
+      if (existingStat && existingStat.size > 512 * 1024) {
+        await fs.writeFile(logPath, `${JSON.stringify(clean)}\n`, 'utf8');
+      } else {
+        await fs.appendFile(logPath, `${JSON.stringify(clean)}\n`, 'utf8');
+      }
       return true;
     } catch {
       return false;

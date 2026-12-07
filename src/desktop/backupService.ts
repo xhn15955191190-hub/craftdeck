@@ -8,7 +8,19 @@ export type ZipArchiveEntry = {
 };
 
 const MAX_BACKUP_ENTRY_BYTES = 128 * 1024 * 1024;
+const MAX_BACKUP_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const MAX_BACKUP_ENTRY_COUNT = 20_000;
+const MAX_BACKUP_TOTAL_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
+const WINDOWS_RESERVED_SEGMENT_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 const crcTable = createCrc32Table();
+
+export type ReadBackupArchiveOptions = {
+  maxArchiveBytes?: number;
+  maxEntryCount?: number;
+  maxEntryBytes?: number;
+  maxTotalUncompressedBytes?: number;
+  entryNameFilter?: (name: string) => boolean;
+};
 
 export async function writeZipArchive(
   filePath: string,
@@ -79,10 +91,21 @@ export async function writeZipArchive(
   await fs.writeFile(filePath, Buffer.concat([...localParts, centralDirectory, end]));
 }
 
-export async function readBackupArchiveEntries(filePath: string): Promise<Map<string, Buffer>> {
+export async function readBackupArchiveEntries(
+  filePath: string,
+  options: ReadBackupArchiveOptions = {}
+): Promise<Map<string, Buffer>> {
+  const maxArchiveBytes = options.maxArchiveBytes ?? MAX_BACKUP_ARCHIVE_BYTES;
+  const maxEntryCount = options.maxEntryCount ?? MAX_BACKUP_ENTRY_COUNT;
+  const maxEntryBytes = options.maxEntryBytes ?? MAX_BACKUP_ENTRY_BYTES;
+  const maxTotalUncompressedBytes = options.maxTotalUncompressedBytes ?? MAX_BACKUP_TOTAL_UNCOMPRESSED_BYTES;
+
   const fileStat = await fs.lstat(filePath);
   if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
     throw new Error('Backup archive must be a regular file.');
+  }
+  if (fileStat.size > maxArchiveBytes) {
+    throw new Error('Backup archive exceeds maximum allowed size.');
   }
   const buffer = await fs.readFile(filePath);
   const endOffset = findEndOfCentralDirectory(buffer);
@@ -92,6 +115,9 @@ export async function readBackupArchiveEntries(filePath: string): Promise<Map<st
     throw new Error('Multi-disk ZIP archives are not supported.');
   }
   const totalEntries = buffer.readUInt16LE(endOffset + 10);
+  if (totalEntries > maxEntryCount) {
+    throw new Error('ZIP archive exceeds maximum entry count.');
+  }
   const centralSize = buffer.readUInt32LE(endOffset + 12);
   const centralOffset = buffer.readUInt32LE(endOffset + 16);
   const centralEnd = centralOffset + centralSize;
@@ -101,6 +127,7 @@ export async function readBackupArchiveEntries(filePath: string): Promise<Map<st
 
   const entries = new Map<string, Buffer>();
   let cursor = centralOffset;
+  let totalUncompressed = 0;
 
   for (let index = 0; index < totalEntries; index += 1) {
     if (cursor + 46 > centralEnd) {
@@ -133,8 +160,21 @@ export async function readBackupArchiveEntries(filePath: string): Promise<Map<st
     if (((externalAttributes >>> 16) & 0xf000) === 0xa000) {
       throw new Error('Symbolic link ZIP entries are not supported.');
     }
-    if (uncompressedSize > MAX_BACKUP_ENTRY_BYTES || compressedSize > MAX_BACKUP_ENTRY_BYTES) {
+    const name = buffer.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8');
+    assertSafeArchiveEntryName(name);
+    if (entries.has(name)) {
+      throw new Error(`Duplicate ZIP entry: ${name}`);
+    }
+    if (options.entryNameFilter && !options.entryNameFilter(name)) {
+      cursor = recordEnd;
+      continue;
+    }
+    if (uncompressedSize > maxEntryBytes || compressedSize > maxEntryBytes) {
       throw new Error('ZIP entry exceeds maximum allowed size.');
+    }
+    totalUncompressed += uncompressedSize;
+    if (totalUncompressed > maxTotalUncompressedBytes) {
+      throw new Error('ZIP archive total uncompressed size exceeds safety limit.');
     }
     if (localOffset + 30 > centralOffset) {
       throw new Error('Invalid ZIP local file header offset.');
@@ -143,10 +183,6 @@ export async function readBackupArchiveEntries(filePath: string): Promise<Map<st
       throw new Error('Invalid ZIP local file header signature.');
     }
 
-    const name = buffer.subarray(cursor + 46, cursor + 46 + nameLength).toString('utf8');
-    if (entries.has(name)) {
-      throw new Error(`Duplicate ZIP entry: ${name}`);
-    }
     const localNameLength = buffer.readUInt16LE(localOffset + 26);
     const localExtraLength = buffer.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + localNameLength + localExtraLength;
@@ -157,7 +193,7 @@ export async function readBackupArchiveEntries(filePath: string): Promise<Map<st
 
     const compressed = Buffer.from(buffer.subarray(dataStart, dataEnd));
     const data = method === 8
-      ? zlib.inflateRawSync(compressed, { maxOutputLength: uncompressedSize })
+      ? zlib.inflateRawSync(compressed, { maxOutputLength: Math.min(uncompressedSize, maxEntryBytes) })
       : compressed;
     if (data.length !== uncompressedSize) {
       throw new Error(`ZIP entry size mismatch: ${name}`);
@@ -175,7 +211,7 @@ export async function readBackupArchiveEntries(filePath: string): Promise<Map<st
 }
 
 function assertSafeArchiveEntryName(name: string): void {
-  if (!name || name.includes('\0') || name.includes('\\')) {
+  if (!name || name.includes('\0') || name.includes('\\') || name.includes(':')) {
     throw new Error(`Unsafe archive path: ${name}`);
   }
   if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) {
@@ -184,7 +220,7 @@ function assertSafeArchiveEntryName(name: string): void {
   const trimmed = name.endsWith('/') ? name.slice(0, -1) : name;
   if (!trimmed) throw new Error(`Unsafe archive path: ${name}`);
   const segments = trimmed.split('/');
-  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..' || /[. ]$/.test(segment) || WINDOWS_RESERVED_SEGMENT_RE.test(segment))) {
     throw new Error(`Unsafe archive path: ${name}`);
   }
   const normalized = path.posix.normalize(trimmed);

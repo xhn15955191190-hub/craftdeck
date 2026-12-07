@@ -85,6 +85,8 @@ export function useCraftDeck() {
   const contentQueueRef = useRef<QueuedContentInstall[]>([]);
   const activeContentQueueItemRef = useRef<QueuedContentInstall | null>(null);
   const drainingQueueRef = useRef(false);
+  const refreshSeqRef = useRef(0);
+  const settingsRef = useRef<LauncherSettings | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -96,20 +98,23 @@ export function useCraftDeck() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (opts?: { forceJavaRefresh?: boolean }) => {
+    const seq = (refreshSeqRef.current += 1);
     const [nextSettings, nextAccounts, nextVersions, nextMeta, nextJava, nextStatus] = await Promise.all([
       api.settings.read(),
       api.accounts.catalog().catch(() => null),
       api.launcher.scanVersions().catch(() => [] as LauncherVersionInfo[]),
       api.instances.readMetadata().catch(() => ({ instances: {} })),
-      api.launcher.scanJava().catch(() => [] as JavaRuntimeInfo[]),
+      api.launcher.scanJava(opts?.forceJavaRefresh ? { forceRefresh: true } : undefined).catch(() => [] as JavaRuntimeInfo[]),
       api.launcher.status().catch(() => ({ status: 'stopped' } as MinecraftLauncherSnapshot))
     ]);
+    if (seq !== refreshSeqRef.current) return;
 
     let resolvedSettings = nextSettings;
     if (!startupSelectionAppliedRef.current) {
       startupSelectionAppliedRef.current = true;
       const startup = await api.instances.startupSelection?.().catch(() => null);
+      if (seq !== refreshSeqRef.current) return;
       if (startup?.instanceId && nextVersions.some((v) => v.versionId === startup.instanceId)) {
         resolvedSettings = { ...resolvedSettings, selectedVersionId: startup.instanceId };
       }
@@ -124,6 +129,7 @@ export function useCraftDeck() {
       resolvedSettings = { ...resolvedSettings, selectedVersionId: nextVersions[0]!.versionId };
     }
 
+    settingsRef.current = resolvedSettings;
     setSettings(resolvedSettings);
     setAccounts(nextAccounts);
     setInstances(nextVersions);
@@ -135,6 +141,7 @@ export function useCraftDeck() {
       const covers = await api.instances
         .readAllCovers({ versionIds: nextVersions.map((v) => v.versionId) })
         .catch(() => ({} as Record<string, string>));
+      if (seq !== refreshSeqRef.current) return;
       setInstanceCovers(covers);
     } else {
       setInstanceCovers({});
@@ -148,6 +155,7 @@ export function useCraftDeck() {
           versionId: resolvedSettings.selectedVersionId
         })
         .catch(() => null);
+      if (seq !== refreshSeqRef.current) return;
       setHealthCheck(check);
     } else {
       setHealthCheck(null);
@@ -155,6 +163,7 @@ export function useCraftDeck() {
 
     if (resolvedSettings.enableMultiplayer) {
       const mp = await api.multiplayer.getStatus().catch(() => null);
+      if (seq !== refreshSeqRef.current) return;
       if (mp) {
         setMultiplayer(mp.snapshot);
         setServerAddress(mp.serverAddress);
@@ -406,7 +415,7 @@ export function useCraftDeck() {
                 versionId: adopted.versionId
               }).catch(() => undefined);
             }
-            await refresh();
+            await refresh({ forceJavaRefresh: true });
             showToast(`已安装并切换到 ${g.request.instanceId}`);
           } else if (g.status === 'failed') {
             handledTerminalRunsRef.current.add(key);
@@ -454,7 +463,7 @@ export function useCraftDeck() {
         if (!handledTerminalRunsRef.current.has(key)) {
           if (p.status === 'ready') {
             handledTerminalRunsRef.current.add(key);
-            await refresh();
+            await refresh({ forceJavaRefresh: true });
             showToast(p.message || '整合包导入完成');
           } else if (p.status === 'failed') {
             handledTerminalRunsRef.current.add(key);
@@ -470,13 +479,18 @@ export function useCraftDeck() {
 
   const updateSettings = useCallback(
     async (patch: Partial<LauncherSettings>) => {
-      if (!settings) return;
-      const saved = await api.settings.save({ ...settings, ...patch });
+      const current = settingsRef.current;
+      if (!current) return;
+      const merged = { ...current, ...patch };
+      settingsRef.current = merged;
+      setSettings(merged);
+      const saved = await api.settings.save(merged);
+      settingsRef.current = saved;
       setSettings(saved);
       await refresh();
       return saved;
     },
-    [api, settings, refresh]
+    [api, refresh]
   );
 
   const retryGameInstall = useCallback(async (runId: string) => {

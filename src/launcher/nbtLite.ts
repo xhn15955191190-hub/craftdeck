@@ -41,6 +41,63 @@ function isGzip(buf: Buffer): boolean {
   return buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
 }
 
+export function encodeModifiedUtf8(s: string): Buffer {
+  const bytes: number[] = [];
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0x0001 && c <= 0x007f) {
+      bytes.push(c);
+    } else if (c > 0x07ff) {
+      bytes.push(0xe0 | ((c >> 12) & 0x0f));
+      bytes.push(0x80 | ((c >> 6) & 0x3f));
+      bytes.push(0x80 | (c & 0x3f));
+    } else {
+      bytes.push(0xc0 | ((c >> 6) & 0x1f));
+      bytes.push(0x80 | (c & 0x3f));
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+export function decodeModifiedUtf8(buf: Buffer, start: number, len: number): string {
+  const end = start + len;
+  const codeUnits: number[] = [];
+  let i = start;
+  while (i < end) {
+    const b1 = buf[i++]!;
+    if ((b1 & 0x80) === 0) {
+      codeUnits.push(b1);
+    } else if ((b1 & 0xe0) === 0xc0 && i < end) {
+      const b2 = buf[i++]!;
+      codeUnits.push(((b1 & 0x1f) << 6) | (b2 & 0x3f));
+    } else if ((b1 & 0xf0) === 0xe0 && i + 1 < end) {
+      const b2 = buf[i++]!;
+      const b3 = buf[i++]!;
+      codeUnits.push(((b1 & 0x0f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f));
+    } else if ((b1 & 0xf8) === 0xf0 && i + 2 < end) {
+      // Graceful fallback for non-MUTF-8 standard 4-byte UTF-8
+      const b2 = buf[i++]!;
+      const b3 = buf[i++]!;
+      const b4 = buf[i++]!;
+      const cp = ((b1 & 0x07) << 18) | ((b2 & 0x3f) << 12) | ((b3 & 0x3f) << 6) | (b4 & 0x3f);
+      if (cp >= 0x10000 && cp <= 0x10ffff) {
+        const u = cp - 0x10000;
+        codeUnits.push(0xd800 | (u >> 10), 0xdc00 | (u & 0x3ff));
+      } else {
+        codeUnits.push(0xfffd);
+      }
+    } else {
+      codeUnits.push(0xfffd);
+    }
+  }
+  // Build in chunks to avoid call-stack limits on long strings
+  let out = '';
+  for (let offset = 0; offset < codeUnits.length; offset += 8192) {
+    out += String.fromCharCode(...codeUnits.slice(offset, offset + 8192));
+  }
+  return out;
+}
+
 class NbtReader {
   private offset = 0;
 
@@ -111,7 +168,7 @@ class NbtReader {
   readString(): string {
     const len = this.readUInt16();
     this.ensure(len);
-    const s = this.buf.toString('utf8', this.offset, this.offset + len);
+    const s = decodeModifiedUtf8(this.buf, this.offset, len);
     this.offset += len;
     return s;
   }
@@ -144,15 +201,16 @@ class NbtReader {
       case NBT_TAG.List: {
         const itemType = this.readUInt8() as NbtTagType;
         const len = this.readInt32();
-        if (len < 0 || len > 1_000_000) throw new Error('Invalid NBT List length');
+        if (len > 1_000_000) throw new Error('Invalid NBT List length');
+        const safeLen = Math.max(0, len);
         const value: NbtValue[] = [];
-        for (let i = 0; i < len; i += 1) {
+        for (let i = 0; i < safeLen; i += 1) {
           value.push(this.readPayload(itemType, depth + 1));
         }
         return { type: NBT_TAG.List, itemType, value };
       }
       case NBT_TAG.Compound: {
-        const map: NbtCompound = {};
+        const map: NbtCompound = Object.create(null) as NbtCompound;
         while (true) {
           const childType = this.readUInt8() as NbtTagType;
           if (childType === NBT_TAG.End) break;
@@ -253,7 +311,7 @@ class NbtWriter {
   }
 
   writeString(s: string): void {
-    const strBuf = Buffer.from(s, 'utf8');
+    const strBuf = encodeModifiedUtf8(s);
     if (strBuf.length > 65535) throw new Error('NBT string too long');
     this.writeUInt16(strBuf.length);
     this.chunks.push(strBuf);

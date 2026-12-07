@@ -73,6 +73,8 @@ async function getSession(
       onChange: (snapshot) => {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+            const url = win.webContents.getURL?.() ?? '';
+            if (url.startsWith('data:')) continue;
             win.webContents.send(MULTIPLAYER_IPC.event, snapshot);
           }
         }

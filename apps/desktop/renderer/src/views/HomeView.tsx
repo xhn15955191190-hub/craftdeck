@@ -336,22 +336,39 @@ export function HomeView({
               : '未设置';
   const javaTone: Tone = !healthCheck ? 'neutral' : javaWorst ? toneOf(javaWorst) : javaReadyFromHealth ? 'accent' : 'warning';
 
-  const neededJavaMajor: 8 | 17 | 21 | null =
+  const inferJavaMajorFromMcVersion = (mcVer: string): 8 | 17 | 21 => {
+    const m = mcVer.match(/^1\.(\d+)(?:\.(\d+))?/);
+    if (!m) return 21;
+    const minor = Number(m[1]);
+    const patch = Number(m[2] ?? 0);
+    if (minor <= 16) return 8;
+    if (minor < 20 || (minor === 20 && patch <= 4)) return 17;
+    return 21;
+  };
+
+  const neededJavaMajor: 8 | 17 | 21 =
     selected.requiredJavaMajor === 8 || selected.requiredJavaMajor === 17 || selected.requiredJavaMajor === 21
       ? selected.requiredJavaMajor
       : selected.requiredJavaMajor
         ? (selected.requiredJavaMajor <= 8 ? 8 : selected.requiredJavaMajor <= 17 ? 17 : 21)
-        : 21;
+        : inferJavaMajorFromMcVersion(selected.minecraftVersion);
 
   async function quickInstallJava() {
-    if (!api.launcher.installJava || !neededJavaMajor || installingJava) return;
+    if (!api.launcher.installJava || installingJava) return;
     setInstallingJava(true);
     onNotify(`正在一键下载官方 Java ${neededJavaMajor}，请稍候…`);
     try {
       const res = await api.launcher.installJava({ major: neededJavaMajor });
+      // Clear any incompatible pinned javaPath / customJavaPath so auto-match immediately picks the newly installed JRE
+      if (meta?.customJavaPath) {
+        await api.instances.updateMetadata({ versionId: selected.versionId, patch: { customJavaPath: '' } }).catch(() => undefined);
+      }
+      if (settings.javaPath) {
+        await api.settings.save({ ...settings, javaPath: '' }).catch(() => undefined);
+      }
       await api.launcher.scanJava({ forceRefresh: true });
       await onRefresh();
-      onNotify(`Java ${res.major} 已安装就绪，现在可以启动游戏`);
+      onNotify(`Java ${res.major} 已安装并设为自动匹配，现在可以启动游戏`);
     } catch (error) {
       onNotify(formatErrorMessage(error, `下载 Java ${neededJavaMajor} 失败`));
     } finally {

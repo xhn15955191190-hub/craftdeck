@@ -1,8 +1,9 @@
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app, clipboard, ipcMain, nativeImage, shell } from 'electron';
 import { validateLauncherModListRequest } from '../../../../src/desktop/ipcValidation.js';
-import { checkLauncherUpdate } from '../../../../src/launcher/appUpdater.js';
+import { checkLauncherUpdate, DEFAULT_UPDATE_REPO } from '../../../../src/launcher/appUpdater.js';
 import { readConfigFileForEdit, saveConfigFile } from '../../../../src/launcher/configManager.js';
 import {
   listSaveDatapacks,
@@ -21,7 +22,7 @@ import {
   saveInstanceCover
 } from '../../../../src/launcher/instanceCoverManager.js';
 import { mergeInstanceLaunchSettings } from '../../../../src/launcher/instanceManager.js';
-import { readInstanceMetadataStore, updateInstanceMetadata } from '../../../../src/launcher/instanceMetadata.js';
+import { readInstanceMetadataStore, updateInstanceMetadata, validateInstanceVersionId } from '../../../../src/launcher/instanceMetadata.js';
 import {
   applyGlobalOptionsTemplate,
   readGlobalOptionsTemplateStatus,
@@ -35,7 +36,7 @@ import {
   exportLauncherConfigBundle,
   importLauncherConfigBundle
 } from '../../../../src/launcher/launcherConfigBackup.js';
-import { readLauncherSettings } from '../../../../src/launcher/launcherSettings.js';
+import { readLauncherSettings, validateJavaPath } from '../../../../src/launcher/launcherSettings.js';
 import { exportLaunchBatScript } from '../../../../src/launcher/launchScriptExporter.js';
 import { scanInstalledMinecraftVersions } from '../../../../src/launcher/minecraftScanner.js';
 import { parseInstalledVersion } from '../../../../src/launcher/versionParser.js';
@@ -54,7 +55,8 @@ import {
 import { getProcessMetrics } from '../../../../src/launcher/processMetrics.js';
 import { reorderResourcePack, setResourcePackEnabled } from '../../../../src/launcher/resourcePackManager.js';
 import { pickBestJavaRuntime, suggestMemorySettings } from '../../../../src/launcher/runtimeAdvisor.js';
-import { exportWorldZip, getSavesDir, importWorldZip, updateSaveLevelDat, type SaveLevelDatPatch } from '../../../../src/launcher/saveManager.js';
+import { exportWorldZip, getSavesDir, importWorldZip, updateSaveLevelDat, validateSaveFolderName, type SaveLevelDatPatch } from '../../../../src/launcher/saveManager.js';
+import { resolveInside } from '../../../../src/launcher/streamingBackupZip.js';
 import {
   getScreenshotsDir,
   listScreenshots,
@@ -141,9 +143,13 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:servers:ping', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-    const host = typeof raw.host === 'string' ? raw.host.trim() : '';
-    const port = typeof raw.port === 'number' && Number.isInteger(raw.port) ? raw.port : 25565;
-    if (!host) return { online: false, host: '', port, error: '主机地址为空' };
+    const host = typeof raw.host === 'string' ? raw.host.trim().slice(0, 255) : '';
+    const port = typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port >= 1 && raw.port <= 65535
+      ? raw.port
+      : 25565;
+    if (!host || !/^[A-Za-z0-9._:-]+$/.test(host)) {
+      return { online: false, host: '', port, error: '主机地址无效' };
+    }
     return pingMinecraftServer(host, port);
   });
 
@@ -370,13 +376,11 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
   });
 
   // ---------- Launcher Self-Update Checker ----------
-  ipcMain.handle('launcher:updater:check', async (event, payload?: unknown) => {
+  ipcMain.handle('launcher:updater:check', async (event) => {
     requireTrustedMainWindowFrame(event);
-    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-    const repoSlug = typeof raw.repoSlug === 'string' ? raw.repoSlug : undefined;
     return checkLauncherUpdate({
       currentVersion: app.getVersion() || '0.1.0',
-      repoSlug
+      repoSlug: DEFAULT_UPDATE_REPO
     });
   });
 
@@ -477,9 +481,8 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
         throw new Error('不支持的清理类型');
       }
       const settings = await readLauncherSettings(launcherSettingsPath).catch(() => null);
-      const minecraftRoot = (typeof raw.minecraftRoot === 'string' && raw.minecraftRoot.trim())
-        || settings?.minecraftRoot
-        || '';
+      const minecraftRoot = settings?.minecraftRoot || ctx.defaultMinecraftRoot || '';
+      if (!minecraftRoot) throw new Error('游戏目录未配置');
       const knownDirs = minecraftRoot ? await fullLauncher.knownGameDirectories(minecraftRoot).catch(() => ({})) : {};
       const scanned = minecraftRoot
         ? await scanInstalledMinecraftVersions({ minecraftRoot, gameDirectories: knownDirs }).catch(() => [])
@@ -527,9 +530,9 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:instances:cover:set', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-    const versionId = typeof raw.versionId === 'string' ? raw.versionId.trim() : '';
+    const versionId = validateInstanceVersionId(typeof raw.versionId === 'string' ? raw.versionId.trim() : '');
     const sourceImagePath = typeof raw.sourceImagePath === 'string' ? raw.sourceImagePath.trim() : '';
-    if (!versionId || !sourceImagePath) throw new Error('请选择有效的实例与封面图片');
+    if (!sourceImagePath) throw new Error('请选择有效的实例与封面图片');
     const saved = await saveInstanceCover({ coversDir: instanceCoversDir, versionId, sourceImagePath });
     await updateInstanceMetadata({
       metadataPath: launcherInstancesPath,
@@ -558,8 +561,7 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:instances:cover:clear', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-    const versionId = typeof raw.versionId === 'string' ? raw.versionId.trim() : '';
-    if (!versionId) throw new Error('versionId 无效');
+    const versionId = validateInstanceVersionId(typeof raw.versionId === 'string' ? raw.versionId.trim() : '');
     await clearInstanceCover({ coversDir: instanceCoversDir, versionId });
     await updateInstanceMetadata({
       metadataPath: launcherInstancesPath,
@@ -638,12 +640,31 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     return testDownloadSourcesLatency();
   });
 
+  const validateSafeExportPath = (rawPath: string, expectedExt: '.zip' | '.bat'): string => {
+    const trimmed = rawPath.trim();
+    if (!trimmed || trimmed.includes('\0') || /^(\\\\|\/\/)/.test(trimmed) || !path.isAbsolute(trimmed)) {
+      throw new Error('导出路径必须为有效的本地绝对路径');
+    }
+    const resolved = path.resolve(trimmed);
+    if (!resolved.toLowerCase().endsWith(expectedExt)) {
+      throw new Error(`导出文件扩展名必须为 ${expectedExt}`);
+    }
+    const lower = resolved.toLowerCase();
+    const dataDirLower = path.resolve(desktopPaths.dataDir).toLowerCase();
+    if (lower === dataDirLower || lower.startsWith(`${dataDirLower}${path.sep}`)) {
+      throw new Error('禁止导出到启动器内部数据目录');
+    }
+    if (lower.includes(`${path.sep}start menu${path.sep}programs${path.sep}startup${path.sep}`)) {
+      throw new Error('禁止导出到系统启动项目录');
+    }
+    return resolved;
+  };
+
   // ---------- CraftDeck Config Bundle Backup & Migration ----------
   ipcMain.handle('launcher:configBundle:export', async (event, payload: unknown) => {
     requireTrustedMainWindowFrame(event);
     const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-    const outputPath = typeof raw.outputPath === 'string' ? raw.outputPath.trim() : '';
-    if (!outputPath) throw new Error('请选择导出文件路径');
+    const outputPath = validateSafeExportPath(typeof raw.outputPath === 'string' ? raw.outputPath : '', '.zip');
     return exportLauncherConfigBundle({ dataDir: desktopPaths.dataDir, outputPath });
   });
 
@@ -685,9 +706,8 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     requireTrustedMainWindowFrame(event);
     const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
     const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
-    const saveName = typeof raw.saveName === 'string' ? raw.saveName.trim() : '';
-    const outputPath = typeof raw.outputPath === 'string' ? raw.outputPath.trim() : '';
-    if (!saveName || !outputPath) throw new Error('请指定存档与导出路径');
+    const saveName = validateSaveFolderName(typeof raw.saveName === 'string' ? raw.saveName : '');
+    const outputPath = validateSafeExportPath(typeof raw.outputPath === 'string' ? raw.outputPath : '', '.zip');
     const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
     return exportWorldZip({ ...req, gameDirectory, saveName, outputPath });
   });
@@ -715,15 +735,22 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:system:openGraphicsSettings', async (event, payload?: unknown) => {
     requireTrustedMainWindowFrame(event);
     const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
-    const javaPath = typeof raw.javaPath === 'string' ? raw.javaPath.trim() : '';
-    if (javaPath) {
-      clipboard.writeText(javaPath);
+    const rawJavaPath = typeof raw.javaPath === 'string' ? raw.javaPath.trim() : '';
+    let copiedJavaPath = false;
+    if (rawJavaPath) {
+      try {
+        const verifiedJava = validateJavaPath(rawJavaPath);
+        clipboard.writeText(verifiedJava);
+        copiedJavaPath = true;
+      } catch {
+        /* ignore invalid javaPath so arbitrary text is never written to clipboard */
+      }
     }
     if (process.platform === 'win32') {
       await shell.openExternal('ms-settings:display-advancedgraphics');
-      return { opened: true, copiedJavaPath: Boolean(javaPath) };
+      return { opened: true, copiedJavaPath };
     }
-    return { opened: false, copiedJavaPath: Boolean(javaPath) };
+    return { opened: false, copiedJavaPath };
   });
 
   ipcMain.handle('launcher:datapacks:importLocal', async (event, payload: unknown) => {
@@ -731,20 +758,33 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     return fullLauncher.withResourceMutation(async () => {
       const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
       const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
-      const saveName = typeof raw.saveName === 'string' ? raw.saveName.trim() : '';
+      const saveName = validateSaveFolderName(typeof raw.saveName === 'string' ? raw.saveName : '');
       const filePath = typeof raw.filePath === 'string' ? raw.filePath.trim() : '';
-      if (!saveName || saveName.includes('/') || saveName.includes('\\') || saveName === '.' || saveName === '..') {
-        throw new Error('请选择有效的目标世界存档');
+      if (!filePath || filePath.includes('\0') || /^(\\\\|\/\/)/.test(filePath) || !filePath.toLowerCase().endsWith('.zip')) {
+        throw new Error('仅支持导入本地 .zip 格式数据包');
       }
-      if (!filePath || !filePath.toLowerCase().endsWith('.zip')) {
-        throw new Error('仅支持导入 .zip 格式数据包');
+      const srcStat = await fs.lstat(filePath);
+      if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+        throw new Error('数据包必须为有效的本地文件');
       }
       const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
-      const dpDir = path.join(getSavesDir(req.minecraftRoot, req.versionId, gameDirectory), saveName, 'datapacks');
+      const saveDir = path.join(getSavesDir(req.minecraftRoot, req.versionId, gameDirectory), saveName);
+      const saveStat = await fs.lstat(saveDir).catch(() => null);
+      if (!saveStat || saveStat.isSymbolicLink() || !saveStat.isDirectory()) {
+        throw new Error(`目标存档不存在：${saveName}`);
+      }
+      const dpDir = path.join(saveDir, 'datapacks');
       await fs.mkdir(dpDir, { recursive: true });
       const destName = path.basename(filePath);
-      const destPath = path.join(dpDir, destName);
-      await fs.copyFile(filePath, destPath);
+      const destPath = resolveInside(dpDir, destName);
+      try {
+        await fs.copyFile(filePath, destPath, fsConstants.COPYFILE_EXCL);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          throw new Error(`数据包已存在：${destName}`);
+        }
+        throw error;
+      }
       return { fileName: destName, destPath };
     });
   });
@@ -782,8 +822,7 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     requireTrustedMainWindowFrame(event);
     const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
     const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
-    const outputPath = typeof raw.outputPath === 'string' ? raw.outputPath.trim() : '';
-    if (!outputPath) throw new Error('请选择脚本保存路径');
+    const outputPath = validateSafeExportPath(typeof raw.outputPath === 'string' ? raw.outputPath : '', '.bat');
     const settings = await readLauncherSettings(launcherSettingsPath);
     const metadata = (await readInstanceMetadataStore(launcherInstancesPath)).instances[req.versionId];
     const version = await parseInstalledVersion(req.minecraftRoot, req.versionId);

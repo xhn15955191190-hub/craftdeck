@@ -115,8 +115,30 @@ export function InstanceDetailView({
   const [syncSourceId, setSyncSourceId] = useState('');
   const [syncCats, setSyncCats] = useState<SyncCategory[]>(['options', 'shaderpacks', 'resourcepacks']);
 
-  // Mod bisect & dependency protection state
-  const [bisect, setBisect] = useState<ModBisectState | null>(null);
+  // Mod bisect & dependency protection state (persisted in localStorage so navigating away or restarting never orphans disabled mods!)
+  const bisectStorageKey = `craftdeck:bisect:${instance.versionId}`;
+  const [bisect, setBisectState] = useState<ModBisectState | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(bisectStorageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as ModBisectState;
+      if (parsed && Array.isArray(parsed.initialEnabled) && Array.isArray(parsed.suspects)) {
+        return parsed;
+      }
+    } catch {
+      /* ignore corrupt storage */
+    }
+    return null;
+  });
+  const setBisect = (next: ModBisectState | null) => {
+    setBisectState(next);
+    try {
+      if (next) window.localStorage.setItem(bisectStorageKey, JSON.stringify(next));
+      else window.localStorage.removeItem(bisectStorageKey);
+    } catch {
+      /* ignore storage quota */
+    }
+  };
   const [installedContent, setInstalledContent] = useState<InstalledContent[]>([]);
   const [pendingDepWarning, setPendingDepWarning] = useState<{
     modName: string;
@@ -811,9 +833,10 @@ export function InstanceDetailView({
       return;
     }
     const session = createBisectSession(enabledNames);
+    // Persist initialEnabled BEFORE mutating disk so even partial failure or crash allows 1-click full restore!
+    setBisect(session);
     await run(async () => {
       await applyModEnabledMask(new Set(session.activeHalf), session.initialEnabled);
-      setBisect(session);
       onNotify(`已开启二分排查（预计最多 ${session.maxSteps} 轮）：已临时停用后半批 ${session.inactiveHalf.length} 个模组`);
     });
   }
@@ -916,9 +939,19 @@ export function InstanceDetailView({
       const unmatched: string[] = [];
 
       for (const item of targets) {
-        const rawQuery = (item.name || item.fileName.replace(/\.jar(\.disabled)?$/i, '')).trim();
-        if (!rawQuery) {
-          unmatched.push(item.fileName);
+        // Extract English/filename stem rather than localized Chinese title so Modrinth search matches accurately
+        const fileStem = item.fileName
+          .replace(/\.jar(\.disabled)?$/i, '')
+          .replace(/[-_+ ]+(fabric|forge|neoforge|quilt)(?:[-_+ ]+\d.*|$)/i, '')
+          .replace(/[-_+ ]+mc\d+\.\d+.*$/i, '')
+          .replace(/[-_+ ]+v?\d+\.\d+.*$/i, '')
+          .replace(/[-_+]+/g, ' ')
+          .trim();
+        const asciiName = /^[A-Za-z0-9 ._+-]+$/.test(item.name.trim()) ? item.name.trim() : '';
+        const rawQuery = fileStem || asciiName;
+        const keyNeedle = normalizeModDiffKey(fileStem || asciiName || item.fileName);
+        if (!rawQuery || !keyNeedle || keyNeedle.length < 2) {
+          unmatched.push(item.name || item.fileName);
           continue;
         }
         try {
@@ -930,14 +963,22 @@ export function InstanceDetailView({
             loader,
             offset: 0
           });
-          const keyNeedle = normalizeModDiffKey(rawQuery);
-          const match = searchRes.projects.find((p) => {
+          // Strict similarity gate: NEVER blindly install searchRes.projects[0] when slug/title does not match!
+          const exactMatch = searchRes.projects.find((p) => {
             const slugKey = normalizeModDiffKey(p.slug);
             const titleKey = normalizeModDiffKey(p.title);
             return slugKey === keyNeedle || titleKey === keyNeedle;
-          }) ?? searchRes.projects[0];
+          });
+          const closeMatch = !exactMatch && keyNeedle.length >= 4
+            ? searchRes.projects.find((p) => {
+                const slugKey = normalizeModDiffKey(p.slug);
+                const titleKey = normalizeModDiffKey(p.title);
+                return slugKey.startsWith(keyNeedle) || keyNeedle.startsWith(slugKey) || titleKey === keyNeedle;
+              })
+            : undefined;
+          const match = exactMatch ?? closeMatch;
           if (!match) {
-            unmatched.push(rawQuery);
+            unmatched.push(item.name || rawQuery);
             continue;
           }
           const versions = await api.content.versions({
@@ -947,9 +988,13 @@ export function InstanceDetailView({
             minecraftVersion: loc.minecraftVersion,
             loader
           });
-          const chosen = versions.find((v) => v.releaseChannel === 'release') ?? versions[0];
+          const targetVer = item.version.trim().toLowerCase();
+          const chosen =
+            (targetVer ? versions.find((v) => v.version.toLowerCase().includes(targetVer) || v.name.toLowerCase().includes(targetVer)) : undefined)
+            ?? versions.find((v) => v.releaseChannel === 'release')
+            ?? versions[0];
           if (!chosen) {
-            unmatched.push(rawQuery);
+            unmatched.push(item.name || rawQuery);
             continue;
           }
           const installReq = {

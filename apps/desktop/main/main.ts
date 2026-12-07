@@ -514,7 +514,10 @@ async function createMainWindow(): Promise<BrowserWindow> {
   });
   win.on('closed', () => {
     managedRendererTargets.delete(contentsId);
-    if (mainWindow === win) mainWindow = undefined;
+    if (mainWindow === win) {
+      mainWindow = undefined;
+      disposeVoiceIpc();
+    }
   });
 
   mainWindow = win;
@@ -545,14 +548,50 @@ if (!app.requestSingleInstanceLock()) {
         responseHeaders: applyDesktopContentSecurityPolicyHeader(details.responseHeaders)
       });
     });
-    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-      const isTrustedMain = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents.id === mainWindow.webContents.id);
-      if (isTrustedMain && (permission === 'media' || String(permission) === 'audioCapture')) {
+    const isTrustedMainRequest = (webContents: Electron.WebContents | null | undefined, requestingUrl?: string): boolean => {
+      if (!webContents || !mainWindow || mainWindow.isDestroyed() || webContents.id !== mainWindow.webContents.id) {
+        return false;
+      }
+      if (!requestingUrl) return true;
+      const target = managedRendererTargets.get(webContents.id);
+      return target ? isDesktopNavigationAllowed(target, requestingUrl, true) : false;
+    };
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      const requestingUrl = (details as { requestingUrl?: string } | undefined)?.requestingUrl;
+      if (!isTrustedMainRequest(webContents, requestingUrl)) {
+        callback(false);
+        return;
+      }
+      if (permission === 'clipboard-sanitized-write' || String(permission) === 'speaker-selection') {
+        callback(true);
+        return;
+      }
+      if (permission === 'media') {
+        const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes;
+        const audioOnly = Array.isArray(mediaTypes) && mediaTypes.length > 0 && mediaTypes.every((t) => t === 'audio');
+        callback(audioOnly);
+        return;
+      }
+      if (String(permission) === 'audioCapture') {
         callback(true);
         return;
       }
       callback(false);
     });
+    session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+      if (!isTrustedMainRequest(webContents, requestingOrigin || undefined)) {
+        return false;
+      }
+      if (permission === 'clipboard-sanitized-write' || String(permission) === 'speaker-selection') {
+        return true;
+      }
+      if (permission === 'media') {
+        const mediaType = (details as { mediaType?: string } | undefined)?.mediaType;
+        return mediaType === undefined || mediaType === 'audio';
+      }
+      return String(permission) === 'audioCapture';
+    });
+    session.defaultSession.setDevicePermissionHandler(() => false);
     registerIpc();
     void fullLauncher.initialize().catch(() => undefined);
     await createMainWindow();

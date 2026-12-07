@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { redactSensitiveText } from '../desktop/appConfig.js';
 import { writeZipArchive, type ZipArchiveEntry } from '../desktop/backupService.js';
@@ -43,8 +44,22 @@ export async function exportGameDiagnosticPackage(options: {
   const versionPath = getInstanceGameDirectory(options.minecraftRoot, options.versionId, options.gameDirectory);
   const entries: ZipArchiveEntry[] = [];
   const includedFiles: string[] = [];
+  const homeDir = os.homedir();
+  const redactDiagnosticText = (text: string): string => {
+    let out = redactSensitiveText(text);
+    if (homeDir && homeDir.length >= 3) {
+      const escapedFwd = homeDir.replace(/\\/g, '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escapedBack = homeDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escapedJson = homeDir.replace(/\\/g, '\\\\').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out
+        .replace(new RegExp(escapedJson, 'gi'), '<HOME>')
+        .replace(new RegExp(escapedBack, 'gi'), '<HOME>')
+        .replace(new RegExp(escapedFwd, 'gi'), '<HOME>');
+    }
+    return out;
+  };
   const addEntry = (name: string, text: string | Buffer): void => {
-    const data = Buffer.isBuffer(text) ? text : Buffer.from(redactSensitiveText(text), 'utf8');
+    const data = Buffer.isBuffer(text) ? text : Buffer.from(redactDiagnosticText(text), 'utf8');
     entries.push({ name, data });
     includedFiles.push(name);
   };

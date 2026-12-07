@@ -54,16 +54,21 @@ export async function syncFavoriteServersToInstance(options: {
 
   const existingRaw = await fs.readFile(filePath).catch(() => null);
   if (existingRaw && existingRaw.length > 0) {
+    // Always preserve a safety backup BEFORE attempting to parse existing servers.dat
+    const bakPath = `${filePath}.bak`;
+    const bakExists = await fs.access(bakPath).then(() => true).catch(() => false);
+    if (!bakExists) {
+      await fs.writeFile(bakPath, existingRaw).catch(() => undefined);
+    }
+    let parsed: ReturnType<typeof parseNbtBuffer>;
     try {
-      const parsed = parseNbtBuffer(existingRaw);
-      const listTag = parsed.root.servers;
-      if (listTag?.type === NBT_TAG.List) {
-        existingItems = [...listTag.value];
-      }
-      // Keep a safety backup before overwriting servers.dat
-      await fs.writeFile(`${filePath}.bak`, existingRaw).catch(() => undefined);
+      parsed = parseNbtBuffer(existingRaw);
     } catch {
-      existingItems = [];
+      throw new Error('现有 servers.dat 无法解析或超出大小限制，已中止同步以保护原有服务器列表');
+    }
+    const listTag = parsed.root.servers;
+    if (listTag?.type === NBT_TAG.List) {
+      existingItems = [...listTag.value];
     }
   }
 

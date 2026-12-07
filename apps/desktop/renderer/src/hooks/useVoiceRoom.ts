@@ -21,21 +21,30 @@ export function useVoiceRoom({
   api,
   settings,
   displayName,
+  meterActive,
   onNotify
 }: {
   api: CraftDeckApi;
   settings: LauncherSettings | null;
   displayName: string;
+  meterActive: boolean;
   onNotify: (msg: string) => void;
 }) {
   const clientRef = useRef<VoiceRoomClient | null>(null);
   const [snapshot, setSnapshot] = useState<VoiceRoomSnapshot>(INITIAL_SNAPSHOT);
   const [hotkeyEnabled, setHotkeyEnabled] = useState(true);
   const [overlayEnabled, setOverlayEnabled] = useState(false);
+  const [inputDeviceId, setInputDeviceId] = useState('');
+  const [outputDeviceId, setOutputDeviceId] = useState('');
+  const lastOverlaySigRef = useRef<string>('');
 
   if (!clientRef.current) {
     clientRef.current = new VoiceRoomClient((next) => setSnapshot(next));
   }
+
+  useEffect(() => {
+    clientRef.current?.setEmitMicLevel(meterActive);
+  }, [meterActive]);
 
   const toggleMute = useCallback(() => {
     const client = clientRef.current;
@@ -52,17 +61,19 @@ export function useVoiceRoom({
 
   const joinRoom = useCallback(async (roomCode: string, devices?: { inputDeviceId?: string; outputDeviceId?: string }) => {
     const clean = roomCode.trim().toUpperCase() || generateShortVoiceRoomCode();
+    const chosenIn = devices?.inputDeviceId ?? inputDeviceId;
+    const chosenOut = devices?.outputDeviceId ?? outputDeviceId;
     try {
       await clientRef.current!.join({
         roomCode: clean,
         displayName,
-        inputDeviceId: devices?.inputDeviceId,
-        outputDeviceId: devices?.outputDeviceId,
+        inputDeviceId: chosenIn || undefined,
+        outputDeviceId: chosenOut || undefined,
         signalingUrl: settings?.voiceSignalingUrl,
         turnUrl: settings?.voiceTurnUrl,
         turnUsername: settings?.voiceTurnUsername,
         turnCredential: settings?.voiceTurnCredential,
-        vadThreshold: snapshot.vadThreshold
+        vadThreshold: clientRef.current!.getSnapshot().vadThreshold
       });
       onNotify(`已加入语音房间 ${clean}`);
       return clean;
@@ -70,30 +81,36 @@ export function useVoiceRoom({
       onNotify(error instanceof Error ? error.message : '加入语音房间失败');
       return null;
     }
-  }, [displayName, settings, snapshot.vadThreshold, onNotify]);
+  }, [displayName, settings, inputDeviceId, outputDeviceId, onNotify]);
 
   const leaveRoom = useCallback(async () => {
     await clientRef.current?.leave();
     onNotify('已退出语音房间');
   }, [onNotify]);
 
-  // Register global mute hotkey while connected
+  // Register global mute hotkey while connected (report conflict clearly)
   useEffect(() => {
     const active = snapshot.status === 'connected' && hotkeyEnabled;
-    void api.voice?.setHotkey({
-      enabled: active,
-      accelerator: settings?.voiceMuteHotkey || 'CommandOrControl+Shift+M'
-    }).catch(() => undefined);
-    if (!active) return;
+    const accel = settings?.voiceMuteHotkey || 'CommandOrControl+Shift+M';
+    let live = true;
+    void api.voice?.setHotkey({ enabled: active, accelerator: accel })
+      .then((res) => {
+        if (live && active && res && !res.registered) {
+          onNotify(`全局闭麦快捷键 ${accel} 注册失败（可能已被其他软件占用）`);
+        }
+      })
+      .catch(() => undefined);
+    if (!active) return () => { live = false; };
     const off = api.voice?.onToggleMute(() => {
       toggleMute();
     });
     return () => {
+      live = false;
       off?.();
     };
-  }, [api, snapshot.status, hotkeyEnabled, settings?.voiceMuteHotkey, toggleMute]);
+  }, [api, snapshot.status, hotkeyEnabled, settings?.voiceMuteHotkey, toggleMute, onNotify]);
 
-  // Sync optional always-on-top speaker HUD overlay
+  // Sync optional always-on-top speaker HUD overlay (deduplicated: only sends IPC when speaker list/state actually changes!)
   useEffect(() => {
     const visible = snapshot.status === 'connected' && overlayEnabled;
     const speakers = visible
@@ -106,6 +123,9 @@ export function useVoiceRoom({
           }))
         ]
       : [];
+    const sig = JSON.stringify({ visible, speakers });
+    if (sig === lastOverlaySigRef.current) return;
+    lastOverlaySigRef.current = sig;
     void api.voice?.updateOverlay({ visible, speakers }).catch(() => undefined);
   }, [api, snapshot.status, snapshot.speaking, snapshot.muted, snapshot.peers, overlayEnabled, displayName]);
 
@@ -124,6 +144,10 @@ export function useVoiceRoom({
     setHotkeyEnabled,
     overlayEnabled,
     setOverlayEnabled,
+    inputDeviceId,
+    setInputDeviceId,
+    outputDeviceId,
+    setOutputDeviceId,
     joinRoom,
     leaveRoom,
     toggleMute,

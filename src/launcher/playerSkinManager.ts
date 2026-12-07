@@ -22,14 +22,72 @@ function isPngBuffer(buf: Buffer): boolean {
   return buf.length >= 24 && buf.subarray(0, 8).equals(PNG_MAGIC);
 }
 
+function isSafePublicSkinUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      host === 'localhost'
+      || host === '::1'
+      || host === '0.0.0.0'
+      || host.endsWith('.local')
+      || host.endsWith('.internal')
+      || /^127\./.test(host)
+      || /^10\./.test(host)
+      || /^192\.168\./.test(host)
+      || /^169\.254\./.test(host)
+      || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      || /^(fc|fd|fe80)/i.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readResponseWithCap(res: Response, maxBytes: number): Promise<Buffer | null> {
+  const lenHeader = Number(res.headers.get('content-length') ?? 0);
+  if (Number.isFinite(lenHeader) && lenHeader > maxBytes) return null;
+  if (!res.body) {
+    const ab = await res.arrayBuffer();
+    return ab.byteLength <= maxBytes ? Buffer.from(ab) : null;
+  }
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+    return Buffer.concat(chunks, total);
+  } catch {
+    return null;
+  }
+}
+
 export async function saveOfflineSkin(options: {
   skinsDir: string;
   accountId: string;
   sourcePngPath: string;
 }): Promise<AccountSkinInfo> {
-  const stat = await fs.stat(options.sourcePngPath);
-  if (!stat.isFile() || stat.size > MAX_SKIN_BYTES) {
-    throw new Error('皮肤文件必须为 2 MB 以内的 PNG 图片');
+  if (!options.sourcePngPath || options.sourcePngPath.includes('\0') || /^(\\\\|\/\/)/.test(options.sourcePngPath)) {
+    throw new Error('皮肤路径必须为本地 PNG 文件');
+  }
+  const stat = await fs.lstat(options.sourcePngPath);
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_SKIN_BYTES) {
+    throw new Error('皮肤文件必须为 2 MB 以内的本地 PNG 图片');
   }
   const buf = await fs.readFile(options.sourcePngPath);
   if (!isPngBuffer(buf)) {
@@ -80,12 +138,11 @@ async function fetchRemoteSkinPng(options: {
       textures?: { SKIN?: { url?: string } };
     };
     const skinUrl = decoded.textures?.SKIN?.url;
-    if (!skinUrl || !/^https?:\/\//i.test(skinUrl)) return null;
+    if (!skinUrl || !isSafePublicSkinUrl(skinUrl)) return null;
     const texRes = await fetcher(skinUrl, { signal: AbortSignal.timeout(5_000) });
     if (!texRes.ok) return null;
-    const arrayBuf = await texRes.arrayBuffer();
-    const buf = Buffer.from(arrayBuf);
-    if (buf.length > MAX_SKIN_BYTES || !isPngBuffer(buf)) return null;
+    const buf = await readResponseWithCap(texRes, MAX_SKIN_BYTES);
+    if (!buf || !isPngBuffer(buf)) return null;
     return buf;
   } catch {
     return null;

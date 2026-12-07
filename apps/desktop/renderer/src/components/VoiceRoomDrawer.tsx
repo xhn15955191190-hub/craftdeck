@@ -25,6 +25,10 @@ export function VoiceRoomDrawer({
   onToggleHotkey,
   overlayEnabled,
   onToggleOverlay,
+  inputDeviceId,
+  onChangeInputDevice,
+  outputDeviceId,
+  onChangeOutputDevice,
   onJoin,
   onLeave,
   onToggleMute,
@@ -46,6 +50,10 @@ export function VoiceRoomDrawer({
   onToggleHotkey: (next: boolean) => void;
   overlayEnabled: boolean;
   onToggleOverlay: (next: boolean) => void;
+  inputDeviceId: string;
+  onChangeInputDevice: (id: string) => void;
+  outputDeviceId: string;
+  onChangeOutputDevice: (id: string) => void;
   onJoin: (roomCode: string, devices?: { inputDeviceId?: string; outputDeviceId?: string }) => Promise<string | null>;
   onLeave: () => Promise<void>;
   onToggleMute: () => void;
@@ -60,8 +68,6 @@ export function VoiceRoomDrawer({
   const [roomInput, setRoomInput] = useState(suggestedInviteCode || '');
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
-  const [inputDeviceId, setInputDeviceId] = useState('');
-  const [outputDeviceId, setOutputDeviceId] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [signalingUrl, setSignalingUrl] = useState(settings.voiceSignalingUrl ?? '');
   const [turnUrl, setTurnUrl] = useState(settings.voiceTurnUrl ?? '');
@@ -69,10 +75,10 @@ export function VoiceRoomDrawer({
   const [turnCredential, setTurnCredential] = useState(settings.voiceTurnCredential ?? '');
 
   useEffect(() => {
-    if (suggestedInviteCode && !roomInput && snapshot.status === 'idle') {
-      setRoomInput(suggestedInviteCode);
+    if (suggestedInviteCode && snapshot.status === 'idle') {
+      setRoomInput((prev) => prev || suggestedInviteCode);
     }
-  }, [suggestedInviteCode, roomInput, snapshot.status]);
+  }, [suggestedInviteCode, snapshot.status]);
 
   useEffect(() => {
     setSignalingUrl(settings.voiceSignalingUrl ?? '');
@@ -172,7 +178,7 @@ export function VoiceRoomDrawer({
             <div className="cd-grid-2" style={{ gap: 8 }}>
               <label className="cd-field">
                 <span>输入麦克风</span>
-                <select className="cd-select" value={inputDeviceId} onChange={(e) => setInputDeviceId(e.target.value)}>
+                <select className="cd-select" value={inputDeviceId} onChange={(e) => onChangeInputDevice(e.target.value)}>
                   <option value="">系统默认麦克风</option>
                   {inputs.map((d, idx) => (
                     <option key={d.deviceId || idx} value={d.deviceId}>
@@ -183,7 +189,7 @@ export function VoiceRoomDrawer({
               </label>
               <label className="cd-field">
                 <span>输出耳机/扬声器</span>
-                <select className="cd-select" value={outputDeviceId} onChange={(e) => setOutputDeviceId(e.target.value)}>
+                <select className="cd-select" value={outputDeviceId} onChange={(e) => onChangeOutputDevice(e.target.value)}>
                   <option value="">系统默认输出</option>
                   {outputs.map((d, idx) => (
                     <option key={d.deviceId || idx} value={d.deviceId}>

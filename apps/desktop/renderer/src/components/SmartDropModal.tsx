@@ -200,13 +200,15 @@ export function SmartDropModal({
         }
       }
 
-      for (const pack of actionable.filter((i) => i.kind === 'modpack')) {
+      const modpacks = actionable.filter((i) => i.kind === 'modpack');
+      if (modpacks.length > 0) {
+        const firstPack = modpacks[0]!;
         try {
-          const inspected = await api.content.inspectPack({ archivePath: pack.filePath });
+          const inspected = await api.content.inspectPack({ archivePath: firstPack.filePath });
           const fallbackId = sanitizeInstanceId(inspected.name, `modpack-${Date.now().toString(36).slice(-4)}`);
-          const chosenId = sanitizeInstanceId(packNames[pack.filePath] || fallbackId, fallbackId);
+          const chosenId = sanitizeInstanceId(packNames[firstPack.filePath] || fallbackId, fallbackId);
           const snap = await api.content.importPack({
-            archivePath: pack.filePath,
+            archivePath: firstPack.filePath,
             minecraftRoot: settings.minecraftRoot,
             instanceId: chosenId,
             includeOptional
@@ -214,7 +216,10 @@ export function SmartDropModal({
           onPackInstallStarted(snap);
           packStarted += 1;
         } catch (error) {
-          errors.push(`${pack.fileName}: ${formatErrorMessage(error, '导入整合包失败')}`);
+          errors.push(`${firstPack.fileName}: ${formatErrorMessage(error, '导入整合包失败')}`);
+        }
+        if (modpacks.length > 1) {
+          errors.push(`其余 ${modpacks.length - 1} 个整合包请待当前整合包导入完成后再拖入`);
         }
       }
 

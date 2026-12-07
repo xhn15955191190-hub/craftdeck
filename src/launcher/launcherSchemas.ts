@@ -35,21 +35,27 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   theme: z.enum(['system', 'light', 'dark']).default('light'),
   afterLaunchAction: z.enum(['keep', 'minimize', 'tray']).default('keep'),
   versionIsolationMode: z.enum(['all', 'modded', 'off']).default('all'),
-  minecraftRoot: z.string().default(''),
-  javaPath: z.string().default(''),
-  playerName: z.string().min(1).default('Player'),
+  minecraftRoot: z.string().max(1024).default(''),
+  javaPath: z.string().max(1024).default(''),
+  playerName: z.string().min(1).max(64).default('Player'),
   maxMemoryMb: z.coerce.number().int().min(512).max(65536).default(4096),
   minMemoryMb: z.coerce.number().int().min(256).max(65536).default(512),
-  extraJvmArgs: z.string().default(''),
+  extraJvmArgs: z.string().max(4096).default(''),
   gameWindowWidth: z.coerce.number().int().min(320).max(7680).default(854),
   gameWindowHeight: z.coerce.number().int().min(240).max(4320).default(480),
-  selectedVersionId: z.string().default(''),
+  selectedVersionId: z.string().max(256).default(''),
   authMode: z.enum(['offline', 'microsoft', 'authlib']).default('offline'),
-  voiceSignalingUrl: z.string().default(''),
-  voiceTurnUrl: z.string().default(''),
-  voiceTurnUsername: z.string().default(''),
-  voiceTurnCredential: z.string().default(''),
-  voiceMuteHotkey: z.string().default('CommandOrControl+Shift+M')
+  voiceSignalingUrl: z.string().max(512).refine(
+    (v) => v === '' || /^wss:\/\/[^\s"'<>]+$/i.test(v.trim()),
+    '语音信令地址必须以 wss:// 开头'
+  ).default(''),
+  voiceTurnUrl: z.string().max(512).refine(
+    (v) => v === '' || /^(turns?|stuns?):[^\s"'<>]+$/i.test(v.trim()),
+    'TURN/STUN 地址必须以 turn: / turns: / stun: 开头'
+  ).default(''),
+  voiceTurnUsername: z.string().max(128).default(''),
+  voiceTurnCredential: z.string().max(256).default(''),
+  voiceMuteHotkey: z.string().max(48).default('CommandOrControl+Shift+M')
 }));
 
 export type LauncherSettings = Omit<

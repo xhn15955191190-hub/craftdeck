@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -5,9 +6,11 @@ const MAX_COVER_BYTES = 8 * 1024 * 1024;
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function safeCoverKey(versionId: string): string {
-  const clean = versionId.trim().replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 96);
+  const trimmed = versionId.trim();
+  const clean = trimmed.replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 72);
   if (!clean) throw new Error('versionId 无效');
-  return clean;
+  const hash = createHash('sha256').update(trimmed).digest('hex').slice(0, 10);
+  return `${clean}-${hash}`;
 }
 
 function detectImageType(buf: Buffer): { ext: '.png' | '.jpg' | '.webp'; mime: string } | null {
@@ -34,9 +37,12 @@ export async function saveInstanceCover(options: {
   versionId: string;
   sourceImagePath: string;
 }): Promise<{ coverPath: string; dataUrl: string }> {
-  const stat = await fs.stat(options.sourceImagePath);
-  if (!stat.isFile() || stat.size > MAX_COVER_BYTES) {
-    throw new Error('封面图片不能超过 8 MB');
+  if (!options.sourceImagePath || options.sourceImagePath.includes('\0') || /^(\\\\|\/\/)/.test(options.sourceImagePath)) {
+    throw new Error('封面路径必须为本地图片文件');
+  }
+  const stat = await fs.lstat(options.sourceImagePath);
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_COVER_BYTES) {
+    throw new Error('封面图片必须为 8 MB 以内的本地图片文件');
   }
   const buf = await fs.readFile(options.sourceImagePath);
   const detected = detectImageType(buf);
@@ -65,6 +71,8 @@ export async function readInstanceCoverDataUrl(options: {
   const key = safeCoverKey(options.versionId);
   for (const ext of KNOWN_EXTS) {
     const filePath = path.join(options.coversDir, `${key}${ext}`);
+    const stat = await fs.lstat(filePath).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_COVER_BYTES) continue;
     const buf = await fs.readFile(filePath).catch(() => null);
     if (!buf) continue;
     const detected = detectImageType(buf);
