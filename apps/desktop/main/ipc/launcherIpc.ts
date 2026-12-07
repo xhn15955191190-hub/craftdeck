@@ -13,7 +13,8 @@ import { analyzeCrashLocally, type DiagnosticKind } from '../../../../src/launch
 import { exportGameDiagnosticPackage } from '../../../../src/launcher/gameDiagnostics.js';
 import { readInstanceMetadataStore, validateInstanceVersionId } from '../../../../src/launcher/instanceMetadata.js';
 import { mergeInstanceLaunchSettings } from '../../../../src/launcher/instanceManager.js';
-import { discoverJavaRuntimes, readJavaVersion } from '../../../../src/launcher/javaRuntimeManager.js';
+import { discoverJavaRuntimes, readJavaVersion, type JavaRuntimeInfo } from '../../../../src/launcher/javaRuntimeManager.js';
+import { installTemurinWindowsJre } from '../../../../src/launcher/installation/temurinRuntimeInstall.js';
 import type { LauncherSettings } from '../../../../src/launcher/launcherSchemas.js';
 import { readLauncherSettings, saveLauncherSettings } from '../../../../src/launcher/launcherSettings.js';
 import {
@@ -96,10 +97,60 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
     return saved;
   });
 
-  ipcMain.handle('launcher:runtime:java:scan', async (event) => {
+  const JAVA_CACHE_TTL_MS = 5 * 60 * 1000;
+  let javaScanCache: { key: string; at: number; runtimes: JavaRuntimeInfo[] } | null = null;
+  let javaInstallInFlight: Promise<{ major: number; javaPath: string; releaseName: string }> | null = null;
+
+  ipcMain.handle('launcher:runtime:java:scan', async (event, payload?: { forceRefresh?: boolean }) => {
     requireTrustedMainWindowFrame(event);
     const settings = await readHydratedSettings();
-    return discoverJavaRuntimes({ configuredJavaPath: settings.javaPath, minecraftRoot: settings.minecraftRoot });
+    const cacheKey = `${settings.minecraftRoot.toLowerCase()}|${settings.javaPath.toLowerCase()}`;
+    if (
+      !payload?.forceRefresh
+      && javaScanCache
+      && javaScanCache.key === cacheKey
+      && Date.now() - javaScanCache.at < JAVA_CACHE_TTL_MS
+    ) {
+      return javaScanCache.runtimes;
+    }
+    const runtimes = await discoverJavaRuntimes({ configuredJavaPath: settings.javaPath, minecraftRoot: settings.minecraftRoot });
+    javaScanCache = { key: cacheKey, at: Date.now(), runtimes };
+    return runtimes;
+  });
+
+  ipcMain.handle('launcher:runtime:java:install', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const major = Number(raw.major);
+    if (major !== 8 && major !== 17 && major !== 21) {
+      throw new Error('目前仅支持一键下载 Java 8、Java 17 或 Java 21');
+    }
+    if (javaInstallInFlight) {
+      throw new Error('已有 Java 下载任务正在进行中，请稍候');
+    }
+    const settings = await readHydratedSettings();
+    const minecraftRoot = settings.minecraftRoot;
+    const destinationRoot = path.join(minecraftRoot, 'runtime');
+    const task = (async () => {
+      const installed = await installTemurinWindowsJre({
+        major,
+        destinationRoot,
+        minecraftRoot,
+        allowThirdPartyProxies: settings.allowTemurinGithubProxies === true
+      });
+      javaScanCache = null;
+      return {
+        major,
+        javaPath: installed.javaPath,
+        releaseName: installed.asset.releaseName
+      };
+    })();
+    javaInstallInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (javaInstallInFlight === task) javaInstallInFlight = null;
+    }
   });
 
   ipcMain.handle('launcher:runtime:java:version', async (event, payload: unknown) => {

@@ -48,6 +48,7 @@ import type { DownloadSourceProbeResult } from '../../../../../src/launcher/netw
 import type { AccountSkinInfo } from '../../../../../src/launcher/playerSkinManager.js';
 import type { LiveProcessMetrics } from '../../../../../src/launcher/processMetrics.js';
 import type { MemorySuggestion } from '../../../../../src/launcher/runtimeAdvisor.js';
+import type { SaveLevelDatPatch } from '../../../../../src/launcher/saveManager.js';
 import type { ScreenshotEntry } from '../../../../../src/launcher/screenshotManager.js';
 import type { FavoriteServer, ServerPingResult } from '../../../../../src/launcher/serverListManager.js';
 import type { ClassifiedDropFile } from '../../../../../src/launcher/smartDropClassifier.js';
@@ -97,6 +98,9 @@ export type SaveEntry = {
   levelName?: string;
   gameType?: number;
   hardcore?: boolean;
+  allowCommands?: boolean;
+  raining?: boolean;
+  thundering?: boolean;
   seed?: string;
   versionName?: string;
   iconDataUrl?: string;
@@ -251,7 +255,8 @@ export interface CraftDeckApi {
     stop(): Promise<{ stopped: boolean; status: MinecraftLauncherSnapshot['status'] }>;
     status(): Promise<MinecraftLauncherSnapshot>;
     onState(cb: (snapshot: MinecraftLauncherSnapshot) => void): () => void;
-    scanJava(): Promise<JavaRuntimeInfo[]>;
+    scanJava(payload?: { forceRefresh?: boolean }): Promise<JavaRuntimeInfo[]>;
+    installJava?(payload: { major: 8 | 17 | 21 }): Promise<{ major: number; javaPath: string; releaseName: string }>;
     checkJavaVersion(payload: { javaPath: string }): Promise<JavaVersionInfo>;
     healthCheck(payload?: { minecraftRoot?: string; javaPath?: string; versionId?: string }): Promise<PreLaunchHealthCheckResult>;
     openInstanceGameDirectory(payload?: { minecraftRoot?: string; versionId?: string }): Promise<string>;
@@ -270,6 +275,7 @@ export interface CraftDeckApi {
     importConfigBundle?(payload: { bundlePath: string }): Promise<LauncherConfigImportResult>;
     classifyDropFiles?(payload: { filePaths: string[] }): Promise<ClassifiedDropFile[]>;
     processStats?(): Promise<LiveProcessMetrics | null>;
+    openGraphicsSettings?(payload?: { javaPath?: string }): Promise<{ opened: boolean; copiedJavaPath: boolean }>;
   };
   instances: {
     readMetadata(): Promise<{ instances: Record<string, InstanceMetadata> }>;
@@ -331,6 +337,7 @@ export interface CraftDeckApi {
     restoreSave?(payload: { minecraftRoot: string; versionId: string; backupPath: string; restoreSaveName?: string; overwrite?: boolean }): Promise<{ saveName: string; savePath: string }>;
     importWorldZip?(payload: { minecraftRoot: string; versionId: string; zipPath: string; worldName?: string }): Promise<{ saveName: string; savePath: string }>;
     exportWorldZip?(payload: { minecraftRoot: string; versionId: string; saveName: string; outputPath: string }): Promise<{ outputPath: string; fileCount: number; sizeBytes: number }>;
+    updateSaveLevelDat?(payload: { minecraftRoot: string; versionId: string; saveName: string; patch: SaveLevelDatPatch }): Promise<{ backupPath: string }>;
     listDatapacks?(payload: { minecraftRoot: string; versionId: string; saveName: string }): Promise<DatapackEntry[]>;
     toggleDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; fileName: string; enabled: boolean }): Promise<unknown>;
     trashDatapack?(payload: { minecraftRoot: string; versionId: string; saveName: string; fileName: string }): Promise<unknown>;
@@ -385,6 +392,11 @@ export interface CraftDeckApi {
   storage?: {
     analyze(payload?: { minecraftRoot?: string }): Promise<LauncherStorageReport>;
     clean(payload: { minecraftRoot?: string; target: StorageCleanTarget }): Promise<StorageCleanResult>;
+  };
+  voice?: {
+    setHotkey(payload: { enabled: boolean; accelerator?: string }): Promise<{ registered: boolean; accelerator: string }>;
+    updateOverlay(payload: { visible: boolean; speakers: Array<{ name: string; speaking: boolean; muted: boolean }> }): Promise<{ visible: boolean }>;
+    onToggleMute(cb: () => void): () => void;
   };
 }
 
@@ -452,7 +464,8 @@ export function getCraftDeckApi(): CraftDeckApi {
     servers: raw.servers,
     skins: raw.skins,
     updater: raw.updater,
-    storage: raw.storage
+    storage: raw.storage,
+    voice: raw.voice
   };
   return cachedApi;
 }

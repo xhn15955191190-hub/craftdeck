@@ -1,10 +1,11 @@
 import React from 'react';
-import { Cube, DownloadSimple, GearSix, GlobeSimple, Play, Plus, Star, Stop } from '@phosphor-icons/react';
+import { Cube, DownloadSimple, GearSix, GlobeSimple, Headphones, Microphone, MicrophoneSlash, PhoneDisconnect, Play, Plus, Star, Stop } from '@phosphor-icons/react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { LauncherVersionInfo, MinecraftLauncherSnapshot } from '../../../../../src/launcher/launcherSchemas.js';
 import type { NavTabId } from '../api/launcherApi.js';
 import { loaderLabel } from '../format.js';
+import type { VoiceRoomSnapshot } from '../voice/voiceRoomClient.js';
 import { PlayerAvatar } from './PlayerAvatar.js';
 
 const PROVIDER_LABELS = { offline: '离线账号', microsoft: '微软账号', authlib: '外置登录' } as const;
@@ -25,7 +26,11 @@ export function Sidebar({
   launchStatus,
   launching = false,
   onQuickSelectInstance,
-  onQuickLaunch
+  onQuickLaunch,
+  voiceSnapshot,
+  onOpenVoiceDrawer,
+  onToggleVoiceMute,
+  onLeaveVoice
 }: {
   activeTab: NavTabId;
   enableMultiplayer: boolean;
@@ -43,6 +48,10 @@ export function Sidebar({
   launching?: boolean;
   onQuickSelectInstance?: (versionId: string) => void;
   onQuickLaunch?: () => void;
+  voiceSnapshot?: VoiceRoomSnapshot;
+  onOpenVoiceDrawer?: () => void;
+  onToggleVoiceMute?: () => void;
+  onLeaveVoice?: () => void;
 }) {
   const active = accounts?.activeAccountId
     ? accounts.accounts.find((account) => account.id === accounts.activeAccountId)
@@ -146,6 +155,62 @@ export function Sidebar({
       </div>
 
       <div className="cd-sidebar-foot">
+        {onOpenVoiceDrawer && (
+          voiceSnapshot && voiceSnapshot.status !== 'idle' ? (
+            <div className="cd-voice-mini" data-testid="sidebar-voice-mini">
+              <button
+                type="button"
+                className="cd-voice-mini-main"
+                onClick={onOpenVoiceDrawer}
+                title={`语音房 ${voiceSnapshot.roomCode} · 点击展开`}
+              >
+                <span className={`cd-dot ${voiceSnapshot.speaking ? 'cd-dot--accent' : voiceSnapshot.status === 'error' ? 'cd-dot--negative' : ''}`} />
+                <span style={{ minWidth: 0, flex: 1 }}>
+                  <span className="truncate" style={{ display: 'block', fontSize: 12, fontWeight: 600 }}>
+                    {voiceSnapshot.roomCode || '语音房'}
+                  </span>
+                  <span className="muted num" style={{ display: 'block', fontSize: 11 }}>
+                    {voiceSnapshot.status === 'connecting' ? '连接中…' : `${voiceSnapshot.peers.length + 1} 人在麦`}
+                  </span>
+                </span>
+              </button>
+              {onToggleVoiceMute && (
+                <button
+                  type="button"
+                  className="cd-voice-mini-btn"
+                  title={voiceSnapshot.muted ? '取消闭麦' : '闭麦'}
+                  aria-label={voiceSnapshot.muted ? '取消闭麦' : '闭麦'}
+                  onClick={onToggleVoiceMute}
+                >
+                  {voiceSnapshot.muted ? <MicrophoneSlash size={14} /> : <Microphone size={14} />}
+                </button>
+              )}
+              {onLeaveVoice && (
+                <button
+                  type="button"
+                  className="cd-voice-mini-btn is-danger"
+                  title="退出语音房"
+                  aria-label="退出语音房"
+                  onClick={onLeaveVoice}
+                >
+                  <PhoneDisconnect size={14} />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="cd-voice-entry"
+              data-testid="sidebar-voice-button"
+              title="开黑语音"
+              aria-label="开黑语音"
+              onClick={onOpenVoiceDrawer}
+            >
+              <Headphones size={15} />
+              <span className="truncate">开黑语音</span>
+            </button>
+          )
+        )}
         {selectedInst && activeTab !== 'home' && onQuickLaunch && (
           <button
             type="button"

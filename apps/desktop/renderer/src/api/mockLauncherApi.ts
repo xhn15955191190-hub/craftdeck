@@ -415,6 +415,7 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         { path: JAVA_17, source: 'common', executable: 'javaw.exe', exists: true, version: { raw: '17.0.13', major: 17, version: '17.0.13', checkedPath: JAVA_17 } },
         { path: JAVA_8, source: 'common', executable: 'javaw.exe', exists: true, version: { raw: '1.8.0_421', major: 8, version: '1.8.0_421', checkedPath: JAVA_8 } }
       ],
+      installJava: async ({ major }) => ({ major, javaPath: JAVA_21, releaseName: `jdk-${major}` }),
       checkJavaVersion: async () => ({ version: '21.0.5', major: 21, raw: '21.0.5' }),
       healthCheck: async (req) => {
         const inst = instances.find((i) => i.versionId === (req?.versionId ?? settings.selectedVersionId));
@@ -483,7 +484,8 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         kind: filePath.endsWith('.mrpack') ? 'modpack' : filePath.endsWith('.jar') ? 'mod' : 'resourcepack',
         detail: '示例文件'
       })),
-      processStats: async () => null
+      processStats: async () => null,
+      openGraphicsSettings: async () => ({ opened: true, copiedJavaPath: true })
     },
     instances: {
       readMetadata: async () => ({ instances: { ...metadata } }),
@@ -598,6 +600,7 @@ export function createMockCraftDeckApi(): CraftDeckApi {
       restoreSave: async ({ restoreSaveName }) => ({ saveName: restoreSaveName || 'Restored World', savePath: 'C:\\saves\\Restored World' }),
       importWorldZip: async ({ worldName }) => ({ saveName: worldName || 'ImportedWorld', savePath: 'C:\\saves\\ImportedWorld' }),
       exportWorldZip: async ({ outputPath }) => ({ outputPath, fileCount: 12, sizeBytes: 4_200_000 }),
+      updateSaveLevelDat: async () => ({ backupPath: 'C:\\saves\\level.dat_craftdeck_bak' }),
       listDatapacks: async () => [],
       toggleDatapack: async () => ({}),
       trashDatapack: async () => ({}),
@@ -731,6 +734,11 @@ export function createMockCraftDeckApi(): CraftDeckApi {
         ]
       }),
       clean: async ({ target }) => ({ target, deletedFiles: 4, freedBytes: 12_400_000 })
+    },
+    voice: {
+      setHotkey: async ({ enabled, accelerator }) => ({ registered: enabled, accelerator: accelerator ?? 'CommandOrControl+Shift+M' }),
+      updateOverlay: async ({ visible }) => ({ visible }),
+      onToggleMute: () => () => undefined
     }
   };
 }

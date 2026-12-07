@@ -29,10 +29,20 @@ import { checkJvmPresetCompatibility } from '../src/launcher/jvmPresets.js';
 import { createBisectSession, recordBisectOutcome } from '../src/launcher/modBisect.js';
 import { diffModLists, normalizeModDiffKey, parseModManifestOrList } from '../src/launcher/modDiff.js';
 import { deleteModPreset, formatModManifestText, listModPresets, saveModPreset } from '../src/launcher/modPresetManager.js';
+import {
+  decodeMqttPackets,
+  deriveVoiceTopicKey,
+  encodeMqttConnect,
+  encodeMqttPingReq,
+  encodeMqttPublish,
+  encodeMqttSubscribe,
+  generateShortVoiceRoomCode,
+  MQTT_PACKET
+} from '../src/launcher/mqttLite.js';
 import { NBT_TAG, parseNbtBuffer, serializeNbtCompound } from '../src/launcher/nbtLite.js';
 import { testDownloadSourcesLatency } from '../src/launcher/networkSpeedTest.js';
 import { parseWindowsTasklistMemoryMb } from '../src/launcher/processMetrics.js';
-import { autoBackupLatestSaveOnLaunch, exportWorldZip, importWorldZip, listSaves } from '../src/launcher/saveManager.js';
+import { autoBackupLatestSaveOnLaunch, exportWorldZip, importWorldZip, listSaves, updateSaveLevelDat } from '../src/launcher/saveManager.js';
 import { listScreenshots, readScreenshotDataUrl, trashScreenshot } from '../src/launcher/screenshotManager.js';
 import { parseServerAddressInput, removeFavoriteServer, upsertFavoriteServer } from '../src/launcher/serverListManager.js';
 import { readInstanceServersDat, syncFavoriteServersToInstance } from '../src/launcher/serversDatManager.js';
@@ -950,5 +960,119 @@ describe('CraftDeck core architecture & decoupling', () => {
     expect(bat).toContain('chcp 65001 >nul');
     expect(bat).toContain('"C:\\Program Files\\Java\\bin\\javaw.exe"');
     expect(bat).toContain('100%%Ready');
+  });
+
+  it('handles MQTT-lite voice signaling codec, world level.dat NBT rule editing, smart drop skin/cover/config, and voice settings schema', async () => {
+    // 1. MQTT 3.1.1 binary packet encode & decode (concatenated + fragmented buffers)
+    const connectPkt = encodeMqttConnect('cd_test_client');
+    expect(connectPkt[0]).toBe(0x10);
+    const subPkt = encodeMqttSubscribe(7, 'craftdeck/voice/v1/abc/room');
+    expect(subPkt[0]).toBe(0x82);
+    const pingPkt = encodeMqttPingReq();
+    expect(Array.from(pingPkt)).toEqual([0xc0, 0x00]);
+
+    const pub1 = encodeMqttPublish('craftdeck/voice/v1/abc/room', JSON.stringify({ t: 'hello', from: 'p1', name: '玩家甲' }));
+    const pub2 = encodeMqttPublish('craftdeck/voice/v1/abc/room', JSON.stringify({ t: 'leave', from: 'p1' }));
+    const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
+    const combined = new Uint8Array(connack.length + pub1.length + pub2.length);
+    combined.set(connack, 0);
+    combined.set(pub1, connack.length);
+    combined.set(pub2, connack.length + pub1.length);
+
+    // Feed in 2 fragments split right in the middle of pub1
+    const splitAt = connack.length + 10;
+    const part1 = decodeMqttPackets(combined.slice(0, splitAt));
+    expect(part1.packets).toHaveLength(1);
+    expect(part1.packets[0]).toEqual({ type: MQTT_PACKET.CONNACK });
+
+    const secondBuf = new Uint8Array(part1.remaining.length + (combined.length - splitAt));
+    secondBuf.set(part1.remaining, 0);
+    secondBuf.set(combined.slice(splitAt), part1.remaining.length);
+    const part2 = decodeMqttPackets(secondBuf);
+    expect(part2.remaining.length).toBe(0);
+    expect(part2.packets).toHaveLength(2);
+    expect(part2.packets[0]).toMatchObject({ type: MQTT_PACKET.PUBLISH, topic: 'craftdeck/voice/v1/abc/room' });
+    expect(JSON.parse(part2.packets[0]?.payload ?? '{}')).toEqual({ t: 'hello', from: 'p1', name: '玩家甲' });
+
+    const code = generateShortVoiceRoomCode();
+    expect(code).toMatch(/^[A-Z2-9]{6}$/);
+    expect(await deriveVoiceTopicKey('cd-ab12-cd34')).toBe(await deriveVoiceTopicKey('CD-AB12-CD34'));
+    expect(await deriveVoiceTopicKey('CD-AB12-CD34')).not.toBe(await deriveVoiceTopicKey('CD-AB12-CD35'));
+
+    // 2. World level.dat quick rule editor + backup
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-nbt-edit-'));
+    const gameDir = path.join(tmp, 'versions', 'Vanilla-1.21.4');
+    const saveDir = path.join(gameDir, 'saves', 'HardcoreSurvival');
+    await fs.mkdir(saveDir, { recursive: true });
+    const origLevelDat = serializeNbtCompound({
+      Data: {
+        type: NBT_TAG.Compound,
+        value: {
+          LevelName: { type: NBT_TAG.String, value: '极限生存' },
+          GameType: { type: NBT_TAG.Int, value: 0 },
+          allowCommands: { type: NBT_TAG.Byte, value: 0 },
+          hardcore: { type: NBT_TAG.Byte, value: 1 },
+          raining: { type: NBT_TAG.Byte, value: 1 },
+          thundering: { type: NBT_TAG.Byte, value: 1 },
+          rainTime: { type: NBT_TAG.Int, value: 12000 }
+        }
+      }
+    }, { gzip: true });
+    await fs.writeFile(path.join(saveDir, 'level.dat'), origLevelDat);
+
+    const editRes = await updateSaveLevelDat({
+      minecraftRoot: tmp,
+      versionId: 'Vanilla-1.21.4',
+      gameDirectory: gameDir,
+      saveName: 'HardcoreSurvival',
+      patch: {
+        levelName: '救回的生存',
+        gameType: 1,
+        allowCommands: true,
+        hardcore: false,
+        clearWeather: true
+      }
+    });
+    expect(editRes.backupPath).toMatch(/level\.dat_craftdeck_bak$/);
+    expect(await fs.readFile(editRes.backupPath)).toEqual(origLevelDat);
+
+    const updatedSaves = await listSaves({ minecraftRoot: tmp, versionId: 'Vanilla-1.21.4', gameDirectory: gameDir });
+    expect(updatedSaves[0]).toMatchObject({
+      levelName: '救回的生存',
+      gameType: 1,
+      allowCommands: true,
+      hardcore: false,
+      raining: false,
+      thundering: false
+    });
+
+    // 3. Smart Drop classifier: 64x64 PNG -> skin_or_cover, 1280x720 PNG -> cover, config backup ZIP -> config_backup
+    function makePngHeader(width: number, height: number): Buffer {
+      const buf = Buffer.alloc(24);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+      buf.writeUInt32BE(13, 8);
+      buf.write('IHDR', 12, 'ascii');
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf;
+    }
+    const skinPng = path.join(tmp, 'alex-skin.png');
+    const coverPng = path.join(tmp, 'banner.png');
+    const cfgBackupZip = path.join(tmp, 'my-backup.zip');
+    await fs.writeFile(skinPng, makePngHeader(64, 64));
+    await fs.writeFile(coverPng, makePngHeader(1280, 720));
+    await writeZipArchive(cfgBackupZip, [{ name: 'craftdeck-config-manifest.json', data: Buffer.from('{"version":1}') }]);
+
+    const dropResults = await classifyDropFiles([skinPng, coverPng, cfgBackupZip]);
+    expect(dropResults.map((r) => r.kind)).toEqual(['skin_or_cover', 'cover', 'config_backup']);
+
+    // 4. Voice settings schema defaults and custom values
+    const parsedSettings = launcherSettingsSchema.parse({
+      voiceSignalingUrl: 'wss://relay.example.com/voice',
+      voiceMuteHotkey: 'CommandOrControl+Shift+M'
+    });
+    expect(parsedSettings.voiceSignalingUrl).toBe('wss://relay.example.com/voice');
+    expect(parsedSettings.voiceMuteHotkey).toBe('CommandOrControl+Shift+M');
+    expect(parsedSettings.voiceTurnUrl).toBe('');
   });
 });

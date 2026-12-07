@@ -50,6 +50,7 @@ import {
   registerMultiplayerIpc
 } from './ipc/multiplayerIpc.js';
 import { createTrustedSenderHelpers } from './ipc/trustedSender.js';
+import { disposeVoiceIpc, registerVoiceIpc } from './ipc/voiceIpc.js';
 import { registerWindowIpc } from './ipc/windowIpc.js';
 
 let mainWindow: BrowserWindow | undefined;
@@ -436,6 +437,7 @@ function registerIpc(): void {
   registerLauncherProfilesIpc(ctx);
   registerLauncherRepairIpc(ctx);
   registerMultiplayerIpc(ctx);
+  registerVoiceIpc(ctx);
 }
 
 async function createMainWindow(): Promise<BrowserWindow> {
@@ -543,6 +545,14 @@ if (!app.requestSingleInstanceLock()) {
         responseHeaders: applyDesktopContentSecurityPolicyHeader(details.responseHeaders)
       });
     });
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+      const isTrustedMain = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents.id === mainWindow.webContents.id);
+      if (isTrustedMain && (permission === 'media' || String(permission) === 'audioCapture')) {
+        callback(true);
+        return;
+      }
+      callback(false);
+    });
     registerIpc();
     void fullLauncher.initialize().catch(() => undefined);
     await createMainWindow();
@@ -555,6 +565,7 @@ if (!app.requestSingleInstanceLock()) {
 app.on('window-all-closed', () => {
   tray?.destroy();
   tray = undefined;
+  disposeVoiceIpc();
   minecraftLauncher.stop();
   void downloadManager?.cancel();
   void disposeMultiplayerSession().catch(() => undefined);
@@ -570,6 +581,7 @@ app.on('before-quit', (event) => {
   if (quitCleanupPromise) return;
   tray?.destroy();
   tray = undefined;
+  disposeVoiceIpc();
   let guardTimer: ReturnType<typeof setTimeout> | undefined;
   const guard = new Promise<void>((resolve) => {
     guardTimer = setTimeout(resolve, 12_000);

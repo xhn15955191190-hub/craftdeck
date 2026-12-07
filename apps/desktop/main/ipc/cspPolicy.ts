@@ -8,14 +8,14 @@ export const DESKTOP_RENDERER_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
   "img-src 'self' data: blob: https://cdn.modrinth.com https://media.forgecdn.net https://mediafilez.forgecdn.net https://mod.mcimirror.top https://mcimirror.top",
-  "connect-src 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:*",
+  "connect-src 'self' http://127.0.0.1:* http://localhost:* https://127.0.0.1:* https://localhost:* wss:",
   "object-src 'none'",
   "base-uri 'self'",
   "frame-src 'none'",
   "frame-ancestors 'none'",
   "form-action 'self'",
   "worker-src 'none'",
-  "media-src 'none'"
+  "media-src 'self' blob: mediastream:"
 ].join('; ');
 
 export function applyDesktopContentSecurityPolicyHeader(

@@ -44,7 +44,12 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   gameWindowWidth: z.coerce.number().int().min(320).max(7680).default(854),
   gameWindowHeight: z.coerce.number().int().min(240).max(4320).default(480),
   selectedVersionId: z.string().default(''),
-  authMode: z.enum(['offline', 'microsoft', 'authlib']).default('offline')
+  authMode: z.enum(['offline', 'microsoft', 'authlib']).default('offline'),
+  voiceSignalingUrl: z.string().default(''),
+  voiceTurnUrl: z.string().default(''),
+  voiceTurnUsername: z.string().default(''),
+  voiceTurnCredential: z.string().default(''),
+  voiceMuteHotkey: z.string().default('CommandOrControl+Shift+M')
 }));
 
 export type LauncherSettings = Omit<
@@ -58,6 +63,11 @@ export type LauncherSettings = Omit<
   | 'theme'
   | 'afterLaunchAction'
   | 'versionIsolationMode'
+  | 'voiceSignalingUrl'
+  | 'voiceTurnUrl'
+  | 'voiceTurnUsername'
+  | 'voiceTurnCredential'
+  | 'voiceMuteHotkey'
 > & {
   downloadSourceMode?: 'auto' | 'bmclapi' | 'official';
   allowTemurinGithubProxies?: boolean;
@@ -68,6 +78,11 @@ export type LauncherSettings = Omit<
   theme?: 'system' | 'light' | 'dark';
   afterLaunchAction?: 'keep' | 'minimize' | 'tray';
   versionIsolationMode?: 'all' | 'modded' | 'off';
+  voiceSignalingUrl?: string;
+  voiceTurnUrl?: string;
+  voiceTurnUsername?: string;
+  voiceTurnCredential?: string;
+  voiceMuteHotkey?: string;
 };
 
 export const supportedLoaderTypes = ['vanilla', 'forge', 'fabric', 'quilt', 'neoforge', 'unknown'] as const;

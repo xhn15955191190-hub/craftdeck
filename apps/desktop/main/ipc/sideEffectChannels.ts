@@ -15,6 +15,7 @@ export const MAIN_WINDOW_SIDE_EFFECT_CHANNELS = [
   'window:close',
   'launcher:settings:save',
   'launcher:runtime:java:version',
+  'launcher:runtime:java:install',
   'launcher:start',
   'launcher:stop',
   'launcher:openPath',
@@ -66,8 +67,10 @@ export const MAIN_WINDOW_SIDE_EFFECT_CHANNELS = [
   'launcher:datapacks:importLocal',
   'launcher:saves:importWorldZip',
   'launcher:saves:exportWorldZip',
+  'launcher:saves:updateLevelDat',
   'launcher:resourcePacks:reorder',
   'launcher:instances:exportBat',
+  'launcher:system:openGraphicsSettings',
   'launcher:skins:setOffline',
   'launcher:skins:clearOffline',
   'launcher:skins:applyOfflinePack',
@@ -95,6 +98,8 @@ export const MAIN_WINDOW_SIDE_EFFECT_CHANNELS = [
   'multiplayer:join.start',
   'multiplayer:join.stop',
   'multiplayer:feedLogLine',
+  'voice:hotkey:set',
+  'voice:overlay:update',
   'renderer:crash'
 ] as const;
 

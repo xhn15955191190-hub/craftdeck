@@ -82,7 +82,7 @@ export function HomeView({
   covers?: Record<string, string>;
   onSelectInstance: (versionId: string) => Promise<void>;
   onNavigate: (tab: NavTabId) => void;
-  onOpenInstanceDetail: (versionId: string, initialTab?: DetailTab) => void;
+  onOpenInstanceDetail: (versionId: string, initialTab?: DetailTab, autoBisect?: boolean) => void;
   onPickRoot?: () => void;
   onSelectRootPath?: (dir: string) => Promise<void>;
   onOpenAccountDrawer?: () => void;
@@ -105,6 +105,7 @@ export function HomeView({
   const [discoveredRoots, setDiscoveredRoots] = useState<DiscoveredMinecraftRoot[]>([]);
   const [crashHint, setCrashHint] = useState<LocalCrashAnalysis | null>(null);
   const [disablingSuspect, setDisablingSuspect] = useState(false);
+  const [installingJava, setInstallingJava] = useState(false);
   const [procStats, setProcStats] = useState<LiveProcessMetrics | null>(null);
 
   const selected = instances.find((item) => item.versionId === settings.selectedVersionId) ?? instances[0];
@@ -335,15 +336,49 @@ export function HomeView({
               : '未设置';
   const javaTone: Tone = !healthCheck ? 'neutral' : javaWorst ? toneOf(javaWorst) : javaReadyFromHealth ? 'accent' : 'warning';
 
+  const neededJavaMajor: 8 | 17 | 21 | null =
+    selected.requiredJavaMajor === 8 || selected.requiredJavaMajor === 17 || selected.requiredJavaMajor === 21
+      ? selected.requiredJavaMajor
+      : selected.requiredJavaMajor
+        ? (selected.requiredJavaMajor <= 8 ? 8 : selected.requiredJavaMajor <= 17 ? 17 : 21)
+        : 21;
+
+  async function quickInstallJava() {
+    if (!api.launcher.installJava || !neededJavaMajor || installingJava) return;
+    setInstallingJava(true);
+    onNotify(`正在一键下载官方 Java ${neededJavaMajor}，请稍候…`);
+    try {
+      const res = await api.launcher.installJava({ major: neededJavaMajor });
+      await api.launcher.scanJava({ forceRefresh: true });
+      await onRefresh();
+      onNotify(`Java ${res.major} 已安装就绪，现在可以启动游戏`);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, `下载 Java ${neededJavaMajor} 失败`));
+    } finally {
+      setInstallingJava(false);
+    }
+  }
+
   const cells: ReadinessCell[] = [
     {
       key: 'java',
       label: 'Java 运行时',
-      value: javaValue,
+      value: installingJava ? `下载 Java ${neededJavaMajor}…` : javaValue,
       note: javaWorst ? javaWorst.detail : javaVersionItem?.detail || '满足当前实例要求',
       tone: javaTone,
-      actionLabel: javaTone === 'negative' || javaTone === 'warning' ? '调整' : undefined,
-      onClick: () => onNavigate('settings')
+      actionLabel:
+        javaTone === 'negative' && api.launcher.installJava && neededJavaMajor
+          ? (installingJava ? '下载中' : `一键安装 Java ${neededJavaMajor}`)
+          : javaTone === 'negative' || javaTone === 'warning'
+            ? '调整'
+            : undefined,
+      onClick: () => {
+        if (javaTone === 'negative' && api.launcher.installJava && neededJavaMajor) {
+          void quickInstallJava();
+        } else {
+          onNavigate('settings');
+        }
+      }
     },
     {
       key: 'files',
@@ -635,6 +670,15 @@ export function HomeView({
                   onClick={() => void disableSuspectedMod(crashHint.suspectedMods![0]!.fileName)}
                 >
                   {disablingSuspect ? '停用中…' : '一键停用该模组'}
+                </Button>
+              )}
+              {!isRunning && launchStatus.status === 'error' && !crashHint?.suspectedMods?.[0] && enabledModCount >= 2 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onOpenInstanceDetail(selected.versionId, 'content', true)}
+                >
+                  模组二分排查
                 </Button>
               )}
               <Button

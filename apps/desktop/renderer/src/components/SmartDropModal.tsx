@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { UploadSimple, X } from '@phosphor-icons/react';
+import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { ContentTaskSnapshot } from '../../../../../src/desktop/launcherContentSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
@@ -7,7 +8,7 @@ import type { ClassifiedDropFile, SmartDropKind } from '../../../../../src/launc
 import type { CraftDeckApi, SaveEntry } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatBytes, sanitizeInstanceId } from '../format.js';
-import { Badge, Button, type Tone } from './UiPrimitives.js';
+import { Badge, Button, Segment, type Tone } from './UiPrimitives.js';
 
 const KIND_META: Record<SmartDropKind, { label: string; tone: Tone }> = {
   modpack: { label: '整合包', tone: 'accent' },
@@ -16,6 +17,9 @@ const KIND_META: Record<SmartDropKind, { label: string; tone: Tone }> = {
   shaderpack: { label: '光影包', tone: 'neutral' },
   resourcepack: { label: '材质包', tone: 'neutral' },
   datapack: { label: '数据包', tone: 'neutral' },
+  skin_or_cover: { label: '皮肤 / 封面', tone: 'accent' },
+  cover: { label: '实例封面', tone: 'neutral' },
+  config_backup: { label: '配置备份', tone: 'accent' },
   unknown: { label: '未识别', tone: 'warning' }
 };
 
@@ -24,9 +28,12 @@ export function SmartDropModal({
   settings,
   instances,
   metadata,
+  accounts,
   items,
   onClose,
   onPackInstallStarted,
+  onSkinChanged,
+  onCoverChanged,
   onRefresh,
   onNotify
 }: {
@@ -34,9 +41,12 @@ export function SmartDropModal({
   settings: LauncherSettings;
   instances: LauncherVersionInfo[];
   metadata: Record<string, InstanceMetadata>;
+  accounts?: LauncherAccountCatalog | null;
   items: ClassifiedDropFile[];
   onClose: () => void;
   onPackInstallStarted: (snap: ContentTaskSnapshot) => void;
+  onSkinChanged?: () => Promise<void>;
+  onCoverChanged?: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
@@ -59,10 +69,26 @@ export function SmartDropModal({
     }
     return map;
   });
+  const [includeOptional, setIncludeOptional] = useState(true);
+  const activeOfflineAccount = accounts?.accounts.find((a) => a.id === accounts.activeAccountId && a.provider === 'offline')
+    ?? accounts?.accounts.find((a) => a.provider === 'offline');
+  const [imageModes, setImageModes] = useState<Record<string, 'skin' | 'cover'>>(() => {
+    const map: Record<string, 'skin' | 'cover'> = {};
+    for (const item of items) {
+      if (item.kind === 'skin_or_cover') {
+        map[item.filePath] = activeOfflineAccount ? 'skin' : 'cover';
+      }
+    }
+    return map;
+  });
   const [installing, setInstalling] = useState(false);
 
   const hasDatapack = items.some((i) => i.kind === 'datapack');
-  const needsInstance = items.some((i) => ['mod', 'world', 'shaderpack', 'resourcepack', 'datapack'].includes(i.kind));
+  const hasModpack = items.some((i) => i.kind === 'modpack');
+  const needsInstance = items.some((i) =>
+    ['mod', 'world', 'shaderpack', 'resourcepack', 'datapack', 'cover'].includes(i.kind)
+    || (i.kind === 'skin_or_cover' && imageModes[i.filePath] === 'cover')
+  );
   const actionable = items.filter((i) => i.kind !== 'unknown');
 
   useEffect(() => {
@@ -182,7 +208,8 @@ export function SmartDropModal({
           const snap = await api.content.importPack({
             archivePath: pack.filePath,
             minecraftRoot: settings.minecraftRoot,
-            instanceId: chosenId
+            instanceId: chosenId,
+            includeOptional
           });
           onPackInstallStarted(snap);
           packStarted += 1;
@@ -191,6 +218,49 @@ export function SmartDropModal({
         }
       }
 
+      let skinUpdated = false;
+      let coverUpdated = false;
+      for (const img of actionable.filter((i) => i.kind === 'skin_or_cover' || i.kind === 'cover')) {
+        const mode = img.kind === 'cover' ? 'cover' : (imageModes[img.filePath] ?? 'cover');
+        if (mode === 'skin') {
+          if (!api.skins?.setOffline || !activeOfflineAccount) {
+            errors.push(`${img.fileName}: 请先在账号抽屉创建或切换到一个离线账号后再设置皮肤`);
+            continue;
+          }
+          try {
+            await api.skins.setOffline({ accountId: activeOfflineAccount.id, sourcePngPath: img.filePath });
+            skinUpdated = true;
+            okCount += 1;
+          } catch (error) {
+            errors.push(`${img.fileName}: ${formatErrorMessage(error, '设置离线皮肤失败')}`);
+          }
+        } else {
+          if (!api.instances.setCover || !targetVersionId) {
+            errors.push(`${img.fileName}: 未选择目标实例`);
+            continue;
+          }
+          try {
+            await api.instances.setCover({ versionId: targetVersionId, sourceImagePath: img.filePath });
+            coverUpdated = true;
+            okCount += 1;
+          } catch (error) {
+            errors.push(`${img.fileName}: ${formatErrorMessage(error, '设置实例封面失败')}`);
+          }
+        }
+      }
+
+      for (const backup of actionable.filter((i) => i.kind === 'config_backup')) {
+        if (!api.launcher.importConfigBundle) continue;
+        try {
+          await api.launcher.importConfigBundle({ bundlePath: backup.filePath });
+          okCount += 1;
+        } catch (error) {
+          errors.push(`${backup.fileName}: ${formatErrorMessage(error, '恢复配置备份失败')}`);
+        }
+      }
+
+      if (skinUpdated) await onSkinChanged?.();
+      if (coverUpdated) await onCoverChanged?.();
       await onRefresh();
       const parts: string[] = [];
       if (okCount > 0) parts.push(`已安装 ${okCount} 项内容`);
@@ -286,10 +356,33 @@ export function SmartDropModal({
                     onChange={(e) => setPackNames((prev) => ({ ...prev, [item.filePath]: e.target.value }))}
                   />
                 )}
+                {item.kind === 'skin_or_cover' && (
+                  <Segment
+                    label={`选择 ${item.fileName} 用途`}
+                    value={imageModes[item.filePath] ?? 'cover'}
+                    onChange={(v) => setImageModes((prev) => ({ ...prev, [item.filePath]: v }))}
+                    items={[
+                      { id: 'skin', label: '离线皮肤' },
+                      { id: 'cover', label: '实例封面' }
+                    ]}
+                  />
+                )}
               </div>
             );
           })}
         </div>
+
+        {hasModpack && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={includeOptional}
+              disabled={installing}
+              onChange={(e) => setIncludeOptional(e.target.checked)}
+            />
+            <span>同时安装整合包内标记为可选的模组（如优化、光影等）</span>
+          </label>
+        )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <Button variant="ghost" disabled={installing} onClick={onClose}>取消</Button>

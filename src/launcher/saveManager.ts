@@ -4,11 +4,13 @@ import type { Entry } from '@zip.js/zip.js/index-native.js';
 import { z } from 'zod';
 import { getInstanceGameDirectory } from './instanceManager.js';
 import {
+  NBT_TAG,
   getNbtCompound,
   getNbtLongString,
   getNbtNumber,
   getNbtString,
-  parseNbtBuffer
+  parseNbtBuffer,
+  serializeNbtCompound
 } from './nbtLite.js';
 import {
   collectDirectoryFileSpecs,
@@ -34,9 +36,20 @@ export type SaveInfo = {
   levelName?: string;
   gameType?: number;
   hardcore?: boolean;
+  allowCommands?: boolean;
+  raining?: boolean;
+  thundering?: boolean;
   seed?: string;
   versionName?: string;
   iconDataUrl?: string;
+};
+
+export type SaveLevelDatPatch = {
+  levelName?: string;
+  gameType?: 0 | 1 | 2 | 3;
+  allowCommands?: boolean;
+  hardcore?: boolean;
+  clearWeather?: boolean;
 };
 
 export type SaveBackupManifest = {
@@ -472,6 +485,9 @@ async function readLevelDatMetadata(levelDatPath: string): Promise<{
   levelName?: string;
   gameType?: number;
   hardcore?: boolean;
+  allowCommands?: boolean;
+  raining?: boolean;
+  thundering?: boolean;
   seed?: string;
   versionName?: string;
 } | undefined> {
@@ -482,6 +498,9 @@ async function readLevelDatMetadata(levelDatPath: string): Promise<{
     const levelName = getNbtString(data, 'LevelName')?.trim();
     const gameType = getNbtNumber(data, 'GameType');
     const hardcoreNum = getNbtNumber(data, 'hardcore');
+    const allowCommandsNum = getNbtNumber(data, 'allowCommands');
+    const rainingNum = getNbtNumber(data, 'raining');
+    const thunderingNum = getNbtNumber(data, 'thundering');
     const worldGen = getNbtCompound(data, 'WorldGenSettings');
     const seed = getNbtLongString(worldGen, 'seed') ?? getNbtLongString(data, 'RandomSeed');
     const versionComp = getNbtCompound(data, 'Version');
@@ -490,10 +509,68 @@ async function readLevelDatMetadata(levelDatPath: string): Promise<{
       ...(levelName ? { levelName } : {}),
       ...(typeof gameType === 'number' ? { gameType } : {}),
       ...(typeof hardcoreNum === 'number' ? { hardcore: hardcoreNum === 1 } : {}),
+      ...(typeof allowCommandsNum === 'number' ? { allowCommands: allowCommandsNum === 1 } : {}),
+      ...(typeof rainingNum === 'number' ? { raining: rainingNum === 1 } : {}),
+      ...(typeof thunderingNum === 'number' ? { thundering: thunderingNum === 1 } : {}),
       ...(seed ? { seed } : {}),
       ...(versionName ? { versionName } : {})
     };
   } catch {
     return undefined;
   }
+}
+
+export async function updateSaveLevelDat(options: {
+  minecraftRoot: string;
+  versionId: string;
+  gameDirectory?: string;
+  saveName: string;
+  patch: SaveLevelDatPatch;
+}): Promise<{ backupPath: string; updated: NonNullable<Awaited<ReturnType<typeof readLevelDatMetadata>>> }> {
+  const saveName = validateSaveFolderName(options.saveName);
+  const savePath = path.join(getSavesDir(options.minecraftRoot, options.versionId, options.gameDirectory), saveName);
+  const levelDatPath = path.join(savePath, 'level.dat');
+  const raw = await fs.readFile(levelDatPath);
+  const parsed = parseNbtBuffer(raw);
+  const data = getNbtCompound(parsed.root, 'Data') ?? parsed.root;
+
+  if (typeof options.patch.levelName === 'string' && options.patch.levelName.trim()) {
+    data.LevelName = { type: NBT_TAG.String, value: options.patch.levelName.trim().slice(0, 80) };
+  }
+  if (
+    options.patch.gameType === 0
+    || options.patch.gameType === 1
+    || options.patch.gameType === 2
+    || options.patch.gameType === 3
+  ) {
+    data.GameType = { type: NBT_TAG.Int, value: options.patch.gameType };
+  }
+  if (typeof options.patch.allowCommands === 'boolean') {
+    data.allowCommands = { type: NBT_TAG.Byte, value: options.patch.allowCommands ? 1 : 0 };
+  }
+  if (typeof options.patch.hardcore === 'boolean') {
+    data.hardcore = { type: NBT_TAG.Byte, value: options.patch.hardcore ? 1 : 0 };
+  }
+  if (options.patch.clearWeather) {
+    data.raining = { type: NBT_TAG.Byte, value: 0 };
+    data.thundering = { type: NBT_TAG.Byte, value: 0 };
+    data.rainTime = { type: NBT_TAG.Int, value: 120_000 };
+    data.thunderTime = { type: NBT_TAG.Int, value: 120_000 };
+  }
+
+  const backupPath = path.join(savePath, 'level.dat_craftdeck_bak');
+  await fs.writeFile(backupPath, raw);
+
+  const nextBuf = serializeNbtCompound(parsed.root, { name: parsed.name, gzip: true });
+  const tmpPath = `${levelDatPath}.craftdeck-tmp-${Date.now()}`;
+  try {
+    await fs.writeFile(tmpPath, nextBuf);
+    await fs.rename(tmpPath, levelDatPath);
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+
+  const updated = (await readLevelDatMetadata(levelDatPath)) ?? {};
+  return { backupPath, updated };
 }

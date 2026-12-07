@@ -1763,6 +1763,21 @@ button.cd-readiness-cell:hover {
 
   .cd-sidebar-foot {
     flex-direction: row;
+    align-items: center;
+    padding-top: 0;
+    border-top: 0;
+    flex: none;
+  }
+
+  .cd-voice-entry {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+    flex: none;
+  }
+
+  .cd-voice-entry span {
+    display: none;
   }
 
   .cd-user-info,
@@ -2238,6 +2253,94 @@ button.cd-readiness-cell:hover {
   border: 1px solid var(--border);
   background: var(--surface);
   box-shadow: var(--shadow-float); /* overlay taste-skill-ignore */
+}
+
+/* ---------- Built-In Voice Room ---------- */
+
+.cd-meter {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--control);
+  overflow: hidden;
+}
+
+.cd-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 70ms linear;
+}
+
+.cd-voice-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.cd-voice-entry:hover {
+  background: var(--hover);
+  border-color: var(--control);
+}
+
+.cd-voice-mini {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.cd-voice-mini-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cd-voice-mini-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.cd-voice-mini-btn:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.cd-voice-mini-btn.is-danger:hover {
+  color: var(--negative);
 }
 
 @media (max-width: 860px) {

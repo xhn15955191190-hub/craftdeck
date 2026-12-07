@@ -92,7 +92,8 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     stop: () => invoke('launcher:stop'),
     status: () => invoke('launcher:status'),
     onState: (listener: (snapshot: unknown) => void) => subscribe('launcher:state', listener),
-    scanJava: () => invoke('launcher:runtime:java:scan'),
+    scanJava: (payload?: unknown) => invoke('launcher:runtime:java:scan', payload),
+    installJava: (payload: unknown) => invoke('launcher:runtime:java:install', payload),
     checkJavaVersion: (payload: unknown) => invoke('launcher:runtime:java:version', payload),
     runtimeAdvice: (payload?: unknown) => invoke('launcher:runtime:advice', payload),
     healthCheck: (payload?: unknown) => invoke('launcher:runtime:health', payload),
@@ -119,7 +120,8 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     exportConfigBundle: (payload: unknown) => invoke('launcher:configBundle:export', payload),
     importConfigBundle: (payload: unknown) => invoke('launcher:configBundle:import', payload),
     classifyDropFiles: (payload: unknown) => invoke('launcher:smartDrop:classify', payload),
-    processStats: () => invoke('launcher:runtime:processStats')
+    processStats: () => invoke('launcher:runtime:processStats'),
+    openGraphicsSettings: (payload?: unknown) => invoke('launcher:system:openGraphicsSettings', payload)
   },
   storage: {
     analyze: (payload?: unknown) => invoke('launcher:storage:analyze', payload),
@@ -173,6 +175,7 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
     restoreSave: (payload: unknown) => invoke('launcher:saves:restore', payload),
     importWorldZip: (payload: unknown) => invoke('launcher:saves:importWorldZip', payload),
     exportWorldZip: (payload: unknown) => invoke('launcher:saves:exportWorldZip', payload),
+    updateSaveLevelDat: (payload: unknown) => invoke('launcher:saves:updateLevelDat', payload),
     listDatapacks: (payload: unknown) => invoke('launcher:datapacks:list', payload),
     toggleDatapack: (payload: unknown) => invoke('launcher:datapacks:toggle', payload),
     trashDatapack: (payload: unknown) => invoke('launcher:datapacks:trash', payload),
@@ -243,6 +246,11 @@ contextBridge.exposeInMainWorld('craftdeckApi', {
   },
   updater: {
     check: (payload?: unknown) => invoke('launcher:updater:check', payload)
+  },
+  voice: {
+    setHotkey: (payload: unknown) => invoke('voice:hotkey:set', payload),
+    updateOverlay: (payload: unknown) => invoke('voice:overlay:update', payload),
+    onToggleMute: (listener: () => void) => subscribe('voice:hotkey:toggleMute', () => listener())
   },
   reportRendererCrash: (payload: unknown) => invoke('renderer:crash', payload)
 });

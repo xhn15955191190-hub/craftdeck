@@ -92,6 +92,8 @@ export function SettingsView({
   const [speedResults, setSpeedResults] = useState<DownloadSourceProbeResult[] | null>(null);
   const [testingSpeed, setTestingSpeed] = useState(false);
   const [migratingConfig, setMigratingConfig] = useState(false);
+  const [rescanningJava, setRescanningJava] = useState(false);
+  const [installingJavaMajor, setInstallingJavaMajor] = useState<8 | 17 | 21 | null>(null);
 
   useEffect(() => setMemory(String(settings.maxMemoryMb)), [settings.maxMemoryMb]);
   useEffect(() => setExtraJvmArgs(settings.extraJvmArgs ?? ''), [settings.extraJvmArgs]);
@@ -213,6 +215,50 @@ export function SettingsView({
       onNotify(formatErrorMessage(error, '导入启动器配置失败'));
     } finally {
       setMigratingConfig(false);
+    }
+  }
+
+  async function rescanJava() {
+    setRescanningJava(true);
+    try {
+      const list = await api.launcher.scanJava({ forceRefresh: true });
+      await onRefresh?.();
+      onNotify(`已重新扫描系统 Java，共检测到 ${list.length} 个运行时`);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '扫描 Java 失败'));
+    } finally {
+      setRescanningJava(false);
+    }
+  }
+
+  async function installOfficialJava(major: 8 | 17 | 21) {
+    if (!api.launcher.installJava) return;
+    setInstallingJavaMajor(major);
+    onNotify(`正在下载并校验官方 Adoptium Java ${major}，请稍候…`);
+    try {
+      const res = await api.launcher.installJava({ major });
+      await api.launcher.scanJava({ forceRefresh: true });
+      await onRefresh?.();
+      onNotify(`Java ${res.major}（${res.releaseName}）已安装就绪，自动选择会优先使用`);
+    } catch (error) {
+      onNotify(formatErrorMessage(error, `下载 Java ${major} 失败`));
+    } finally {
+      setInstallingJavaMajor(null);
+    }
+  }
+
+  async function openDualGpuHelper() {
+    if (!api.launcher.openGraphicsSettings) return;
+    const preferred = settings.javaPath || javaRuntimes[0]?.path || '';
+    try {
+      const res = await api.launcher.openGraphicsSettings({ javaPath: preferred });
+      onNotify(
+        res.copiedJavaPath
+          ? '已复制 javaw.exe 路径并打开 Windows 图形设置：点击「浏览」粘贴路径并选「高性能」即可启用独显'
+          : '已打开 Windows 图形设置，请添加 javaw.exe 并设为「高性能」'
+      );
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '打开 Windows 图形设置失败'));
     }
   }
 
@@ -424,23 +470,56 @@ export function SettingsView({
         </Section>
 
         <Section title="Java 与内存" description="实例没有单独设置时使用这里的值。">
-          <label className="cd-field">
+          <div className="cd-field">
             <span>Java</span>
-            <select
-              className="cd-select"
-              value={settings.javaPath}
-              onChange={(e) => void save({ javaPath: e.target.value }, e.target.value ? 'Java 已更新' : '改为自动选择 Java')}
-            >
-              <option value="">自动选择（按实例需要的版本）</option>
-              {!javaKnown && settings.javaPath && <option value={settings.javaPath}>{settings.javaPath}</option>}
-              {javaRuntimes.map((j) => (
-                <option key={j.path} value={j.path}>
-                  {j.version ? `Java ${j.version.major}（${j.version.version}）` : j.executable} · {j.path}
-                </option>
-              ))}
-            </select>
-            <span className="cd-field-help">检测到 {javaRuntimes.length} 个 Java。自动选择会优先匹配当前 Minecraft 所需的版本。</span>
-          </label>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <select
+                className="cd-select"
+                style={{ flex: '1 1 240px' }}
+                value={settings.javaPath}
+                onChange={(e) => void save({ javaPath: e.target.value }, e.target.value ? 'Java 已更新' : '改为自动选择 Java')}
+              >
+                <option value="">自动选择（按实例需要的版本）</option>
+                {!javaKnown && settings.javaPath && <option value={settings.javaPath}>{settings.javaPath}</option>}
+                {javaRuntimes.map((j) => (
+                  <option key={j.path} value={j.path}>
+                    {j.version ? `Java ${j.version.major}（${j.version.version}）` : j.executable} · {j.path}
+                  </option>
+                ))}
+              </select>
+              <Button size="sm" disabled={rescanningJava || installingJavaMajor !== null} onClick={() => void rescanJava()}>
+                {rescanningJava ? '扫描中…' : '重新扫描'}
+              </Button>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              {api.launcher.installJava && ([8, 17, 21] as const).map((major) => {
+                const already = javaRuntimes.some((j) => j.version?.major === major);
+                return (
+                  <Button
+                    key={major}
+                    size="sm"
+                    variant="ghost"
+                    disabled={installingJavaMajor !== null}
+                    onClick={() => void installOfficialJava(major)}
+                  >
+                    {installingJavaMajor === major
+                      ? `正在下载 Java ${major}…`
+                      : already
+                        ? `重装 Java ${major}`
+                        : `一键下载 Java ${major}`}
+                  </Button>
+                );
+              })}
+              {api.launcher.openGraphicsSettings && (
+                <Button size="sm" variant="ghost" onClick={() => void openDualGpuHelper()}>
+                  切独立显卡（打开图形设置）
+                </Button>
+              )}
+            </div>
+            <span className="cd-field-help">
+              检测到 {javaRuntimes.length} 个 Java。支持一键下载 Adoptium 官方 JRE（1.16.5 及以下用 Java 8，1.17–1.20.4 用 Java 17，1.20.5+ 用 Java 21）；笔记本帧率低时可点「切独立显卡」复制 javaw.exe 路径并配置高性能 GPU。
+            </span>
+          </div>
           <div className="cd-field">
             <span>默认最大内存（MB）</span>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>

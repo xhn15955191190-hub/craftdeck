@@ -54,7 +54,7 @@ import {
 import { getProcessMetrics } from '../../../../src/launcher/processMetrics.js';
 import { reorderResourcePack, setResourcePackEnabled } from '../../../../src/launcher/resourcePackManager.js';
 import { pickBestJavaRuntime, suggestMemorySettings } from '../../../../src/launcher/runtimeAdvisor.js';
-import { exportWorldZip, getSavesDir, importWorldZip } from '../../../../src/launcher/saveManager.js';
+import { exportWorldZip, getSavesDir, importWorldZip, updateSaveLevelDat, type SaveLevelDatPatch } from '../../../../src/launcher/saveManager.js';
 import {
   getScreenshotsDir,
   listScreenshots,
@@ -690,6 +690,40 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
     if (!saveName || !outputPath) throw new Error('请指定存档与导出路径');
     const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
     return exportWorldZip({ ...req, gameDirectory, saveName, outputPath });
+  });
+
+  ipcMain.handle('launcher:saves:updateLevelDat', async (event, payload: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    return fullLauncher.withResourceMutation(async () => {
+      const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+      const req = validateLauncherModListRequest({ minecraftRoot: raw.minecraftRoot, versionId: raw.versionId });
+      const saveName = typeof raw.saveName === 'string' ? raw.saveName.trim() : '';
+      const patchRaw = (raw.patch && typeof raw.patch === 'object' ? raw.patch : {}) as Record<string, unknown>;
+      const patch: SaveLevelDatPatch = {};
+      if (typeof patchRaw.levelName === 'string') patch.levelName = patchRaw.levelName;
+      if (patchRaw.gameType === 0 || patchRaw.gameType === 1 || patchRaw.gameType === 2 || patchRaw.gameType === 3) {
+        patch.gameType = patchRaw.gameType;
+      }
+      if (typeof patchRaw.allowCommands === 'boolean') patch.allowCommands = patchRaw.allowCommands;
+      if (typeof patchRaw.hardcore === 'boolean') patch.hardcore = patchRaw.hardcore;
+      if (patchRaw.clearWeather === true) patch.clearWeather = true;
+      const gameDirectory = await resolveGameDir(req.minecraftRoot, req.versionId);
+      return updateSaveLevelDat({ ...req, gameDirectory, saveName, patch });
+    });
+  });
+
+  ipcMain.handle('launcher:system:openGraphicsSettings', async (event, payload?: unknown) => {
+    requireTrustedMainWindowFrame(event);
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const javaPath = typeof raw.javaPath === 'string' ? raw.javaPath.trim() : '';
+    if (javaPath) {
+      clipboard.writeText(javaPath);
+    }
+    if (process.platform === 'win32') {
+      await shell.openExternal('ms-settings:display-advancedgraphics');
+      return { opened: true, copiedJavaPath: Boolean(javaPath) };
+    }
+    return { opened: false, copiedJavaPath: Boolean(javaPath) };
   });
 
   ipcMain.handle('launcher:datapacks:importLocal', async (event, payload: unknown) => {

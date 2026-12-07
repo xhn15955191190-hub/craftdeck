@@ -5,6 +5,7 @@ import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
 import { formatErrorMessage } from './errors.js';
 import { useCraftDeck } from './hooks/useCraftDeck.js';
+import { useVoiceRoom } from './hooks/useVoiceRoom.js';
 import type { SearchKind } from './views/DownloadView.js';
 import { HomeView } from './views/HomeView.js';
 import type { DetailTab } from './views/InstanceDetailView.js';
@@ -13,6 +14,7 @@ const AccountDrawer = lazy(() => import('./components/AccountDrawer.js').then((m
 const CommandPalette = lazy(() => import('./components/CommandPalette.js').then((m) => ({ default: m.CommandPalette })));
 const LiveLogModal = lazy(() => import('./components/LiveLogModal.js').then((m) => ({ default: m.LiveLogModal })));
 const SmartDropModal = lazy(() => import('./components/SmartDropModal.js').then((m) => ({ default: m.SmartDropModal })));
+const VoiceRoomDrawer = lazy(() => import('./components/VoiceRoomDrawer.js').then((m) => ({ default: m.VoiceRoomDrawer })));
 const DownloadView = lazy(() => import('./views/DownloadView.js').then((m) => ({ default: m.DownloadView })));
 const InstancesView = lazy(() => import('./views/InstancesView.js').then((m) => ({ default: m.InstancesView })));
 const MultiplayerView = lazy(() => import('./views/MultiplayerView.js').then((m) => ({ default: m.MultiplayerView })));
@@ -21,14 +23,28 @@ const SettingsView = lazy(() => import('./views/SettingsView.js').then((m) => ({
 export function App() {
   const state = useCraftDeck();
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
+  const [voiceDrawerOpen, setVoiceDrawerOpen] = useState(false);
+  const [voiceSuggestedCode, setVoiceSuggestedCode] = useState<string | undefined>(undefined);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [liveLogOpen, setLiveLogOpen] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab>('overview');
+  const [detailAutoBisect, setDetailAutoBisect] = useState(false);
   const [downloadJump, setDownloadJump] = useState<{ tab: 'game' | 'content'; kind?: SearchKind; seq: number } | null>(null);
   const [globalDragActive, setGlobalDragActive] = useState(false);
   const [droppedItems, setDroppedItems] = useState<ClassifiedDropFile[] | null>(null);
   const dragDepthRef = useRef(0);
+
+  const activeAccount = state.accounts?.activeAccountId
+    ? state.accounts.accounts.find((a) => a.id === state.accounts?.activeAccountId)
+    : undefined;
+  const activeDisplayName = activeAccount?.profile.name || state.settings?.playerName || 'Player';
+  const voice = useVoiceRoom({
+    api: state.api,
+    settings: state.settings,
+    displayName: activeDisplayName,
+    onNotify: state.showToast
+  });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -198,6 +214,13 @@ export function App() {
           }
         }}
         onQuickLaunch={() => void launchOrStopInstance()}
+        voiceSnapshot={voice.snapshot}
+        onOpenVoiceDrawer={() => {
+          setVoiceSuggestedCode(state.multiplayer?.inviteCode || undefined);
+          setVoiceDrawerOpen(true);
+        }}
+        onToggleVoiceMute={voice.toggleMute}
+        onLeaveVoice={() => void voice.leaveRoom()}
       />
       <main className="cd-sheet">
         {state.tab === 'home' && (
@@ -215,8 +238,9 @@ export function App() {
               await state.updateSettings({ selectedVersionId: versionId });
             }}
             onNavigate={state.setTab}
-            onOpenInstanceDetail={(id, initialTab = 'overview') => {
+            onOpenInstanceDetail={(id, initialTab = 'overview', autoBisect = false) => {
               setDetailInitialTab(initialTab);
+              setDetailAutoBisect(autoBisect);
               state.setSelectedDetailId(id);
               state.setTab('instances');
             }}
@@ -244,8 +268,12 @@ export function App() {
               javaRuntimes={state.javaRuntimes}
               detailId={state.selectedDetailId}
               detailInitialTab={detailInitialTab}
+              detailAutoBisect={detailAutoBisect}
+              onConsumeAutoBisect={() => setDetailAutoBisect(false)}
+              onEnqueueContentInstall={state.enqueueContentInstall}
               onSelectDetailId={(id) => {
                 setDetailInitialTab('overview');
+                setDetailAutoBisect(false);
                 state.setSelectedDetailId(id);
               }}
               onActivateInstance={async (versionId) => {
@@ -296,6 +324,11 @@ export function App() {
               settings={settings}
               snapshot={state.multiplayer}
               serverAddress={state.serverAddress}
+              voiceSnapshot={voice.snapshot}
+              onOpenVoiceDrawer={(suggested) => {
+                setVoiceSuggestedCode(suggested || state.multiplayer?.inviteCode || undefined);
+                setVoiceDrawerOpen(true);
+              }}
               onNotify={state.showToast}
               onRefresh={state.refresh}
             />
@@ -384,15 +417,43 @@ export function App() {
             onOpenAccountDrawer={() => setAccountDrawerOpen(true)}
           />
         )}
+        {voiceDrawerOpen && (
+          <VoiceRoomDrawer
+            open={voiceDrawerOpen}
+            onClose={() => setVoiceDrawerOpen(false)}
+            displayName={activeDisplayName}
+            settings={settings}
+            suggestedInviteCode={voiceSuggestedCode}
+            snapshot={voice.snapshot}
+            hotkeyEnabled={voice.hotkeyEnabled}
+            onToggleHotkey={voice.setHotkeyEnabled}
+            overlayEnabled={voice.overlayEnabled}
+            onToggleOverlay={voice.setOverlayEnabled}
+            onJoin={voice.joinRoom}
+            onLeave={voice.leaveRoom}
+            onToggleMute={voice.toggleMute}
+            onToggleDeafen={voice.toggleDeafen}
+            onSetVadThreshold={voice.setVadThreshold}
+            onSetMicLoopback={voice.setMicLoopback}
+            onSetPeerVolume={voice.setPeerVolume}
+            onSetPeerLocalMuted={voice.setPeerLocalMuted}
+            onUpdateSettings={state.updateSettings}
+            onNotify={state.showToast}
+          />
+        )}
+
         {droppedItems && (
           <SmartDropModal
             api={state.api}
             settings={settings}
             instances={state.instances}
             metadata={state.metadata}
+            accounts={state.accounts}
             items={droppedItems}
             onClose={() => setDroppedItems(null)}
             onPackInstallStarted={(snap) => state.setPackInstall(snap)}
+            onSkinChanged={() => state.refreshSkin()}
+            onCoverChanged={() => state.refreshCovers()}
             onRefresh={state.refresh}
             onNotify={state.showToast}
           />
@@ -404,7 +465,7 @@ export function App() {
           <div className="cd-drop-overlay-box">
             <strong style={{ fontSize: 16 }}>松开文件即可智能识别并安装</strong>
             <span className="muted" style={{ fontSize: 13 }}>
-              支持整合包 (.mrpack / .zip)、模组 (.jar)、地图存档、光影包、材质包与数据包
+              支持整合包 (.mrpack / .zip)、模组 (.jar)、地图存档、光影/材质/数据包、皮肤/封面图片与配置备份
             </span>
           </div>
         </div>

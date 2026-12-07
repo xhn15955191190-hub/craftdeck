@@ -81,7 +81,7 @@ export async function discoverJavaRuntimes(options: DiscoverJavaOptions = {}): P
   }
 
   const seen = new Set<string>();
-  const runtimes: JavaRuntimeInfo[] = [];
+  const uniqueCandidates: Array<{ source: JavaRuntimeSource; absolutePath: string; executable: string }> = [];
   for (const candidate of candidates) {
     const absolutePath = path.resolve(candidate.javaPath);
     const key = absolutePath.toLowerCase();
@@ -89,23 +89,27 @@ export async function discoverJavaRuntimes(options: DiscoverJavaOptions = {}): P
     seen.add(key);
     const executable = path.basename(absolutePath);
     if (!isJavaExecutableName(executable)) continue;
-    const exists = isFile(absolutePath);
-    if (!exists) continue;
-    const runtime: JavaRuntimeInfo = {
-      path: absolutePath,
-      source: candidate.source,
-      executable,
-      exists
-    };
-    if (exists) {
+    if (!isFile(absolutePath)) continue;
+    uniqueCandidates.push({ source: candidate.source, absolutePath, executable });
+  }
+
+  const versionReader = options.readVersion ?? ((javaPath: string) => readJavaVersion(javaPath));
+  const runtimes = await Promise.all(
+    uniqueCandidates.map(async ({ source, absolutePath, executable }): Promise<JavaRuntimeInfo> => {
+      const runtime: JavaRuntimeInfo = {
+        path: absolutePath,
+        source,
+        executable,
+        exists: true
+      };
       try {
-        runtime.version = await (options.readVersion ?? ((javaPath) => readJavaVersion(javaPath)))(absolutePath);
+        runtime.version = await versionReader(absolutePath);
       } catch (error) {
         runtime.error = error instanceof Error ? error.message : String(error);
       }
-    }
-    runtimes.push(runtime);
-  }
+      return runtime;
+    })
+  );
   return runtimes.sort((a, b) => sourceRank(a.source) - sourceRank(b.source) || a.path.localeCompare(b.path));
 }
 

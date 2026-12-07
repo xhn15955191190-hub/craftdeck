@@ -1,10 +1,11 @@
 import React, { useRef, useState } from 'react';
-import { Copy } from '@phosphor-icons/react';
+import { Copy, Headphones } from '@phosphor-icons/react';
 import type { MultiplayerSnapshot } from '../../../../../src/multiplayer/stateMachine.js';
 import type { LauncherSettings } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi } from '../api/launcherApi.js';
 import { formatErrorMessage } from '../errors.js';
 import { shortPath } from '../format.js';
+import type { VoiceRoomSnapshot } from '../voice/voiceRoomClient.js';
 import { Badge, Button, type Tone } from '../components/UiPrimitives.js';
 
 const PHASE_LABELS: Record<MultiplayerSnapshot['phase'], string> = {
@@ -31,6 +32,8 @@ export function MultiplayerView({
   settings,
   snapshot,
   serverAddress,
+  voiceSnapshot,
+  onOpenVoiceDrawer,
   onNotify,
   onRefresh
 }: {
@@ -38,6 +41,8 @@ export function MultiplayerView({
   settings: LauncherSettings;
   snapshot: MultiplayerSnapshot | null;
   serverAddress: { host: string; port: number } | null;
+  voiceSnapshot?: VoiceRoomSnapshot;
+  onOpenVoiceDrawer?: (suggestedRoomCode?: string) => void;
   onNotify: (msg: string) => void;
   onRefresh: () => Promise<void>;
 }) {
@@ -255,6 +260,38 @@ export function MultiplayerView({
           </div>
         </section>
       </div>
+
+      {onOpenVoiceDrawer && (
+        <section className="cd-panel" aria-labelledby="mp-voice-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <div style={{ minWidth: 0 }}>
+            <h2 className="cd-section-title" id="mp-voice-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Headphones size={17} />
+              <span>开黑语音频道</span>
+              {voiceSnapshot?.status === 'connected' && (
+                <Badge tone="accent">{voiceSnapshot.roomCode} · {voiceSnapshot.peers.length + 1} 人</Badge>
+              )}
+            </h2>
+            <p className="cd-subline" style={{ marginTop: 4 }}>
+              内置轻量版 KOOK 语音频道，不挑 MC 版本、不用装语音模组，游戏切档或闪退时语音依然保持连通。
+            </p>
+          </div>
+          <div className="cd-actions">
+            <Button
+              variant={voiceSnapshot?.status === 'connected' ? 'secondary' : 'primary'}
+              onClick={() => onOpenVoiceDrawer(snapshot?.inviteCode || inviteCode.trim() || undefined)}
+            >
+              <Headphones size={15} />
+              <span>
+                {voiceSnapshot?.status === 'connected'
+                  ? '打开语音面板'
+                  : snapshot?.inviteCode || inviteCode.trim()
+                    ? '按当前房间一键进麦'
+                    : '创建或加入语音房'}
+              </span>
+            </Button>
+          </div>
+        </section>
+      )}
 
       <section aria-labelledby="mp-steps-title">
         <h2 className="cd-section-title" id="mp-steps-title" style={{ marginBottom: 12 }}>第一次联机</h2>

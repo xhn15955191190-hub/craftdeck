@@ -9,6 +9,7 @@ import type {
   MinecraftLauncherSnapshot
 } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
+import type { QueuedContentInstall } from '../hooks/useCraftDeck.js';
 import { Badge, Button, EmptyState, Segment, Tabs } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatLastPlayed, formatPlaytime, loaderLabel, sanitizeInstanceId } from '../format.js';
@@ -27,6 +28,9 @@ export function InstancesView({
   javaRuntimes = [],
   detailId,
   detailInitialTab = 'overview',
+  detailAutoBisect = false,
+  onConsumeAutoBisect,
+  onEnqueueContentInstall,
   onSelectDetailId,
   onActivateInstance,
   onLaunchInstance,
@@ -48,6 +52,9 @@ export function InstancesView({
   javaRuntimes?: JavaRuntimeInfo[];
   detailId: string | null;
   detailInitialTab?: DetailTab;
+  detailAutoBisect?: boolean;
+  onConsumeAutoBisect?: () => void;
+  onEnqueueContentInstall?: (item: QueuedContentInstall) => void;
   onSelectDetailId: (id: string | null) => void;
   onActivateInstance: (versionId: string) => Promise<void>;
   onLaunchInstance?: (versionId: string) => void;
@@ -117,6 +124,9 @@ export function InstancesView({
         javaRuntimes={javaRuntimes}
         isCurrent={activeDetail.versionId === settings.selectedVersionId}
         initialTab={detailInitialTab}
+        autoStartBisect={detailAutoBisect}
+        onConsumeAutoBisect={onConsumeAutoBisect}
+        onEnqueueContentInstall={onEnqueueContentInstall}
         onActivate={() => onActivateInstance(activeDetail.versionId)}
         onLaunch={onLaunchInstance ? () => onLaunchInstance(activeDetail.versionId) : undefined}
         onOpenLiveLogs={onOpenLiveLogs}

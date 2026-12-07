@@ -27,6 +27,7 @@ import type {
   SaveEntry,
   TrashedModEntry
 } from '../api/launcherApi.js';
+import type { QueuedContentInstall } from '../hooks/useCraftDeck.js';
 import { Badge, Button, Segment, Tabs, ToggleSwitch } from '../components/UiPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatBytes, formatGameMode, formatIsoDate, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath, supportsQuickPlayWorld } from '../format.js';
@@ -60,6 +61,9 @@ export function InstanceDetailView({
   javaRuntimes = [],
   isCurrent = false,
   initialTab = 'overview',
+  autoStartBisect = false,
+  onConsumeAutoBisect,
+  onEnqueueContentInstall,
   onActivate,
   onLaunch,
   onOpenLiveLogs,
@@ -79,6 +83,9 @@ export function InstanceDetailView({
   javaRuntimes?: JavaRuntimeInfo[];
   isCurrent?: boolean;
   initialTab?: DetailTab;
+  autoStartBisect?: boolean;
+  onConsumeAutoBisect?: () => void;
+  onEnqueueContentInstall?: (item: QueuedContentInstall) => void;
   onActivate?: () => Promise<void>;
   onLaunch?: () => void;
   onOpenLiveLogs?: () => void;
@@ -147,6 +154,17 @@ export function InstanceDetailView({
   const [diffText, setDiffText] = useState('');
   const [diffInstanceId, setDiffInstanceId] = useState('');
   const [diffReport, setDiffReport] = useState<ModDiffReport | null>(null);
+  const [installingMissingKey, setInstallingMissingKey] = useState<string | null>(null);
+
+  // World level.dat quick rule editor state
+  const [editingSave, setEditingSave] = useState<string | null>(null);
+  const [saveRuleDraft, setSaveRuleDraft] = useState<{
+    levelName: string;
+    gameType: 0 | 1 | 2 | 3;
+    allowCommands: boolean;
+    hardcore: boolean;
+    clearWeather: boolean;
+  }>({ levelName: '', gameType: 0, allowCommands: false, hardcore: false, clearWeather: false });
 
   const [resourcePacks, setResourcePacks] = useState<PackEntry[]>([]);
   const [shaderPacks, setShaderPacks] = useState<PackEntry[]>([]);
@@ -191,6 +209,15 @@ export function InstanceDetailView({
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab, instance.versionId]);
+
+  useEffect(() => {
+    if (!autoStartBisect || bisect || mods.length === 0) return;
+    setTab('content');
+    setContentKind('mods');
+    onConsumeAutoBisect?.();
+    void startBisect();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStartBisect, mods.length]);
 
   useEffect(() => {
     setDisplayName(metadata?.displayName ?? '');
@@ -831,9 +858,139 @@ export function InstanceDetailView({
       setDatapacksSave(null);
       return;
     }
+    setEditingSave(null);
     setDatapacksSave(saveName);
     const list = await api.instances.listDatapacks?.({ ...req, saveName }).catch(() => [] as DatapackEntry[]) ?? [];
     setDatapacks(list);
+  }
+
+  function openSaveRuleEditor(save: SaveEntry) {
+    if (editingSave === save.saveName) {
+      setEditingSave(null);
+      return;
+    }
+    setDatapacksSave(null);
+    setCopySaveTarget(null);
+    setConfirmTrashSave(null);
+    const gt = save.gameType === 1 || save.gameType === 2 || save.gameType === 3 ? save.gameType : 0;
+    setSaveRuleDraft({
+      levelName: save.levelName || save.saveName,
+      gameType: gt,
+      allowCommands: Boolean(save.allowCommands),
+      hardcore: Boolean(save.hardcore),
+      clearWeather: false
+    });
+    setEditingSave(save.saveName);
+  }
+
+  async function commitSaveRules(saveName: string) {
+    if (!api.instances.updateSaveLevelDat) return;
+    await run(async () => {
+      await api.instances.updateSaveLevelDat!({
+        ...req,
+        saveName,
+        patch: {
+          levelName: saveRuleDraft.levelName.trim() || undefined,
+          gameType: saveRuleDraft.gameType,
+          allowCommands: saveRuleDraft.allowCommands,
+          hardcore: saveRuleDraft.hardcore,
+          clearWeather: saveRuleDraft.clearWeather || undefined
+        }
+      });
+      setEditingSave(null);
+      await reloadSaves();
+      onNotify(`已更新存档「${saveName}」规则并自动生成 level.dat_craftdeck_bak 备份`);
+    });
+  }
+
+  async function installMissingDiffMods(targets: DiffModRecord[]) {
+    if (!targets.length) return;
+    setInstallingMissingKey(targets.length === 1 ? targets[0]!.key : '__all__');
+    try {
+      const loc = await api.content.location(req);
+      const loader: 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'vanilla' =
+        (loc.loader === 'fabric' || loc.loader === 'forge' || loc.loader === 'neoforge' || loc.loader === 'quilt' || loc.loader === 'vanilla')
+          ? loc.loader
+          : 'fabric';
+      let queued = 0;
+      const unmatched: string[] = [];
+
+      for (const item of targets) {
+        const rawQuery = (item.name || item.fileName.replace(/\.jar(\.disabled)?$/i, '')).trim();
+        if (!rawQuery) {
+          unmatched.push(item.fileName);
+          continue;
+        }
+        try {
+          const searchRes = await api.content.search({
+            provider: 'modrinth',
+            kind: 'mod',
+            query: rawQuery,
+            minecraftVersion: loc.minecraftVersion,
+            loader,
+            offset: 0
+          });
+          const keyNeedle = normalizeModDiffKey(rawQuery);
+          const match = searchRes.projects.find((p) => {
+            const slugKey = normalizeModDiffKey(p.slug);
+            const titleKey = normalizeModDiffKey(p.title);
+            return slugKey === keyNeedle || titleKey === keyNeedle;
+          }) ?? searchRes.projects[0];
+          if (!match) {
+            unmatched.push(rawQuery);
+            continue;
+          }
+          const versions = await api.content.versions({
+            provider: 'modrinth',
+            projectId: match.id,
+            kind: 'mod',
+            minecraftVersion: loc.minecraftVersion,
+            loader
+          });
+          const chosen = versions.find((v) => v.releaseChannel === 'release') ?? versions[0];
+          if (!chosen) {
+            unmatched.push(rawQuery);
+            continue;
+          }
+          const installReq = {
+            gameDir: loc.gameDir,
+            provider: 'modrinth' as const,
+            projectId: match.id,
+            versionId: chosen.id,
+            minecraftVersion: loc.minecraftVersion,
+            loader,
+            kind: 'mod' as const
+          };
+          if (onEnqueueContentInstall) {
+            onEnqueueContentInstall({
+              key: `diff:${match.id}:${chosen.id}:${loc.gameDir}`,
+              projectKey: `modrinth:${match.id}`,
+              title: match.chineseTitle || match.title,
+              targetLabel: shownTitle,
+              request: installReq
+            });
+          } else {
+            const snap = await api.content.install(installReq);
+            onContentInstallStarted?.(snap);
+          }
+          queued += 1;
+        } catch {
+          unmatched.push(rawQuery);
+        }
+      }
+
+      if (queued > 0 && unmatched.length === 0) {
+        onNotify(`已自动匹配并将 ${queued} 个缺失模组加入后台安装队列（顶部查看进度）`);
+      } else if (queued > 0) {
+        onNotify(`已加入 ${queued} 个模组到安装队列；${unmatched.length} 个未在 Modrinth 自动匹配（${unmatched.slice(0, 2).join('、')}）`);
+      } else {
+        onNotify(`未能自动匹配缺失模组（可能来自 CurseForge 或私有模组），可在下载页手动搜索`);
+      }
+    } catch (error) {
+      onNotify(formatErrorMessage(error, '自动补装缺失模组失败'));
+    } finally {
+      setInstallingMissingKey(null);
+    }
   }
 
   async function reloadScreenshots() {
@@ -1835,9 +1992,35 @@ export function InstanceDetailView({
                     <Badge tone={diffReport.versionMismatches.length ? 'warning' : 'neutral'}>版本不同 {diffReport.versionMismatches.length}</Badge>
                   </div>
                   {diffReport.missingInLocal.length > 0 && (
-                    <div style={{ fontSize: 12 }}>
-                      <strong style={{ color: 'var(--negative)' }}>你缺少的模组：</strong>
-                      <span className="code">{diffReport.missingInLocal.map((m) => m.name || m.fileName).join('、')}</span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 12, color: 'var(--negative)' }}>
+                          你缺少的模组（{diffReport.missingInLocal.length}）：
+                        </strong>
+                        <Button
+                          size="sm"
+                          variant="accent"
+                          disabled={busy || installingMissingKey !== null}
+                          onClick={() => void installMissingDiffMods(diffReport.missingInLocal)}
+                        >
+                          {installingMissingKey === '__all__' ? '匹配补装中…' : '一键补装全部缺失模组'}
+                        </Button>
+                      </div>
+                      <div className="cd-chip-row">
+                        {diffReport.missingInLocal.map((m) => (
+                          <span key={m.key} className="cd-tag-chip" style={{ gap: 6, paddingRight: 6 }}>
+                            <span className="code">{m.name || m.fileName}</span>
+                            <button
+                              type="button"
+                              style={{ color: 'var(--accent)', fontWeight: 500 }}
+                              disabled={busy || installingMissingKey !== null}
+                              onClick={() => void installMissingDiffMods([m])}
+                            >
+                              {installingMissingKey === m.key ? '匹配中…' : '补装'}
+                            </button>
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   )}
                   {diffReport.versionMismatches.length > 0 && (
@@ -2365,6 +2548,74 @@ export function InstanceDetailView({
                           <Button size="sm" variant="ghost" onClick={() => setCopySaveTarget(null)}>取消</Button>
                         </div>
                       )}
+                      {editingSave === s.saveName && (
+                        <div className="cd-panel cd-panel--well" style={{ marginTop: 10, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontSize: 12, fontWeight: 600 }}>快捷世界规则编辑（自动备份 level.dat_craftdeck_bak）</span>
+                            <button type="button" className="cd-text-action" style={{ fontSize: 12, color: 'var(--muted)' }} onClick={() => setEditingSave(null)}>收起</button>
+                          </div>
+                          <div className="cd-grid-2" style={{ gap: 8 }}>
+                            <label className="cd-field">
+                              <span style={{ fontSize: 12 }}>世界名称</span>
+                              <input
+                                className="cd-input"
+                                style={{ height: 32 }}
+                                value={saveRuleDraft.levelName}
+                                onChange={(e) => setSaveRuleDraft((prev) => ({ ...prev, levelName: e.target.value }))}
+                                disabled={busy}
+                              />
+                            </label>
+                            <label className="cd-field">
+                              <span style={{ fontSize: 12 }}>默认游戏模式</span>
+                              <select
+                                className="cd-select"
+                                style={{ height: 32 }}
+                                value={saveRuleDraft.gameType}
+                                onChange={(e) => setSaveRuleDraft((prev) => ({ ...prev, gameType: Number(e.target.value) as 0 | 1 | 2 | 3 }))}
+                                disabled={busy}
+                              >
+                                <option value={0}>生存模式</option>
+                                <option value={1}>创造模式</option>
+                                <option value={2}>冒险模式</option>
+                                <option value={3}>旁观模式</option>
+                              </select>
+                            </label>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <ToggleSwitch
+                                label="允许作弊"
+                                checked={saveRuleDraft.allowCommands}
+                                disabled={busy}
+                                onChange={(next) => setSaveRuleDraft((prev) => ({ ...prev, allowCommands: next }))}
+                              />
+                              <span>允许作弊命令</span>
+                            </label>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <ToggleSwitch
+                                label="极限模式"
+                                checked={saveRuleDraft.hardcore}
+                                disabled={busy}
+                                onChange={(next) => setSaveRuleDraft((prev) => ({ ...prev, hardcore: next }))}
+                              />
+                              <span>极限模式（关闭可救档）</span>
+                            </label>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <input
+                                type="checkbox"
+                                checked={saveRuleDraft.clearWeather}
+                                disabled={busy}
+                                onChange={(e) => setSaveRuleDraft((prev) => ({ ...prev, clearWeather: e.target.checked }))}
+                              />
+                              <span>清除雨雷天气</span>
+                            </label>
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditingSave(null)}>取消</Button>
+                            <Button size="sm" variant="primary" disabled={busy} onClick={() => void commitSaveRules(s.saveName)}>保存修改</Button>
+                          </div>
+                        </div>
+                      )}
                       {datapacksSave === s.saveName && (
                         <div className="cd-panel cd-panel--well" style={{ marginTop: 10, padding: '10px 12px' }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
@@ -2447,6 +2698,11 @@ export function InstanceDetailView({
                             >
                               进世界
                             </Button>
+                          )}
+                          {api.instances.updateSaveLevelDat && (
+                            <button type="button" className="cd-text-action" disabled={busy} onClick={() => openSaveRuleEditor(s)}>
+                              {editingSave === s.saveName ? '收起规则' : '编辑规则'}
+                            </button>
                           )}
                           {api.instances.listDatapacks && (
                             <button type="button" className="cd-text-action" disabled={busy} onClick={() => void openSaveDatapacks(s.saveName)}>

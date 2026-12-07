@@ -10,6 +10,9 @@ export type SmartDropKind =
   | 'shaderpack'
   | 'resourcepack'
   | 'datapack'
+  | 'skin_or_cover'
+  | 'cover'
+  | 'config_backup'
   | 'unknown';
 
 export type ClassifiedDropFile = {
@@ -83,6 +86,45 @@ export async function classifyDropFile(filePath: string): Promise<ClassifiedDrop
     };
   }
 
+  if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp') {
+    if (ext === '.png') {
+      try {
+        const fh = await fs.open(cleanPath, 'r');
+        try {
+          const head = Buffer.alloc(24);
+          const { bytesRead } = await fh.read(head, 0, 24, 0);
+          if (
+            bytesRead >= 24
+            && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47
+          ) {
+            const width = head.readUInt32BE(16);
+            const height = head.readUInt32BE(20);
+            if ((width === 64 && (height === 64 || height === 32)) || (width === 128 && height === 128)) {
+              return {
+                filePath: cleanPath,
+                fileName,
+                sizeBytes: stat.size,
+                kind: 'skin_or_cover',
+                detail: `Minecraft 皮肤规格图片（${width}×${height} PNG），可设为离线皮肤或实例封面`
+              };
+            }
+          }
+        } finally {
+          await fh.close();
+        }
+      } catch {
+        /* fall through to cover */
+      }
+    }
+    return {
+      filePath: cleanPath,
+      fileName,
+      sizeBytes: stat.size,
+      kind: 'cover',
+      detail: '图片文件（可设为当前实例封面）'
+    };
+  }
+
   if (ext !== '.zip') {
     return {
       filePath: cleanPath,
@@ -112,6 +154,17 @@ export async function classifyDropFile(filePath: string): Promise<ClassifiedDrop
       .map((e) => e.replace(/^\/+/, ''))
       .filter((e) => !e.includes('/'))
   );
+
+  // 0. CraftDeck launcher config backup bundle
+  if (topLevelFiles.has('craftdeck-config-manifest.json')) {
+    return {
+      filePath: cleanPath,
+      fileName,
+      sizeBytes: stat.size,
+      kind: 'config_backup',
+      detail: 'CraftDeck 启动器配置备份包（一键恢复设置、服务器与实例标签）'
+    };
+  }
 
   // 1. Modpack detection (Modrinth / CurseForge / MCBBS / HMCL / MultiMC)
   for (const marker of MODPACK_MARKERS) {
