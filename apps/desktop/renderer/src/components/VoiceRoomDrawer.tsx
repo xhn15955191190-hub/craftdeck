@@ -13,6 +13,7 @@ import type { LauncherSettings } from '../../../../../src/launcher/launcherSchem
 import { generateShortVoiceRoomCode } from '../../../../../src/launcher/mqttLite.js';
 import type { VoiceRoomSnapshot, VoiceTalkMode } from '../voice/voiceRoomClient.js';
 import { Badge, Button, Segment, ToggleSwitch } from './UiPrimitives.js';
+import { VoiceWaveBars } from './MotionPrimitives.js';
 
 export function VoiceRoomDrawer({
   open,
@@ -261,7 +262,7 @@ export function VoiceRoomDrawer({
               <div className="cd-rows">
                 <div className="cd-row" style={{ minHeight: 44 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <span className={`cd-dot ${snapshot.muted ? 'cd-dot--negative' : snapshot.speaking ? 'cd-dot--accent cd-dot--pulse' : ''}`} />
+                    <VoiceWaveBars active={snapshot.speaking} muted={snapshot.muted} />
                     <span className="cd-cell-title truncate">{displayName}（我）</span>
                     {snapshot.speaking && !snapshot.muted && <Badge tone="accent">说话中</Badge>}
                   </div>
@@ -279,7 +280,7 @@ export function VoiceRoomDrawer({
                     <div key={peer.id} className="cd-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <span className={`cd-dot ${peer.muted || peer.localMuted ? 'cd-dot--negative' : peer.speaking ? 'cd-dot--accent' : ''}`} />
+                          <VoiceWaveBars active={peer.speaking} muted={peer.muted || peer.localMuted} />
                           <span className="cd-cell-title truncate">{peer.name}</span>
                           {peer.speaking && <Badge tone="accent">说话中</Badge>}
                           {peer.connectionState === 'connected' ? (

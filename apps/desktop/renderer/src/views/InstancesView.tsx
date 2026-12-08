@@ -11,6 +11,7 @@ import type {
 import type { CraftDeckApi, NavTabId } from '../api/launcherApi.js';
 import type { QueuedContentInstall } from '../hooks/useCraftDeck.js';
 import { Badge, Button, EmptyState, Segment, Tabs } from '../components/UiPrimitives.js';
+import { useSpotlight } from '../components/MotionPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatLastPlayed, formatPlaytime, loaderLabel, sanitizeInstanceId } from '../format.js';
 import { InstanceDetailView, type DetailTab } from './InstanceDetailView.js';
@@ -71,6 +72,7 @@ export function InstancesView({
   const [filter, setFilter] = useState<Filter>('all');
   const [selectedTag, setSelectedTag] = useState<string>('');
   const [layout, setLayout] = useState<LayoutMode>('cards');
+  const cardSpotlight = useSpotlight();
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -275,7 +277,7 @@ export function InstancesView({
             <p className="cd-empty" style={{ margin: 0 }}>没有符合“{query}”的实例。</p>
           ) : layout === 'cards' ? (
             <div className="cd-inst-grid">
-              {rows.map((item) => {
+              {rows.map((item, idx) => {
                 const current = item.versionId === settings.selectedVersionId;
                 const isRunningThis = runningId === item.versionId;
                 const meta = metadata[item.versionId];
@@ -286,7 +288,9 @@ export function InstancesView({
                 return (
                   <article
                     key={item.versionId}
-                    className={`cd-inst-card ${current ? 'is-current' : ''}`}
+                    className={`cd-inst-card cd-spotlight cd-stagger-item ${current ? 'is-current' : ''}`}
+                    style={{ '--stagger-i': Math.min(idx, 8) } as React.CSSProperties}
+                    {...cardSpotlight}
                   >
                     <div
                       className="cd-inst-card-head"

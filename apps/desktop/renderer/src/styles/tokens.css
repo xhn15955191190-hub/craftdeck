@@ -45,6 +45,8 @@
   --shadow-float: 0 22px 54px rgba(15, 17, 24, 0.16), 0 4px 14px rgba(15, 17, 24, 0.06);
   --scrollbar-thumb: rgba(20, 20, 24, 0.14);
   --scrollbar-thumb-hover: rgba(20, 20, 24, 0.28);
+  --hero-dot: rgba(20, 20, 24, 0.045);
+  --spotlight-tint: rgba(34, 84, 209, 0.055);
 
   --radius-sheet: 16px;
   --radius-panel: 12px;
@@ -112,4 +114,6 @@
   --shadow-float: 0 24px 56px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.05);
   --scrollbar-thumb: rgba(244, 244, 246, 0.14);
   --scrollbar-thumb-hover: rgba(244, 244, 246, 0.28);
+  --hero-dot: rgba(244, 244, 246, 0.055);
+  --spotlight-tint: rgba(121, 162, 255, 0.085);
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Cube, DownloadSimple, GearSix, GlobeSimple, Headphones, Microphone, MicrophoneSlash, PhoneDisconnect, Play, Plus, Star, Stop } from '@phosphor-icons/react';
 import type { LauncherAccountCatalog } from '../../../../../src/desktop/launcherAccountSchemas.js';
 import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetadata.js';
@@ -6,6 +6,7 @@ import type { LauncherVersionInfo, MinecraftLauncherSnapshot } from '../../../..
 import type { NavTabId } from '../api/launcherApi.js';
 import { loaderLabel } from '../format.js';
 import type { VoiceRoomSnapshot } from '../voice/voiceRoomClient.js';
+import { useSlidingIndicator, VoiceWaveBars } from './MotionPrimitives.js';
 import { PlayerAvatar } from './PlayerAvatar.js';
 
 const PROVIDER_LABELS = { offline: '离线账号', microsoft: '微软账号', authlib: '外置登录' } as const;
@@ -83,6 +84,9 @@ export function Sidebar({
     : '';
   const isRunning = launchStatus?.status === 'running';
 
+  const navRef = useRef<HTMLElement>(null);
+  const navPill = useSlidingIndicator(navRef, '.cd-nav-item.is-active', `${activeTab}:${enableMultiplayer}:${instanceCount ?? 0}`);
+
   const navButton = (item: { id: NavTabId; label: string; icon: React.ReactNode; count?: number }) => (
     <button
       key={item.id}
@@ -101,7 +105,18 @@ export function Sidebar({
   return (
     <aside className="cd-sidebar" data-testid="craftdeck-sidebar">
       <div className="cd-sidebar-top">
-        <nav className="cd-nav" aria-label="主导航">
+        <nav ref={navRef} className="cd-nav" aria-label="主导航">
+          {navPill.visible && (
+            <span
+              aria-hidden="true"
+              className={`cd-nav-pill ${navPill.animated ? 'is-animated' : ''}`}
+              style={{
+                width: `${navPill.width}px`,
+                height: `${navPill.height}px`,
+                transform: `translate3d(${navPill.x}px, ${navPill.y}px, 0)`
+              }}
+            />
+          )}
           {items.map(navButton)}
         </nav>
 
@@ -164,7 +179,7 @@ export function Sidebar({
                 onClick={onOpenVoiceDrawer}
                 title={`语音房 ${voiceSnapshot.roomCode} · 点击展开`}
               >
-                <span className={`cd-dot ${voiceSnapshot.speaking ? 'cd-dot--accent cd-dot--pulse' : voiceSnapshot.status === 'error' ? 'cd-dot--negative' : ''}`} />
+                <VoiceWaveBars active={voiceSnapshot.speaking} muted={voiceSnapshot.muted} />
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <span className="truncate" style={{ display: 'block', fontSize: 12, fontWeight: 600 }}>
                     {voiceSnapshot.roomCode || '语音房'}

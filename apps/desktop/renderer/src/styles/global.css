@@ -133,6 +133,90 @@ select {
   }
 }
 
+@keyframes cd-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cd-wave-bounce {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+
+.cd-stagger-item {
+  animation: cd-card-in 240ms var(--ease-out-expo) both;
+  animation-delay: calc(var(--stagger-i, 0) * 32ms);
+}
+
+/* Subtle Raycast / Apple cursor spotlight surface */
+.cd-spotlight {
+  position: relative;
+  overflow: hidden;
+}
+
+.cd-spotlight::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    360px circle at var(--mx, -400px) var(--my, -400px),
+    var(--spotlight-tint),
+    transparent 62%
+  );
+  transition: opacity 220ms ease;
+}
+
+.cd-spotlight:hover::before {
+  opacity: 1;
+}
+
+.cd-spotlight > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Minimalist 4-bar voice equalizer */
+.cd-wave {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+
+.cd-wave span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--faint);
+  transform: scaleY(0.35);
+  transform-origin: center;
+  transition: background-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.cd-wave.is-muted span {
+  background: var(--negative);
+  transform: scaleY(0.26);
+}
+
+.cd-wave.is-speaking span {
+  background: var(--accent);
+  animation: cd-wave-bounce 760ms ease-in-out infinite;
+}
+
+.cd-wave.is-speaking span:nth-child(2) { animation-delay: 140ms; }
+.cd-wave.is-speaking span:nth-child(3) { animation-delay: 280ms; }
+.cd-wave.is-speaking span:nth-child(4) { animation-delay: 90ms; }
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -166,8 +250,8 @@ select {
 
 .cd-app {
   display: grid;
-  grid-template-rows: 48px 1fr;
-  grid-template-columns: 228px 1fr;
+  grid-template-rows: 52px 1fr;
+  grid-template-columns: 236px 1fr;
   grid-template-areas:
     'top top'
     'side sheet';
@@ -178,8 +262,9 @@ select {
 .cd-topbar {
   grid-area: top;
   display: grid;
-  grid-template-columns: 228px 1fr auto;
+  grid-template-columns: 236px 1fr auto;
   align-items: center;
+  gap: 12px;
   -webkit-app-region: drag;
   user-select: none;
 }
@@ -192,31 +277,96 @@ select {
 .cd-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   padding-left: 18px;
   font-weight: 600;
 }
 
-.cd-scope {
+.cd-brand-name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.cd-topbar-center {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
   min-width: 0;
   padding: 0 8px;
+}
+
+.cd-spotlight-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: min(380px, 100%);
+  height: 32px;
+  padding: 0 8px 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--faint);
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-med) var(--ease-out-expo), transform 90ms ease;
+}
+
+.cd-spotlight-bar:hover {
+  border-color: var(--control);
+  color: var(--muted);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.cd-spotlight-bar:active {
+  transform: scale(0.99);
+}
+
+.cd-spotlight-bar .cd-kbd {
+  margin-left: auto;
+  flex: none;
+}
+
+.cd-update-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--dur-fast) ease, transform 90ms ease;
+}
+
+.cd-update-chip:hover {
+  border-color: var(--accent);
+}
+
+.cd-update-chip:active {
+  transform: scale(0.98);
 }
 
 .cd-scope-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 420px;
-  height: 30px;
-  padding: 0 10px;
+  max-width: 196px;
+  height: 28px;
+  padding: 0 9px;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: 7px;
   background: transparent;
-  color: var(--muted);
+  color: var(--faint);
+  font-size: 12px;
   cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .cd-scope-button:hover {
@@ -227,7 +377,7 @@ select {
 .cd-topbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   padding-right: 6px;
 }
 
@@ -291,7 +441,7 @@ select {
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
-  padding: 4px 10px 12px;
+  padding: 6px 12px 12px;
   min-height: 0;
 }
 
@@ -304,19 +454,38 @@ select {
 }
 
 .cd-nav {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+}
+
+.cd-nav-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.cd-nav-pill.is-animated {
+  transition: transform 240ms var(--ease-out-expo), width 240ms var(--ease-out-expo), height 240ms var(--ease-out-expo);
 }
 
 .cd-nav-item {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 10px;
   height: 36px;
   padding: 0 11px;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: 9px;
   background: transparent;
   color: var(--muted);
   text-align: left;
@@ -330,7 +499,7 @@ select {
   transition: transform var(--dur-fast) var(--ease-out-expo), color var(--dur-fast) ease;
 }
 
-.cd-nav-item:hover {
+.cd-nav-item:hover:not(.is-active) {
   background: var(--hover);
   color: var(--text);
 }
@@ -344,9 +513,13 @@ select {
 }
 
 .cd-nav-item.is-active {
-  background: var(--active);
+  background: transparent;
   color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.cd-nav-item.is-active svg {
+  color: var(--accent);
 }
 
 .cd-nav-count {
@@ -857,13 +1030,28 @@ h2.cd-section-title {
   padding-left: 34px;
 }
 
-/* Underline tabs */
+/* Underline tabs with sliding indicator */
 .cd-tabs {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   column-gap: 24px;
   row-gap: 4px;
   border-bottom: 1px solid var(--border);
+}
+
+.cd-tabs-indicator {
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.cd-tabs-indicator.is-animated {
+  transition: transform 240ms var(--ease-out-expo), width 240ms var(--ease-out-expo);
 }
 
 .cd-tab {
@@ -878,20 +1066,6 @@ h2.cd-section-title {
   transition: color var(--dur-fast) ease;
 }
 
-.cd-tab::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-  transform: scaleX(0);
-  opacity: 0;
-  transition: transform var(--dur-med) var(--ease-out-expo), opacity var(--dur-fast) ease;
-}
-
 .cd-tab:hover {
   color: var(--text);
 }
@@ -901,11 +1075,6 @@ h2.cd-section-title {
   font-weight: 600;
 }
 
-.cd-tab.is-active::after {
-  transform: scaleX(1);
-  opacity: 1;
-}
-
 .cd-tab-count {
   margin-left: 6px;
   color: var(--faint);
@@ -913,8 +1082,9 @@ h2.cd-section-title {
   font-variant-numeric: tabular-nums;
 }
 
-/* Segmented control — always wraps its options snugly, never stretches full-width */
+/* Segmented control with real sliding macOS thumb */
 .cd-segment {
+  position: relative;
   display: inline-flex;
   align-self: flex-start;
   width: fit-content;
@@ -926,7 +1096,25 @@ h2.cd-section-title {
   border: 1px solid var(--border);
 }
 
+.cd-segment-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+}
+
+.cd-segment-thumb.is-animated {
+  transition: transform 230ms var(--ease-out-expo), width 230ms var(--ease-out-expo);
+}
+
 .cd-segment button {
+  position: relative;
+  z-index: 1;
   height: 28px;
   padding: 0 12px;
   border: 1px solid transparent;
@@ -935,7 +1123,7 @@ h2.cd-section-title {
   color: var(--muted);
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 90ms ease;
+  transition: color var(--dur-fast) ease, transform 90ms ease;
 }
 
 .cd-segment button:hover:not(.is-active) {
@@ -947,11 +1135,9 @@ h2.cd-section-title {
 }
 
 .cd-segment button.is-active {
-  background: var(--surface);
+  background: transparent;
   color: var(--text);
   font-weight: 500;
-  border-color: var(--border);
-  box-shadow: var(--shadow-xs);
 }
 
 /* Switch: crisp Apple spring feel */
@@ -1505,7 +1691,257 @@ h2.cd-section-title {
   background: var(--chrome);
 }
 
-/* ---------- Redesigned Cockpit, Instance Cards, Resource Cards & Detail Rail ---------- */
+/* ---------- Sculptural Hero Stage, Instance Cards, Resource Cards & Detail Rail ---------- */
+
+.cd-hero-stage {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background-color: var(--surface);
+  background-image: radial-gradient(var(--hero-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+  box-shadow: var(--shadow-sheet);
+  overflow: hidden;
+  transition: border-color var(--dur-med) ease;
+}
+
+.cd-hero-stage:hover {
+  border-color: var(--control);
+}
+
+.cd-hero-backdrop {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 150px;
+  z-index: 0;
+  background-size: cover;
+  background-position: center;
+  opacity: 0.16;
+  filter: blur(22px) saturate(1.15);
+  transform: scale(1.08);
+  mask-image: linear-gradient(to bottom, #000 10%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 10%, transparent 100%);
+  pointer-events: none;
+}
+
+.cd-hero-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 28px 28px 22px;
+}
+
+.cd-hero-avatar {
+  flex: none;
+  width: 60px;
+  height: 60px;
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--dur-med) var(--ease-out-expo), border-color var(--dur-fast) ease;
+}
+
+.cd-hero-avatar--mono {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--chrome);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 24px;
+  letter-spacing: -0.03em;
+}
+
+.cd-hero-stage:hover .cd-hero-avatar {
+  transform: scale(1.025);
+  border-color: var(--control);
+}
+
+.cd-hero-title {
+  margin: 0;
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--text);
+}
+
+.cd-hero-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.cd-hero-meta > span {
+  position: relative;
+}
+
+.cd-hero-meta > span + span::before {
+  content: '·';
+  position: absolute;
+  left: -9px;
+  color: var(--control);
+}
+
+.cd-hero-meta .is-negative {
+  color: var(--negative);
+  font-weight: 500;
+}
+
+/* Sculptural Launch CTA with diagonal specular light sweep */
+.cd-btn--launch {
+  position: relative;
+  overflow: hidden;
+  min-width: 164px;
+  height: 46px;
+  padding: 0 22px;
+  border-radius: 11px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.cd-btn--launch::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -75%;
+  width: 50%;
+  height: 100%;
+  background: linear-gradient(105deg, transparent 20%, rgba(255, 255, 255, 0.28) 50%, transparent 80%);
+  transform: skewX(-18deg);
+  pointer-events: none;
+  transition: left 520ms var(--ease-out-expo);
+}
+
+.cd-btn--launch:hover:not(:disabled)::after {
+  left: 130%;
+}
+
+.cd-btn--launch.is-running {
+  box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-xs);
+}
+
+/* Unified airy 4-column status ribbon — zero inner card box */
+.cd-status-ribbon {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+}
+
+.cd-ribbon-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 20px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--dur-fast) ease;
+}
+
+.cd-ribbon-cell + .cd-ribbon-cell {
+  border-left: 1px solid var(--rule);
+}
+
+button.cd-ribbon-cell {
+  cursor: pointer;
+}
+
+button.cd-ribbon-cell:hover {
+  background: var(--raised);
+}
+
+button.cd-ribbon-cell:active {
+  background: var(--hover);
+}
+
+.cd-ribbon-action {
+  color: var(--accent);
+  font-weight: 500;
+  font-size: 12px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+button.cd-ribbon-cell:hover .cd-ribbon-action {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Integrated quiet quick-tools bar at the foot of Hero Stage */
+.cd-hero-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 22px;
+  border-top: 1px solid var(--rule);
+  background: var(--raised);
+}
+
+.cd-hero-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform 90ms ease;
+}
+
+.cd-hero-tool:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+  box-shadow: var(--shadow-xs);
+}
+
+.cd-hero-tool:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.cd-hero-tool:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Clean symmetric 2-column deck below Hero Stage */
+.cd-home-deck {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: stretch;
+}
+
+.cd-home-deck > .cd-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.cd-home-deck > .cd-panel > .cd-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
 
 .cd-cockpit {
   display: flex;
@@ -1644,6 +2080,10 @@ button.cd-readiness-cell:active {
   border-radius: var(--radius-control);
   border: 1px solid var(--border);
   background: var(--surface);
+}
+
+.cd-hero-stage > .cd-status-banner {
+  margin: 0 24px 16px;
 }
 
 .cd-status-banner--error {
@@ -1861,7 +2301,8 @@ button.cd-readiness-cell:active {
 }
 
 @media (max-width: 980px) {
-  .cd-cockpit-main {
+  .cd-cockpit-main,
+  .cd-hero-main {
     flex-direction: column;
     align-items: stretch;
   }
@@ -1882,19 +2323,23 @@ button.cd-readiness-cell:active {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .cd-readiness-bar {
+  .cd-readiness-bar,
+  .cd-status-ribbon {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .cd-readiness-cell + .cd-readiness-cell {
+  .cd-readiness-cell + .cd-readiness-cell,
+  .cd-ribbon-cell + .cd-ribbon-cell {
     border-left: 0;
   }
 
-  .cd-readiness-cell:nth-child(even) {
+  .cd-readiness-cell:nth-child(even),
+  .cd-ribbon-cell:nth-child(even) {
     border-left: 1px solid var(--border);
   }
 
-  .cd-readiness-cell:nth-child(n + 3) {
+  .cd-readiness-cell:nth-child(n + 3),
+  .cd-ribbon-cell:nth-child(n + 3) {
     border-top: 1px solid var(--border);
   }
 }
@@ -1926,7 +2371,8 @@ button.cd-readiness-cell:active {
 
 @media (max-width: 860px) {
   .cd-grid-2,
-  .cd-grid-wide {
+  .cd-grid-wide,
+  .cd-home-deck {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1966,7 +2412,8 @@ button.cd-readiness-cell:active {
     grid-template-columns: auto 1fr auto;
   }
 
-  .cd-scope,
+  .cd-scope-button,
+  .cd-topbar-center,
   .cd-task {
     display: none;
   }

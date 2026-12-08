@@ -28,6 +28,7 @@ import type { FavoriteServer, ServerPingResult } from '../../../../../src/launch
 import type { DiscoveredMinecraftRoot } from '../../../../../src/launcher/launcherDiscovery.js';
 import type { CraftDeckApi, ModListEntry, NavTabId, SaveEntry } from '../api/launcherApi.js';
 import { Badge, Button, Dot, EmptyState, Segment, ToggleSwitch, type Tone } from '../components/UiPrimitives.js';
+import { useSpotlight } from '../components/MotionPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatBytes, formatClock, formatGameMode, formatLastPlayed, formatMb, formatPlaytime, loaderLabel, shortPath, supportsQuickPlayWorld } from '../format.js';
 import type { DetailTab } from './InstanceDetailView.js';
@@ -107,6 +108,7 @@ export function HomeView({
   const [disablingSuspect, setDisablingSuspect] = useState(false);
   const [installingJava, setInstallingJava] = useState(false);
   const [procStats, setProcStats] = useState<LiveProcessMetrics | null>(null);
+  const heroSpotlight = useSpotlight();
 
   const selected = instances.find((item) => item.versionId === settings.selectedVersionId) ?? instances[0];
   const isRunning = launchStatus.status === 'running';
@@ -606,34 +608,45 @@ export function HomeView({
 
   return (
     <div className="cd-view" data-testid="view-home">
-      <section className="cd-cockpit" aria-label="启动台">
-        <div className="cd-cockpit-main">
+      <section
+        className={`cd-hero-stage cd-spotlight ${covers[selected.versionId] ? 'has-cover' : ''}`}
+        aria-label="启动台"
+        {...heroSpotlight}
+      >
+        {covers[selected.versionId] && (
+          <div
+            className="cd-hero-backdrop"
+            aria-hidden="true"
+            style={{ backgroundImage: `url(${covers[selected.versionId]})` }}
+          />
+        )}
+
+        <div className="cd-hero-main">
           <div className="cd-cockpit-id">
             {covers[selected.versionId] ? (
               <img
                 src={covers[selected.versionId]}
                 alt={selectedName}
-                className="cd-cockpit-icon"
-                style={{ objectFit: 'cover', padding: 0 }}
+                className="cd-hero-avatar"
               />
             ) : (
-              <div className="cd-cockpit-icon" aria-hidden="true">
+              <div className="cd-hero-avatar cd-hero-avatar--mono" aria-hidden="true">
                 {selectedName.slice(0, 1).toUpperCase()}
               </div>
             )}
             <div style={{ minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <h1 className="cd-title truncate">{selectedName}</h1>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <h1 className="cd-hero-title truncate">{selectedName}</h1>
                 <Badge tone="accent">{loaderLabel(selected.loaderType)}</Badge>
                 {selected.minecraftVersion?.trim() && <Badge>{selected.minecraftVersion}</Badge>}
               </div>
-              <p className="cd-subline num">
-                上次游玩 {formatLastPlayed(meta?.lastPlayedAt)}
-                {formatPlaytime(meta?.totalPlaytimeSeconds) ? ` · 已玩 ${formatPlaytime(meta?.totalPlaytimeSeconds)}` : ''}
-                {' · '}{finding}
+              <p className="cd-hero-meta num">
+                <span>上次游玩 {formatLastPlayed(meta?.lastPlayedAt)}</span>
+                {formatPlaytime(meta?.totalPlaytimeSeconds) && <span>已玩 {formatPlaytime(meta?.totalPlaytimeSeconds)}</span>}
+                <span className={blocked ? 'is-negative' : ''}>{finding}</span>
               </p>
               {meta?.notes?.trim() && (
-                <p className="cd-cell-sub truncate" style={{ margin: '2px 0 0' }} title={meta.notes}>
+                <p className="cd-cell-sub truncate" style={{ margin: '4px 0 0' }} title={meta.notes}>
                   备注：{meta.notes}
                 </p>
               )}
@@ -652,10 +665,10 @@ export function HomeView({
             <Button
               variant={isRunning ? 'secondary' : 'accent'}
               size="lg"
+              className={`cd-btn--launch ${isRunning ? 'is-running' : ''}`}
               data-testid="home-launch-btn"
               disabled={starting || (!isRunning && blocked)}
               onClick={() => void handleLaunch()}
-              style={{ minWidth: 148, height: 42 }}
             >
               {isRunning ? <Stop size={16} weight="fill" /> : <Play size={16} weight="fill" />}
               <span>{isRunning ? '结束游戏' : starting ? '准备中…' : '启动游戏'}</span>
@@ -714,7 +727,7 @@ export function HomeView({
           </div>
         )}
 
-        <div className="cd-readiness-bar" data-testid="home-readiness">
+        <div className="cd-status-ribbon" data-testid="home-readiness">
           {cells.map((cell) => {
             const inner = (
               <>
@@ -724,7 +737,7 @@ export function HomeView({
                     {cell.label}
                   </span>
                   {cell.actionLabel && (
-                    <span style={{ color: 'var(--accent)', fontWeight: 500 }}>{cell.actionLabel}</span>
+                    <span className="cd-ribbon-action">{cell.actionLabel}</span>
                   )}
                 </div>
                 <div className="cd-readiness-val truncate num" style={cell.tone === 'negative' ? { color: 'var(--negative)' } : undefined}>
@@ -734,17 +747,53 @@ export function HomeView({
               </>
             );
             return cell.onClick ? (
-              <button key={cell.key} type="button" className="cd-readiness-cell" onClick={cell.onClick}>
+              <button key={cell.key} type="button" className="cd-ribbon-cell" onClick={cell.onClick}>
                 {inner}
               </button>
             ) : (
-              <div key={cell.key} className="cd-readiness-cell">{inner}</div>
+              <div key={cell.key} className="cd-ribbon-cell">{inner}</div>
             );
           })}
         </div>
+
+        <div className="cd-hero-toolbar" role="toolbar" aria-label="快捷操作">
+          <button
+            type="button"
+            className="cd-hero-tool"
+            onClick={() => void openDir(() => api.launcher.openInstanceGameDirectory(req), '无法打开游戏目录')}
+          >
+            <FolderOpen size={14} />
+            <span>游戏目录</span>
+          </button>
+          <button
+            type="button"
+            className="cd-hero-tool"
+            onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: 'mods' }), '模组文件夹尚不存在')}
+          >
+            <Package size={14} />
+            <span>模组目录</span>
+          </button>
+          <button
+            type="button"
+            className="cd-hero-tool"
+            onClick={() => (onOpenLiveLogs ? onOpenLiveLogs() : onOpenInstanceDetail(selected.versionId, 'diagnostics'))}
+          >
+            <TerminalWindow size={14} />
+            <span>实时日志</span>
+          </button>
+          <button
+            type="button"
+            className="cd-hero-tool"
+            disabled={backingUp}
+            onClick={() => void backupSelected()}
+          >
+            <Archive size={14} />
+            <span>{backingUp ? '备份中…' : '备份实例'}</span>
+          </button>
+        </div>
       </section>
 
-      <div className="cd-grid-wide">
+      <div className="cd-home-deck">
         <section className="cd-panel" aria-labelledby="home-content-title">
           <div className="cd-panel-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -881,50 +930,8 @@ export function HomeView({
           )}
         </section>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <section className="cd-panel" aria-labelledby="quick-tools-title">
-            <div className="cd-panel-head">
-              <h2 className="cd-section-title" id="quick-tools-title">快捷操作</h2>
-            </div>
-            <div className="cd-tools-grid">
-              <button
-                type="button"
-                className="cd-tool-btn"
-                onClick={() => void openDir(() => api.launcher.openInstanceGameDirectory(req), '无法打开游戏目录')}
-              >
-                <FolderOpen size={15} />
-                <span className="truncate">游戏目录</span>
-              </button>
-              <button
-                type="button"
-                className="cd-tool-btn"
-                onClick={() => void openDir(() => api.launcher.openInstanceContentDir({ ...req, kind: 'mods' }), '模组文件夹尚不存在')}
-              >
-                <Package size={15} />
-                <span className="truncate">模组目录</span>
-              </button>
-              <button
-                type="button"
-                className="cd-tool-btn"
-                onClick={() => (onOpenLiveLogs ? onOpenLiveLogs() : onOpenInstanceDetail(selected.versionId, 'diagnostics'))}
-              >
-                <TerminalWindow size={15} />
-                <span className="truncate">实时日志</span>
-              </button>
-              <button
-                type="button"
-                className="cd-tool-btn"
-                disabled={backingUp}
-                onClick={() => void backupSelected()}
-              >
-                <Archive size={15} />
-                <span className="truncate">{backingUp ? '备份中…' : '备份实例'}</span>
-              </button>
-            </div>
-          </section>
-
-          {api.servers && (
-            <section className="cd-panel" aria-labelledby="quick-servers-title">
+        {api.servers && (
+          <section className="cd-panel" aria-labelledby="quick-servers-title">
               <div className="cd-panel-head" style={{ flexWrap: 'wrap', gap: 6 }}>
                 <h2 className="cd-section-title" id="quick-servers-title">服务器直连</h2>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -1049,7 +1056,6 @@ export function HomeView({
               )}
             </section>
           )}
-        </div>
       </div>
     </div>
   );

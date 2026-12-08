@@ -4,7 +4,7 @@ import type { CraftDeckApi } from '../api/launcherApi.js';
 import { shortPath } from '../format.js';
 import { BrandMark } from './BrandMark.js';
 
-/** Top bar of the tinted frame: product, scope (the game directory), running task, window controls. */
+/** Top bar of the paper-ink shell: brand mark, centered Spotlight command bar, directory scope, running task & window controls. */
 export function TitleBar({
   api,
   minecraftRoot,
@@ -33,10 +33,39 @@ export function TitleBar({
   return (
     <header className="cd-topbar" data-testid="craftdeck-titlebar">
       <div className="cd-brand">
-        <BrandMark />
-        <span>CraftDeck</span>
+        <BrandMark size={20} />
+        <span className="cd-brand-name">CraftDeck</span>
       </div>
-      <div className="cd-scope">
+
+      <div className="cd-topbar-center">
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            className="cd-spotlight-bar"
+            title="打开快捷命令面板 (Ctrl+K)"
+            aria-label="打开快捷命令面板"
+            onClick={onOpenCommandPalette}
+          >
+            <MagnifyingGlass size={14} />
+            <span className="truncate">搜索实例、模组下载或快捷操作…</span>
+            <kbd className="cd-kbd">Ctrl K</kbd>
+          </button>
+        )}
+      </div>
+
+      <div className="cd-topbar-right">
+        {task}
+        {updateVersion && onOpenUpdate && (
+          <button
+            type="button"
+            className="cd-update-chip"
+            title={`发现新版本 v${updateVersion}，点击查看更新`}
+            onClick={onOpenUpdate}
+          >
+            <span className="cd-dot cd-dot--accent cd-dot--pulse" aria-hidden="true" />
+            <span>新版 v{updateVersion}</span>
+          </button>
+        )}
         {minecraftRoot && (
           <button
             type="button"
@@ -44,35 +73,8 @@ export function TitleBar({
             title={`游戏目录：${minecraftRoot}`}
             onClick={onPickRoot}
           >
-            <FolderSimple size={15} />
+            <FolderSimple size={14} />
             <span className="truncate">{shortPath(minecraftRoot, 2)}</span>
-          </button>
-        )}
-      </div>
-      <div className="cd-topbar-right">
-        {task}
-        {updateVersion && onOpenUpdate && (
-          <button
-            type="button"
-            className="cd-cmd-trigger"
-            style={{ color: 'var(--accent)', borderColor: 'var(--accent)' }}
-            title={`发现新版本 v${updateVersion}，点击查看更新`}
-            onClick={onOpenUpdate}
-          >
-            <span>新版 v{updateVersion}</span>
-          </button>
-        )}
-        {onOpenCommandPalette && (
-          <button
-            type="button"
-            className="cd-cmd-trigger"
-            title="打开快捷命令面板 (Ctrl+K)"
-            aria-label="打开快捷命令面板"
-            onClick={onOpenCommandPalette}
-          >
-            <MagnifyingGlass size={13} />
-            <span>快捷跳转</span>
-            <kbd className="cd-kbd">Ctrl+K</kbd>
           </button>
         )}
         <div className="cd-window-controls">

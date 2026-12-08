@@ -12,6 +12,7 @@ import type { InstanceMetadata } from '../../../../../src/launcher/instanceMetad
 import type { LauncherSettings, LauncherVersionInfo } from '../../../../../src/launcher/launcherSchemas.js';
 import type { CraftDeckApi, SaveEntry } from '../api/launcherApi.js';
 import { Badge, Button, Segment, Tabs } from '../components/UiPrimitives.js';
+import { useSpotlight } from '../components/MotionPrimitives.js';
 import { formatErrorMessage } from '../errors.js';
 import { formatCount, formatIsoDate, loaderLabel, sanitizeInstanceId, shortPath } from '../format.js';
 import type { QueuedContentInstall } from '../hooks/useCraftDeck.js';
@@ -158,6 +159,7 @@ export function DownloadView({
   const [targetSaves, setTargetSaves] = useState<SaveEntry[]>([]);
   const [targetWorldName, setTargetWorldName] = useState('');
   const [presetOpen, setPresetOpen] = useState(false);
+  const resSpotlight = useSpotlight();
   const [selectedPresets, setSelectedPresets] = useState<string[]>(() =>
     OPTIMIZATION_PRESETS.filter((p) => p.defaultChecked).map((p) => p.projectId)
   );
@@ -1195,7 +1197,7 @@ export function DownloadView({
           ) : (
             <>
               <div className="cd-res-list">
-                {results.map((p) => {
+                {results.map((p, idx) => {
                   const desc = p.chineseDescription || p.description;
                   const projectKey = `${p.provider}:${p.id}`;
                   const installed = installedKeys.has(projectKey);
@@ -1207,9 +1209,11 @@ export function DownloadView({
                   return (
                     <article
                       key={`${p.provider}-${p.id}`}
-                      className="cd-res-card"
+                      className="cd-res-card cd-spotlight cd-stagger-item"
+                      style={{ '--stagger-i': Math.min(idx, 10) } as React.CSSProperties}
                       role="button"
                       tabIndex={0}
+                      {...resSpotlight}
                       onClick={() => setSelectedProject(p)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
