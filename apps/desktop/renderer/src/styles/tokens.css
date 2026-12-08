@@ -1,40 +1,50 @@
 /*
- * CraftDeck tokens — style "framed-sheet" (seed 1829485110), Direction A.
- * Face: the chrome frame is a low-chroma step of the brand cobalt; cobalt is the one data hue,
- * the selected tab underline and the single Launch action. No green anywhere.
+ * CraftDeck tokens — Direction A: Apple Paper-Ink framed sheet.
+ * Warm-neutral off-white chrome, crisp pure white sheet, graphite primary,
+ * refined royal cobalt reserved strictly for Launch & active data signals.
+ * Zero green anywhere.
  */
 
 :root,
 [data-theme='light'] {
   color-scheme: light;
-  --chrome: #f2f4f7;        /* tinted L-frame: sidebar + top bar */
-  --surface: #ffffff;       /* the sheet */
-  --raised: #f6f7f9;        /* panels and wells inside the sheet */
-  --active: #e4e7ec;        /* nav pill, selected row */
-  --hover: #eceef2;
+  --chrome: #f5f5f7;        /* warm-neutral Apple L-frame: sidebar + top bar */
+  --surface: #ffffff;       /* pure paper sheet */
+  --raised: #f8f8fa;        /* quiet recessed wells inside the sheet */
+  --active: #eaecef;        /* calm neutral nav pill & selection */
+  --hover: #f0f0f3;
 
-  --border: #e6e8ec;        /* sheet edge, panel edge */
-  --rule: #eff1f4;          /* row rules */
-  --control: #cfd4dc;       /* control borders */
+  --border: #e7e7eb;        /* subtle hairline sheet & panel edges */
+  --rule: #f0f0f3;          /* ultra-light row dividers */
+  --control: #d5d6dc;       /* interactive control borders */
 
-  --text: #111318;
-  --muted: #555b67;         /* 7.0:1 on white */
-  --faint: #6b7080;         /* 4.9:1 on white, placeholders */
+  --text: #141418;          /* rich ink charcoal */
+  --muted: #585965;         /* 6.8:1 on white */
+  --faint: #6e707d;         /* 4.9:1 on white, captions & placeholders */
 
-  --primary: #16181d;       /* near-black fill, white label */
+  --primary: #18181c;       /* obsidian-graphite primary button */
+  --primary-hover: #2a2b32;
   --primary-ink: #ffffff;
-  --accent: #2459d6;        /* cobalt, 5.6:1 on white */
-  --accent-hover: #1c49b4;
+  --accent: #2254d1;        /* deep royal cobalt, 6.2:1 on white */
+  --accent-hover: #1a43b0;
   --accent-ink: #ffffff;
-  --accent-soft: #eaf0fd;
-  --accent-soft-ink: #1a3f9c;
+  --accent-soft: #eef3fe;
+  --accent-soft-ink: #193ea3;
+  --accent-ring: rgba(34, 84, 209, 0.16);
 
-  --pill-neutral-bg: #eef0f3;  --pill-neutral-ink: #3b404a;
-  --pill-warning-bg: #fff6e0;  --pill-warning-ink: #8a4b05;
-  --pill-negative-bg: #ffecea; --pill-negative-ink: #8f1d1f;
+  --pill-neutral-bg: #f0f1f4;  --pill-neutral-ink: #3c3e48;
+  --pill-warning-bg: #fff6e2;  --pill-warning-ink: #8a4b05;
+  --pill-negative-bg: #ffedeb; --pill-negative-ink: #921e21;
+  --warning: #b45d07;
   --negative: #c4242a;
 
-  --shadow-float: 0 12px 32px rgba(17, 19, 24, 0.14), 0 2px 6px rgba(17, 19, 24, 0.06);
+  --shadow-xs: 0 1px 2px rgba(15, 17, 24, 0.05);
+  --shadow-sheet: 0 1px 3px rgba(15, 17, 24, 0.04), 0 0 0 1px rgba(15, 17, 24, 0.03);
+  --shadow-card-hover: 0 8px 22px rgba(15, 17, 24, 0.06), 0 1px 3px rgba(15, 17, 24, 0.04);
+  --shadow-accent-hover: 0 6px 18px rgba(34, 84, 209, 0.24), 0 1px 3px rgba(34, 84, 209, 0.14);
+  --shadow-float: 0 22px 54px rgba(15, 17, 24, 0.16), 0 4px 14px rgba(15, 17, 24, 0.06);
+  --scrollbar-thumb: rgba(20, 20, 24, 0.14);
+  --scrollbar-thumb-hover: rgba(20, 20, 24, 0.28);
 
   --radius-sheet: 16px;
   --radius-panel: 12px;
@@ -42,16 +52,22 @@
   --radius-pill: 999px;
 
   --gap: 16px;
-  --pad: 24px;
+  --pad: 26px;
   --card-pad: 20px;
-  --nav-row: 32px;
+  --nav-row: 34px;
   --control-height: 34px;
   --row-height: 48px;
 
-  --font: 'IBM Plex Sans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-fast: 130ms;
+  --dur-med: 210ms;
+  --dur-slow: 280ms;
+
+  --font: 'IBM Plex Sans', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
-  --fs-title: 22px;
-  --fs-section: 16px;
+  --fs-title: 24px;
+  --fs-section: 15px;
   --fs-kpi: 28px;
   --fs-body: 14px;
   --fs-small: 12px;
@@ -59,32 +75,41 @@
 
 [data-theme='dark'] {
   color-scheme: dark;
-  --chrome: #0f0f10;
-  --surface: #171718;
-  --raised: #1e1e20;
-  --active: #2a2a2d;
-  --hover: #232326;
+  --chrome: #0d0d0f;
+  --surface: #141417;
+  --raised: #1c1c20;
+  --active: #27272d;
+  --hover: #212126;
 
-  --border: #2a2a2d;
-  --rule: #222224;
-  --control: #3f3f44;
+  --border: #26262c;
+  --rule: #1e1e24;
+  --control: #3a3a43;
 
-  --text: #f5f5f6;
-  --muted: #b4b4b8;
-  --faint: #95959b;
+  --text: #f4f4f6;
+  --muted: #b0b0b9;
+  --faint: #8f909b;
 
-  --primary: #f5f5f6;
-  --primary-ink: #111214;
-  --accent: #5b8cff;
-  --accent-hover: #7aa2ff;
-  --accent-ink: #0b1430;
-  --accent-soft: #1a2440;
-  --accent-soft-ink: #a9c2ff;
+  --primary: #f4f4f6;
+  --primary-hover: #e2e2e7;
+  --primary-ink: #111114;
+  --accent: #5d8eff;
+  --accent-hover: #79a2ff;
+  --accent-ink: #0a1228;
+  --accent-soft: #18233e;
+  --accent-soft-ink: #b2c9ff;
+  --accent-ring: rgba(93, 142, 255, 0.24);
 
-  --pill-neutral-bg: #26262a;  --pill-neutral-ink: #d0d0d4;
+  --pill-neutral-bg: #24242a;  --pill-neutral-ink: #d2d2d8;
   --pill-warning-bg: #2e2412;  --pill-warning-ink: #f1b860;
-  --pill-negative-bg: #2e1a1d;  --pill-negative-ink: #f08a92;
+  --pill-negative-bg: #2e1a1d; --pill-negative-ink: #f08a92;
+  --warning: #e6a84a;
   --negative: #ec6a72;
 
-  --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-sheet: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  --shadow-card-hover: 0 10px 26px rgba(0, 0, 0, 0.42);
+  --shadow-accent-hover: 0 6px 20px rgba(93, 142, 255, 0.28);
+  --shadow-float: 0 24px 56px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --scrollbar-thumb: rgba(244, 244, 246, 0.14);
+  --scrollbar-thumb-hover: rgba(244, 244, 246, 0.28);
 }

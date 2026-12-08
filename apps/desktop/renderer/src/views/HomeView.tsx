@@ -282,7 +282,7 @@ export function HomeView({
                       {r.path} · {r.versionCount} 个版本 · {r.saveCount} 个存档
                     </div>
                   </div>
-                  <Button size="sm" variant="accent" onClick={() => void onSelectRootPath(r.path)}>
+                  <Button size="sm" variant="secondary" onClick={() => void onSelectRootPath(r.path)}>
                     使用此目录
                   </Button>
                 </div>
@@ -379,13 +379,13 @@ export function HomeView({
   const cells: ReadinessCell[] = [
     {
       key: 'java',
-      label: 'Java 运行时',
+      label: 'Java',
       value: installingJava ? `下载 Java ${neededJavaMajor}…` : javaValue,
       note: javaWorst ? javaWorst.detail : javaVersionItem?.detail || '满足当前实例要求',
       tone: javaTone,
       actionLabel:
         javaTone === 'negative' && api.launcher.installJava && neededJavaMajor
-          ? (installingJava ? '下载中' : `一键安装 Java ${neededJavaMajor}`)
+          ? (installingJava ? '下载中' : `安装 Java ${neededJavaMajor}`)
           : javaTone === 'negative' || javaTone === 'warning'
             ? '调整'
             : undefined,
@@ -625,7 +625,7 @@ export function HomeView({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <h1 className="cd-title truncate">{selectedName}</h1>
                 <Badge tone="accent">{loaderLabel(selected.loaderType)}</Badge>
-                <Badge>{selected.minecraftVersion}</Badge>
+                {selected.minecraftVersion?.trim() && <Badge>{selected.minecraftVersion}</Badge>}
               </div>
               <p className="cd-subline num">
                 上次游玩 {formatLastPlayed(meta?.lastPlayedAt)}
@@ -666,7 +666,10 @@ export function HomeView({
         {(isRunning || launchStatus.status === 'error') && (
           <div className={`cd-status-banner ${launchStatus.status === 'error' ? 'cd-status-banner--error' : ''}`} role="status" style={{ flexWrap: 'wrap', gap: 10 }}>
             <div style={{ minWidth: 0, flex: '1 1 260px' }}>
-              <strong>{isRunning ? '游戏正在运行' : '上次游戏异常退出'}</strong>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                {isRunning && <span className="cd-dot cd-dot--accent cd-dot--pulse" aria-hidden="true" />}
+                <strong>{isRunning ? '游戏正在运行' : '上次游戏异常退出'}</strong>
+              </span>
               <span style={{ marginLeft: 10, fontSize: 13 }} className="num">
                 {isRunning
                   ? `实例 ${launchStatus.versionId ?? selectedName} · 启动于 ${formatClock(launchStatus.startedAt)}${procStats?.uptimeSeconds !== undefined ? ` · 已运行 ${formatPlaytime(procStats.uptimeSeconds) || '< 1 分钟'}` : ''}${procStats?.memoryMb ? ` · 内存 ${(procStats.memoryMb / 1024).toFixed(2)} GB / ${(maxMemory / 1024).toFixed(1)} GB` : ` · PID ${launchStatus.pid ?? '—'}`}`
@@ -1046,66 +1049,6 @@ export function HomeView({
               )}
             </section>
           )}
-
-          <section className="cd-panel" aria-labelledby="recent-saves-title">
-            <div className="cd-panel-head">
-              <h2 className="cd-section-title" id="recent-saves-title">最近存档</h2>
-              <button
-                type="button"
-                className="cd-text-action"
-                onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
-              >
-                全部 {saves.length} 个
-              </button>
-            </div>
-            {saves.length === 0 ? (
-              <p className="cd-empty" style={{ margin: 0 }}>还没有本地存档，进入游戏创建世界后会显示在这里。</p>
-            ) : (
-              <div className="cd-rows">
-                {saves.slice(0, 3).map((s) => {
-                  const mode = formatGameMode(s.gameType, s.hardcore);
-                  const canQuickPlay = supportsQuickPlayWorld(selected.minecraftVersion);
-                  return (
-                    <div className="cd-row" key={s.saveName}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        {s.iconDataUrl && (
-                          <img src={s.iconDataUrl} alt="" className="cd-cover-avatar cd-cover-avatar--sm" />
-                        )}
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                            <span className="cd-cell-title truncate">{s.levelName || s.saveName}</span>
-                            {mode && <Badge tone={s.hardcore ? 'negative' : 'neutral'}>{mode}</Badge>}
-                          </div>
-                          <div className="cd-cell-sub num">
-                            {formatLastPlayed(s.lastModified || s.lastPlayed)} · {formatBytes(s.sizeBytes)}
-                          </div>
-                        </div>
-                      </div>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
-                        {canQuickPlay && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={starting || isRunning || blocked}
-                            onClick={() => void handleLaunch({ worldName: s.folderName || s.saveName, worldLabel: s.levelName || s.saveName })}
-                          >
-                            进世界
-                          </Button>
-                        )}
-                        <button
-                          type="button"
-                          className="cd-text-action"
-                          onClick={() => onOpenInstanceDetail(selected.versionId, 'saves')}
-                        >
-                          管理
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
         </div>
       </div>
     </div>

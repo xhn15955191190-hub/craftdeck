@@ -164,7 +164,7 @@ export function Sidebar({
                 onClick={onOpenVoiceDrawer}
                 title={`语音房 ${voiceSnapshot.roomCode} · 点击展开`}
               >
-                <span className={`cd-dot ${voiceSnapshot.speaking ? 'cd-dot--accent' : voiceSnapshot.status === 'error' ? 'cd-dot--negative' : ''}`} />
+                <span className={`cd-dot ${voiceSnapshot.speaking ? 'cd-dot--accent cd-dot--pulse' : voiceSnapshot.status === 'error' ? 'cd-dot--negative' : ''}`} />
                 <span style={{ minWidth: 0, flex: 1 }}>
                   <span className="truncate" style={{ display: 'block', fontSize: 12, fontWeight: 600 }}>
                     {voiceSnapshot.roomCode || '语音房'}

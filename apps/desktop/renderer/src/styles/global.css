@@ -35,6 +35,104 @@ select {
   color: inherit;
 }
 
+/* ---------- Minimal macOS-grade scrollbars (pure WebKit in Electron, zero arrows) ---------- */
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  transition: background-color var(--dur-fast) ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---------- Tactile motion keyframes ---------- */
+
+@keyframes cd-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cd-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes cd-drawer-in {
+  from {
+    opacity: 0.72;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes cd-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cd-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes cd-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 var(--accent-ring);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -216,7 +314,7 @@ select {
   align-items: center;
   gap: 10px;
   height: 36px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -225,12 +323,24 @@ select {
   white-space: nowrap;
   flex: none;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform 90ms ease;
+}
+
+.cd-nav-item svg {
+  transition: transform var(--dur-fast) var(--ease-out-expo), color var(--dur-fast) ease;
 }
 
 .cd-nav-item:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.cd-nav-item:hover svg {
+  transform: scale(1.06);
+}
+
+.cd-nav-item:active {
+  transform: scale(0.985);
 }
 
 .cd-nav-item.is-active {
@@ -297,22 +407,26 @@ select {
   gap: 9px;
   width: 100%;
   padding: 7px 10px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--radius-control);
   background: transparent;
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform 90ms ease;
 }
 
 .cd-side-inst:hover {
   background: var(--hover);
 }
 
+.cd-side-inst:active {
+  transform: scale(0.988);
+}
+
 .cd-side-inst.is-selected {
   background: var(--surface);
-  border: 1px solid var(--border);
-  padding: 6px 9px;
+  border-color: var(--border);
+  box-shadow: var(--shadow-xs);
 }
 
 .cd-side-inst-name {
@@ -353,12 +467,18 @@ select {
   font-weight: 500;
   font-size: 13px;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), var(--shadow-xs);
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, box-shadow var(--dur-med) var(--ease-out-expo), transform 90ms ease;
 }
 
 .cd-side-launch:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--shadow-accent-hover);
+}
+
+.cd-side-launch:active {
+  transform: scale(0.98);
 }
 
 .cd-side-launch.is-running {
@@ -424,6 +544,7 @@ select {
   border: 1px solid var(--border);
   border-radius: var(--radius-sheet);
   background: var(--surface);
+  box-shadow: var(--shadow-sheet);
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -431,9 +552,10 @@ select {
 .cd-view {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 22px;
   padding: var(--pad);
   min-width: 0;
+  animation: cd-view-in 190ms var(--ease-out-expo) both;
 }
 
 .cd-title-row {
@@ -471,9 +593,9 @@ select {
 h1.cd-title {
   margin: 0;
   font-size: var(--fs-title);
-  line-height: 28px;
+  line-height: 32px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.025em;
 }
 
 .cd-subline {
@@ -590,19 +712,22 @@ h2.cd-section-title {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  box-shadow: var(--shadow-xs);
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, box-shadow var(--dur-med) var(--ease-out-expo), transform 90ms ease, color var(--dur-fast) ease;
 }
 
 .cd-btn:hover:not(:disabled) {
   background: var(--hover);
+  border-color: var(--control);
 }
 
 .cd-btn:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: scale(0.98);
 }
 
 .cd-btn:disabled {
   color: var(--faint);
+  box-shadow: none;
   cursor: not-allowed;
 }
 
@@ -610,22 +735,25 @@ h2.cd-section-title {
   border-color: var(--primary);
   background: var(--primary);
   color: var(--primary-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--shadow-xs);
 }
 
 .cd-btn--primary:hover:not(:disabled) {
-  background: var(--primary);
-  opacity: 0.88;
+  border-color: var(--primary-hover);
+  background: var(--primary-hover);
 }
 
 .cd-btn--accent {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-ink);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--shadow-xs);
 }
 
 .cd-btn--accent:hover:not(:disabled) {
   border-color: var(--accent-hover);
   background: var(--accent-hover);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), var(--shadow-accent-hover);
 }
 
 .cd-btn--primary:disabled,
@@ -643,6 +771,7 @@ h2.cd-section-title {
 .cd-btn--ghost {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
 }
 
 .cd-btn--sm {
@@ -746,6 +875,21 @@ h2.cd-section-title {
   color: var(--muted);
   cursor: pointer;
   white-space: nowrap;
+  transition: color var(--dur-fast) ease;
+}
+
+.cd-tab::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleX(0);
+  opacity: 0;
+  transition: transform var(--dur-med) var(--ease-out-expo), opacity var(--dur-fast) ease;
 }
 
 .cd-tab:hover {
@@ -758,13 +902,8 @@ h2.cd-section-title {
 }
 
 .cd-tab.is-active::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--accent);
+  transform: scaleX(1);
+  opacity: 1;
 }
 
 .cd-tab-count {
@@ -774,26 +913,37 @@ h2.cd-section-title {
   font-variant-numeric: tabular-nums;
 }
 
-/* Segmented control */
+/* Segmented control — always wraps its options snugly, never stretches full-width */
 .cd-segment {
   display: inline-flex;
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
   padding: 3px;
   gap: 2px;
   border-radius: var(--radius-control);
-  background: var(--raised);
+  background: var(--chrome);
   border: 1px solid var(--border);
 }
 
 .cd-segment button {
   height: 28px;
   padding: 0 12px;
-  border: 0;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 90ms ease;
+}
+
+.cd-segment button:hover:not(.is-active) {
+  color: var(--text);
+}
+
+.cd-segment button:active {
+  transform: scale(0.975);
 }
 
 .cd-segment button.is-active {
@@ -801,20 +951,21 @@ h2.cd-section-title {
   color: var(--text);
   font-weight: 500;
   border-color: var(--border);
+  box-shadow: var(--shadow-xs);
 }
 
-/* Switch: near-black when on */
+/* Switch: crisp Apple spring feel */
 .cd-switch {
   position: relative;
   flex: none;
-  width: 34px;
+  width: 36px;
   height: 20px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--control);
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color var(--dur-med) var(--ease-out-expo);
 }
 
 .cd-switch.is-on {
@@ -829,11 +980,20 @@ h2.cd-section-title {
   height: 16px;
   border-radius: 50%;
   background: var(--surface);
-  transition: transform 140ms ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transition: transform var(--dur-med) var(--ease-spring), width var(--dur-fast) ease;
+}
+
+.cd-switch:active:not(:disabled) .cd-switch-knob {
+  width: 19px;
 }
 
 .cd-switch.is-on .cd-switch-knob {
-  transform: translateX(14px);
+  transform: translateX(16px);
+}
+
+.cd-switch.is-on:active:not(:disabled) .cd-switch-knob {
+  transform: translateX(13px);
 }
 
 .cd-switch:disabled {
@@ -890,6 +1050,10 @@ h2.cd-section-title {
 
 .cd-dot--negative {
   background: var(--negative);
+}
+
+.cd-dot--pulse {
+  animation: cd-pulse-ring 1.6s var(--ease-out-expo) infinite;
 }
 
 /* ---------- Tables & rows ---------- */
@@ -996,8 +1160,9 @@ h2.cd-section-title {
 
 .cd-empty {
   padding: 14px 16px;
-  border: 1px dashed var(--control);
+  border: 1px dashed var(--border);
   border-radius: var(--radius-control);
+  background: var(--raised);
   color: var(--muted);
 }
 
@@ -1095,20 +1260,23 @@ h2.cd-section-title {
   z-index: 40;
   display: flex;
   justify-content: flex-end;
-  background: rgba(17, 19, 24, 0.24);
+  background: rgba(15, 17, 24, 0.24);
+  animation: cd-fade-in 180ms ease both;
 }
 
 .cd-drawer {
-  width: 380px;
+  width: 396px;
   max-width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
   padding: 24px;
   overflow-y: auto;
+  border-left: 1px solid var(--border);
   background: var(--surface);
   box-shadow: var(--shadow-float); /* overlay taste-skill-ignore */
+  animation: cd-drawer-in 260ms var(--ease-out-expo) both;
 }
 
 .cd-toast {
@@ -1118,11 +1286,14 @@ h2.cd-section-title {
   z-index: 50;
   transform: translateX(-50%);
   max-width: 560px;
-  padding: 10px 16px;
-  border-radius: var(--radius-control);
+  padding: 10px 18px;
+  border-radius: var(--radius-pill);
   background: var(--primary);
   color: var(--primary-ink);
+  font-size: 13px;
+  font-weight: 500;
   box-shadow: var(--shadow-float); /* overlay taste-skill-ignore */
+  animation: cd-toast-in 220ms var(--ease-out-expo) both;
 }
 
 .cd-loading {
@@ -1343,7 +1514,8 @@ h2.cd-section-title {
   padding: 22px 24px;
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
-  background: var(--raised);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
 }
 
 .cd-cockpit-main {
@@ -1364,14 +1536,21 @@ h2.cd-section-title {
   flex: none;
   width: 52px;
   height: 52px;
-  border-radius: var(--radius-panel);
+  border-radius: 14px;
+  border: 1px solid var(--border);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
-  color: var(--accent-soft-ink);
+  background: var(--raised);
+  color: var(--text);
   font-weight: 600;
   font-size: 20px;
+  letter-spacing: -0.02em;
+  transition: transform var(--dur-med) var(--ease-out-expo), border-color var(--dur-fast) ease;
+}
+
+.cd-cockpit:hover .cd-cockpit-icon {
+  border-color: var(--control);
 }
 
 .cd-cockpit-actions {
@@ -1385,15 +1564,15 @@ h2.cd-section-title {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--surface);
+  border-radius: 10px;
+  background: var(--raised);
   overflow: hidden;
 }
 
 .cd-readiness-cell {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   padding: 12px 14px;
   min-width: 0;
   border: 0;
@@ -1407,10 +1586,14 @@ h2.cd-section-title {
 
 button.cd-readiness-cell {
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color var(--dur-fast) ease;
 }
 
 button.cd-readiness-cell:hover {
+  background: var(--surface);
+}
+
+button.cd-readiness-cell:active {
   background: var(--hover);
 }
 
@@ -1419,14 +1602,21 @@ button.cd-readiness-cell:hover {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 13px;
+  font-size: 12px;
+  line-height: 16px;
   color: var(--muted);
+  white-space: nowrap;
+}
+
+.cd-readiness-top > span {
+  white-space: nowrap;
+  flex: none;
 }
 
 .cd-readiness-val {
   font-size: 15px;
   font-weight: 600;
-  line-height: 22px;
+  line-height: 21px;
   color: var(--text);
 }
 
@@ -1476,15 +1666,23 @@ button.cd-readiness-cell:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
   background: var(--surface);
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, box-shadow var(--dur-med) var(--ease-out-expo), transform var(--dur-med) var(--ease-out-expo);
 }
 
 .cd-inst-card:hover {
   border-color: var(--control);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-1px);
 }
 
 .cd-inst-card.is-current {
-  border-color: var(--accent);
+  border-color: var(--control);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.cd-inst-card.is-current:hover {
+  box-shadow: var(--shadow-card-hover);
 }
 
 .cd-inst-card-head {
@@ -1534,12 +1732,18 @@ button.cd-readiness-cell:hover {
   border-radius: var(--radius-panel);
   background: var(--surface);
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, box-shadow var(--dur-med) var(--ease-out-expo), transform var(--dur-med) var(--ease-out-expo);
 }
 
 .cd-res-card:hover {
   border-color: var(--control);
-  background: var(--raised);
+  background: var(--surface);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-1px);
+}
+
+.cd-res-card:active {
+  transform: translateY(0);
 }
 
 .cd-res-desc {
@@ -1572,25 +1776,31 @@ button.cd-readiness-cell:hover {
 .cd-loader-tile {
   height: 36px;
   padding: 0 10px;
-  border: 1px solid var(--control);
+  border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--muted);
   font-weight: 500;
   font-size: 13px;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform 90ms ease;
 }
 
 .cd-loader-tile:hover {
   background: var(--hover);
+  border-color: var(--control);
   color: var(--text);
+}
+
+.cd-loader-tile:active {
+  transform: scale(0.98);
 }
 
 .cd-loader-tile.is-active {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-soft-ink);
+  box-shadow: var(--shadow-xs);
 }
 
 .cd-detail-layout {
@@ -1627,12 +1837,27 @@ button.cd-readiness-cell:hover {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform 90ms ease;
+}
+
+.cd-tool-btn svg {
+  color: var(--muted);
+  transition: color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out-expo);
 }
 
 .cd-tool-btn:hover {
-  background: var(--hover);
+  background: var(--surface);
   border-color: var(--control);
+  box-shadow: var(--shadow-xs);
+}
+
+.cd-tool-btn:hover svg {
+  color: var(--text);
+  transform: scale(1.06);
+}
+
+.cd-tool-btn:active {
+  transform: scale(0.98);
 }
 
 @media (max-width: 980px) {
@@ -1981,17 +2206,18 @@ button.cd-readiness-cell:hover {
   align-items: flex-start;
   justify-content: center;
   padding-top: 12vh;
-  background: rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(2px);
+  background: rgba(15, 17, 24, 0.28);
+  animation: cd-fade-in 150ms ease both;
 }
 
 .cd-cmd-panel {
   width: min(560px, calc(100vw - 32px));
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--surface);
-  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.18);
+  box-shadow: var(--shadow-float);
   overflow: hidden;
+  animation: cd-pop-in 190ms var(--ease-out-expo) both;
 }
 
 .cd-cmd-head {
@@ -2241,18 +2467,20 @@ button.cd-readiness-cell:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(17, 19, 24, 0.36);
+  background: rgba(15, 17, 24, 0.34);
+  animation: cd-fade-in 150ms ease both;
 }
 
 .cd-modal {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 20px;
-  border-radius: 12px;
+  padding: 22px;
+  border-radius: 14px;
   border: 1px solid var(--border);
   background: var(--surface);
   box-shadow: var(--shadow-float); /* overlay taste-skill-ignore */
+  animation: cd-pop-in 200ms var(--ease-out-expo) both;
 }
 
 /* ---------- Built-In Voice Room ---------- */
@@ -2275,22 +2503,49 @@ button.cd-readiness-cell:hover {
 .cd-voice-entry {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid transparent;
   border-radius: var(--radius-control);
-  background: var(--surface);
-  color: var(--text);
+  background: transparent;
+  color: var(--muted);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform 90ms ease;
 }
 
 .cd-voice-entry:hover {
   background: var(--hover);
+  color: var(--text);
+}
+
+.cd-voice-entry:active {
+  transform: scale(0.985);
+}
+
+.cd-voice-adv-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.cd-voice-adv-toggle:hover {
+  background: var(--raised);
+  color: var(--text);
   border-color: var(--control);
 }
 
@@ -2356,7 +2611,11 @@ button.cd-readiness-cell:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
-    transition: none !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

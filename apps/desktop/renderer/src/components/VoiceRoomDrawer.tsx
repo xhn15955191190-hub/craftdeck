@@ -158,7 +158,7 @@ export function VoiceRoomDrawer({
           <section className="cd-panel cd-panel--well" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <label className="cd-field">
               <span>语音房间码（可填任意 6 位码或当前联机邀请码）</span>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 8 }}>
                 <input
                   className="cd-input code"
                   placeholder="输入房间码，留空自动生成"
@@ -169,7 +169,12 @@ export function VoiceRoomDrawer({
                     if (e.key === 'Enter') void handleCreateOrJoin();
                   }}
                 />
-                <Button size="sm" variant="ghost" disabled={connecting} onClick={() => setRoomInput(generateShortVoiceRoomCode())}>
+                <Button
+                  variant="secondary"
+                  style={{ height: 38, flex: 'none' }}
+                  disabled={connecting}
+                  onClick={() => setRoomInput(generateShortVoiceRoomCode())}
+                >
                   随机
                 </Button>
               </div>
@@ -256,7 +261,7 @@ export function VoiceRoomDrawer({
               <div className="cd-rows">
                 <div className="cd-row" style={{ minHeight: 44 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <span className={`cd-dot ${snapshot.muted ? 'cd-dot--negative' : snapshot.speaking ? 'cd-dot--accent' : ''}`} />
+                    <span className={`cd-dot ${snapshot.muted ? 'cd-dot--negative' : snapshot.speaking ? 'cd-dot--accent cd-dot--pulse' : ''}`} />
                     <span className="cd-cell-title truncate">{displayName}（我）</span>
                     {snapshot.speaking && !snapshot.muted && <Badge tone="accent">说话中</Badge>}
                   </div>
@@ -398,15 +403,16 @@ export function VoiceRoomDrawer({
           </>
         )}
 
-        <section style={{ borderTop: '1px solid var(--border)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <section style={{ paddingTop: 4, display: 'flex', flexDirection: 'column', gap: 10 }}>
           <button
             type="button"
-            className="cd-text-action"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--muted)', alignSelf: 'flex-start' }}
+            className="cd-voice-adv-toggle"
             onClick={() => setAdvancedOpen((v) => !v)}
           >
-            <SlidersHorizontal size={13} />
-            <span>{advancedOpen ? '收起高级网络设置' : '高级网络设置（自建 Cloudflare 免费信令 / TURN 穿透）'}</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <SlidersHorizontal size={13} />
+              <span>{advancedOpen ? '收起高级网络设置' : '高级网络设置（自建 Cloudflare 免费信令 / TURN 穿透）'}</span>
+            </span>
           </button>
           {advancedOpen && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
