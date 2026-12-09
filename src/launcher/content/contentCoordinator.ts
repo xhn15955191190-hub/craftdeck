@@ -339,6 +339,7 @@ export class ContentCoordinator {
         await stageLocalContentFile({ file: item.file, localPath: manual.localPath, target: staged, signal });
       } else {
         await downloadContentFile({ file: item.file, target: staged, fetcher: this.options.fetch, signal,
+          cacheDir: path.join(this.options.stateDirectory, 'content-cache'),
           onBytes: bytes => { this.snapshot.downloadedBytes += bytes; } });
       }
       const old = previous.find(entry => sameInstallScope(entry, request.provider, item.version.projectId, request.kind, request.worldName));

@@ -1379,5 +1379,69 @@ describe('CraftDeck core architecture & decoupling', () => {
     }) as unknown as typeof fetch;
     expect(await fetchContentJson(flakyApi, 'https://api.modrinth.com/v2/tag/loader')).toEqual({ ok: true });
     expect(apiCalls).toBe(2);
+
+    // 12. Multi-segment parallel HTTP Range download (>= 1.5 MiB) + instant verified SHA-1 local cache hit
+    const bigBuf = Buffer.alloc(2 * 1024 * 1024);
+    for (let i = 0; i < bigBuf.length; i += 1) bigBuf[i] = (i * 31 + 7) & 0xff;
+    const bigSha1 = createHash('sha1').update(bigBuf).digest('hex');
+    const seenRanges: string[] = [];
+    let droppedSeg2Once = false;
+    const rangeFetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const range = (init?.headers as Record<string, string> | undefined)?.Range ?? '';
+      seenRanges.push(range);
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+      if (!m) return new Response(bigBuf, { status: 200, headers: { 'content-length': String(bigBuf.length) } });
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      if (start > 0 && !droppedSeg2Once) {
+        droppedSeg2Once = true;
+        throw new Error('simulated transient segment reset');
+      }
+      const slice = bigBuf.subarray(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          'content-length': String(slice.length),
+          'content-range': `bytes ${start}-${end}/${bigBuf.length}`
+        }
+      });
+    }) as unknown as typeof fetch;
+
+    const cacheDir = path.join(tmp, 'content-cache');
+    const bigTarget1 = path.join(modsDir, 'big-mod-1.jar');
+    await downloadContentFile({
+      file: {
+        name: 'big-mod-1.jar',
+        url: 'https://github.com/demo/mods/releases/download/v1/big-mod-1.jar',
+        size: bigBuf.length,
+        hashes: { sha1: bigSha1 },
+        primary: true
+      },
+      target: bigTarget1,
+      cacheDir,
+      fetcher: rangeFetcher,
+      signal: new AbortController().signal
+    });
+    expect(seenRanges.length).toBeGreaterThanOrEqual(5); // 4 segments + 1 segment retry
+    expect(Buffer.compare(await fs.readFile(bigTarget1), bigBuf)).toBe(0);
+
+    // Second download with same SHA-1 hits local verified cache with ZERO network requests!
+    const zeroNetFetcher = vi.fn(async () => { throw new Error('Should not hit network on cache hit'); }) as unknown as typeof fetch;
+    const bigTarget2 = path.join(modsDir, 'big-mod-2.jar');
+    await downloadContentFile({
+      file: {
+        name: 'big-mod-2.jar',
+        url: 'https://github.com/demo/mods/releases/download/v1/big-mod-2.jar',
+        size: bigBuf.length,
+        hashes: { sha1: bigSha1 },
+        primary: true
+      },
+      target: bigTarget2,
+      cacheDir,
+      fetcher: zeroNetFetcher,
+      signal: new AbortController().signal
+    });
+    expect(zeroNetFetcher).not.toHaveBeenCalled();
+    expect(Buffer.compare(await fs.readFile(bigTarget2), bigBuf)).toBe(0);
   });
 });

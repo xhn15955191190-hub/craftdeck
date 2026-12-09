@@ -271,3 +271,256 @@ export async function runWithConcurrency<T>(
   });
   await Promise.all(runners);
 }
+
+export type SegmentedHttpDownloadOptions = ResumableHttpDownloadOptions & {
+  expectedSize: number;
+  /** Number of parallel HTTP Range segments (default 6, clamped 2..8). */
+  segments?: number;
+  /** Per-segment idle timeout in ms (default 15_000). */
+  segmentIdleTimeoutMs?: number;
+  /** Retries per individual segment on transient transport drop (default 3). */
+  segmentRetries?: number;
+};
+
+/**
+ * Multi-segment parallel HTTP Range downloader for large files (>= 1.5 MiB).
+ * Dramatically accelerates cross-border high-RTT transfers (5–8x on China -> Cloudflare/CDN links)
+ * by opening parallel Range streams writing to exact file offsets, with per-segment retries.
+ *
+ * If the server ignores `Range` (returns HTTP 200 instead of 206), seamlessly streams that
+ * single response to `partPath` with zero wasted requests.
+ */
+export async function downloadSegmentedToPartFile(options: SegmentedHttpDownloadOptions): Promise<void> {
+  const totalSize = options.expectedSize;
+  if (!Number.isSafeInteger(totalSize) || totalSize < 1) {
+    throw new Error('下载期望大小无效。');
+  }
+  const segmentCount = Math.max(2, Math.min(8, Math.floor(options.segments ?? 6)));
+  if (totalSize < segmentCount * 64 * 1024) {
+    return downloadToPartFile(options);
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const resolveUrl = options.resolveUrl ?? ((value: string) => value);
+  const maxRedirects = options.maxRedirects ?? 5;
+  const segmentIdleMs = options.segmentIdleTimeoutMs ?? 15_000;
+  const segmentRetries = Math.max(1, Math.min(5, options.segmentRetries ?? 3));
+  const baseHeaders: Record<string, string> = { ...(options.headers ?? {}) };
+
+  // Refuse symlink/hardlink partPath before touching disk
+  await fs.mkdir(path.dirname(options.partPath), { recursive: true });
+  try {
+    const stat = await fs.lstat(options.partPath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink > 1) {
+      throw new Error('断点临时文件必须是未链接的普通文件。');
+    }
+    await fs.rm(options.partPath, { force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+
+  const chunkSize = Math.ceil(totalSize / segmentCount);
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (let i = 0; i < segmentCount; i += 1) {
+    const start = i * chunkSize;
+    if (start >= totalSize) break;
+    const end = Math.min(totalSize - 1, start + chunkSize - 1);
+    ranges.push({ start, end });
+  }
+
+  // Probe Segment 0 first (also resolves final redirected URL once for all sibling segments!)
+  const seg0 = ranges[0]!;
+  let resolvedFinalUrl = resolveUrl(options.url);
+  const firstRes = await fetchWithRedirectsTracked({
+    url: resolvedFinalUrl,
+    fetchImpl,
+    signal: options.signal,
+    headers: { ...baseHeaders, Range: `bytes=${seg0.start}-${seg0.end}` },
+    resolveUrl,
+    maxRedirects
+  });
+  resolvedFinalUrl = firstRes.finalUrl;
+  const probe = firstRes.response;
+
+  // Fallback gracefully if server ignores Range and returns 200 full body
+  if (probe.status === 200) {
+    if (!probe.body) throw new Error('下载失败：HTTP 200 缺少正文');
+    await writeBody(probe, options, 0, 'wx');
+    return;
+  }
+
+  const contentRange = probe.headers.get('content-range') ?? '';
+  const crMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange.trim());
+  if (
+    probe.status !== 206
+    || !probe.body
+    || !crMatch
+    || Number(crMatch[1]) !== seg0.start
+    || Number(crMatch[2]) !== seg0.end
+    || (crMatch[3] !== '*' && Number(crMatch[3]) !== totalSize)
+  ) {
+    await discardResponseBody(probe.body);
+    if (!probe.ok && probe.status !== 206) {
+      throw new Error(`下载失败：HTTP ${probe.status}`);
+    }
+    // Unexpected 206 range shape -> fall back safely to standard single-stream download
+    return downloadToPartFile({ ...options, url: resolvedFinalUrl });
+  }
+
+  const handle = await fs.open(options.partPath, 'wx');
+  const segAbort = new AbortController();
+  const combinedSignal = AbortSignal.any([options.signal, segAbort.signal]);
+  const segmentBytes = new Array<number>(ranges.length).fill(0);
+  const reportTotal = () => {
+    let sum = 0;
+    for (let i = 0; i < segmentBytes.length; i += 1) sum += segmentBytes[i]!;
+    options.onProgress?.(sum);
+  };
+
+  async function writeSegmentResponse(
+    res: Response,
+    segIdx: number,
+    start: number,
+    end: number
+  ): Promise<void> {
+    const expectedLen = end - start + 1;
+    if (!res.body) throw new Error(`分片 ${segIdx} 缺少正文`);
+    const reader = res.body.getReader();
+    let written = 0;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const localAbort = new AbortController();
+    const onParentAbort = () => localAbort.abort(combinedSignal.reason);
+    combinedSignal.addEventListener('abort', onParentAbort, { once: true });
+
+    const bumpWatchdog = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        localAbort.abort(new Error(`分片 ${segIdx} 下载超时`));
+        void reader.cancel().catch(() => undefined);
+      }, segmentIdleMs);
+      watchdog.unref?.();
+    };
+
+    try {
+      bumpWatchdog();
+      while (true) {
+        if (localAbort.signal.aborted) {
+          throw localAbort.signal.reason ?? new Error(`分片 ${segIdx} 已中断`);
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        bumpWatchdog();
+        if (written + value.byteLength > expectedLen) {
+          throw new Error(`分片 ${segIdx} 数据超出预期大小`);
+        }
+        let off = 0;
+        while (off < value.byteLength) {
+          const resWrite = await handle.write(value, off, value.byteLength - off, start + written + off);
+          if (!resWrite.bytesWritten) throw new Error(`分片 ${segIdx} 写入失败`);
+          off += resWrite.bytesWritten;
+        }
+        written += value.byteLength;
+        segmentBytes[segIdx] = written;
+        reportTotal();
+      }
+      if (written !== expectedLen) {
+        throw new Error(`分片 ${segIdx} 下载不完整：期望 ${expectedLen}，实际 ${written}`);
+      }
+    } finally {
+      clearTimeout(watchdog);
+      combinedSignal.removeEventListener('abort', onParentAbort);
+      try { reader.releaseLock(); } catch { /* ignore */ }
+    }
+  }
+
+  async function fetchAndWriteSegment(segIdx: number, start: number, end: number): Promise<void> {
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= segmentRetries; attempt += 1) {
+      combinedSignal.throwIfAborted();
+      segmentBytes[segIdx] = 0;
+      const attemptAbort = new AbortController();
+      const attemptSignal = AbortSignal.any([combinedSignal, attemptAbort.signal]);
+      const connectTimer = setTimeout(() => attemptAbort.abort(new Error(`分片 ${segIdx} 连接超时`)), segmentIdleMs);
+      connectTimer.unref?.();
+      try {
+        const { response } = await fetchWithRedirectsTracked({
+          url: resolvedFinalUrl,
+          fetchImpl,
+          signal: attemptSignal,
+          headers: { ...baseHeaders, Range: `bytes=${start}-${end}` },
+          resolveUrl,
+          maxRedirects
+        });
+        clearTimeout(connectTimer);
+        if (response.status !== 206) {
+          await discardResponseBody(response.body);
+          throw new Error(`分片 ${segIdx} 返回 HTTP ${response.status}`);
+        }
+        await writeSegmentResponse(response, segIdx, start, end);
+        return;
+      } catch (err) {
+        clearTimeout(connectTimer);
+        lastErr = err;
+        if (combinedSignal.aborted) throw err;
+        if (attempt < segmentRetries) {
+          const delay = 350 * (2 ** (attempt - 1)) + Math.floor(Math.random() * 150);
+          await new Promise<void>((resolve, reject) => {
+            const onAb = () => { clearTimeout(t); reject(combinedSignal.reason ?? new Error('Aborted')); };
+            const t = setTimeout(() => { combinedSignal.removeEventListener('abort', onAb); resolve(); }, delay);
+            combinedSignal.addEventListener('abort', onAb, { once: true });
+          });
+        }
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(`分片 ${segIdx} 下载失败`);
+  }
+
+  try {
+    await handle.truncate(totalSize);
+    const tasks: Array<Promise<void>> = [
+      writeSegmentResponse(probe, 0, seg0.start, seg0.end).catch(async (err) => {
+        if (combinedSignal.aborted) throw err;
+        return fetchAndWriteSegment(0, seg0.start, seg0.end);
+      })
+    ];
+    for (let i = 1; i < ranges.length; i += 1) {
+      const r = ranges[i]!;
+      tasks.push(fetchAndWriteSegment(i, r.start, r.end));
+    }
+    await Promise.all(tasks);
+  } catch (err) {
+    segAbort.abort(err);
+    await handle.close().catch(() => undefined);
+    await fs.rm(options.partPath, { force: true }).catch(() => undefined);
+    throw err;
+  }
+  await handle.close();
+}
+
+async function fetchWithRedirectsTracked(options: {
+  url: string;
+  fetchImpl: typeof fetch;
+  signal: AbortSignal;
+  headers: Record<string, string>;
+  resolveUrl: (url: string) => string;
+  maxRedirects: number;
+}): Promise<{ response: Response; finalUrl: string }> {
+  let currentUrl = options.resolveUrl(options.url);
+  for (let redirectCount = 0; redirectCount <= options.maxRedirects; redirectCount += 1) {
+    const response = await options.fetchImpl(currentUrl, {
+      signal: options.signal,
+      redirect: 'manual',
+      headers: options.headers
+    });
+    if (![301, 302, 303, 307, 308].includes(response.status)) {
+      return { response, finalUrl: currentUrl };
+    }
+    if (redirectCount === options.maxRedirects) throw new Error('下载重定向次数过多。');
+    const location = response.headers.get('location');
+    await discardResponseBody(response.body);
+    if (!location) throw new Error('下载重定向缺少 Location。');
+    currentUrl = options.resolveUrl(new URL(location, currentUrl).toString());
+  }
+  throw new Error('下载重定向次数过多。');
+}

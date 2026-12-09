@@ -2,8 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isNonSymlinkRealpathEquivalent } from '../pathSecurity.js';
-import { downloadToPartFile } from '../resumableHttpDownload.js';
+import { downloadSegmentedToPartFile, downloadToPartFile } from '../resumableHttpDownload.js';
 import { createReadStream } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import type { ContentFile } from '../../desktop/launcherContentSchemas.js';
 import { getMcimFileRateLimiter, mcimContentFileUrl } from './contentFileMirror.js';
 import { resolveMcimTestBase } from './contentMcimTestBase.js';
@@ -79,7 +80,6 @@ async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -188,8 +188,77 @@ export async function resolveContentTarget(root: string, relative: string, creat
 export async function hashContentFile(file: string, algorithm: 'sha256' | 'sha1' | 'sha512' | 'md5' = 'sha256'): Promise<string> {
   const hash = createHash(algorithm); for await (const chunk of createReadStream(file)) hash.update(chunk); return hash.digest('hex');
 }
+const SEGMENTED_MIN_BYTES = 1_572_864; // 1.5 MiB: engage multi-segment HTTP Range acceleration
+let mcimPassthroughUntil = 0;
+
+function normalizeOfficialContentUrls(officialUrl: string): string[] {
+  const urls: string[] = [];
+  try {
+    const parsed = new URL(officialUrl);
+    const host = parsed.hostname.toLowerCase();
+    // CurseForge retired edge.forgecdn.net on many files; mediafilez.forgecdn.net serves HTTP 206 reliably.
+    if ((host === 'edge.forgecdn.net' || host === 'media.forgecdn.net') && parsed.pathname.startsWith('/files/')) {
+      const preferred = new URL(officialUrl);
+      preferred.hostname = 'mediafilez.forgecdn.net';
+      urls.push(preferred.toString());
+    }
+  } catch { /* ignore */ }
+  if (!urls.includes(officialUrl)) urls.push(officialUrl);
+  return urls;
+}
+
+async function tryRestoreFromContentCache(
+  cacheDir: string | undefined,
+  sha1: string | undefined,
+  knownSize: number | undefined,
+  target: string
+): Promise<number | null> {
+  if (!cacheDir || !sha1 || !/^[a-f\d]{40}$/i.test(sha1)) return null;
+  const key = sha1.toLowerCase();
+  const cachedPath = path.join(cacheDir, key.slice(0, 2), key);
+  try {
+    const stat = await fs.lstat(cachedPath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1) return null;
+    if (knownSize !== undefined && stat.size !== knownSize) return null;
+    const actualSha1 = await hashContentFile(cachedPath, 'sha1');
+    if (actualSha1 !== key) {
+      await fs.rm(cachedPath, { force: true }).catch(() => undefined);
+      return null;
+    }
+    await fs.copyFile(cachedPath, target);
+    return stat.size;
+  } catch {
+    return null;
+  }
+}
+
+async function storeInContentCache(
+  cacheDir: string | undefined,
+  sha1: string | undefined,
+  sourcePath: string
+): Promise<void> {
+  if (!cacheDir || !sha1 || !/^[a-f\d]{40}$/i.test(sha1)) return;
+  const key = sha1.toLowerCase();
+  const bucketDir = path.join(cacheDir, key.slice(0, 2));
+  const cachedPath = path.join(bucketDir, key);
+  try {
+    await fs.mkdir(bucketDir, { recursive: true });
+    try {
+      const existing = await fs.lstat(cachedPath);
+      if (existing.isFile() && !existing.isSymbolicLink() && existing.size > 0) return;
+    } catch { /* not cached yet */ }
+    const tmp = `${cachedPath}.${randomUUID()}.tmp`;
+    await fs.copyFile(sourcePath, tmp);
+    await fs.rename(tmp, cachedPath).catch(async () => {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+    });
+  } catch {
+    /* best-effort cache */
+  }
+}
+
 /** Stages an exact file. No target is promoted until its caller commits the operation. */
-export async function downloadContentFile(options: { file: ContentFile; target: string; fetcher?: typeof fetch; signal: AbortSignal; onBytes?: (bytes: number) => void; idleTimeoutMs?: number; trustedOrigins?: Iterable<string> }): Promise<void> {
+export async function downloadContentFile(options: { file: ContentFile; target: string; fetcher?: typeof fetch; signal: AbortSignal; onBytes?: (bytes: number) => void; idleTimeoutMs?: number; trustedOrigins?: Iterable<string>; cacheDir?: string }): Promise<void> {
   const { file, signal } = options;
   signal.throwIfAborted();
   if (!file.url) throw new ContentError('content_distribution_disabled', '作者未开放该文件的第三方下载，请使用项目页面提供的方式获取。');
@@ -205,6 +274,17 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
   if (!hashes.length) throw new ContentError('content_hash_missing', '资源服务没有提供可验证的文件哈希。');
   await fs.mkdir(path.dirname(options.target), { recursive: true });
   await assertRegularDirectory(path.dirname(options.target));
+
+  // Fast-path: instant verified local SHA-1 content cache hit (0 ms, skips network on retries/shared mods!)
+  const sha1Hash = typeof file.hashes.sha1 === 'string' && /^[a-f\d]{40}$/i.test(file.hashes.sha1)
+    ? file.hashes.sha1.toLowerCase()
+    : undefined;
+  const cachedBytes = await tryRestoreFromContentCache(options.cacheDir, sha1Hash, hasKnownSize ? knownSize : undefined, options.target);
+  if (cachedBytes !== null) {
+    options.onBytes?.(cachedBytes);
+    return;
+  }
+
   const downloadRoot = path.join(path.dirname(options.target), '.companion-download');
   const stagingDir = path.join(downloadRoot, path.basename(options.target));
   await assertContentStagingAncestorsSafe(path.dirname(options.target), stagingDir);
@@ -213,9 +293,11 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
   const temporary = path.join(stagingDir, 'download.part');
   await assertContentPartSafe(temporary);
 
-  const officialUrl = file.url;
-  const mirrorUrl = mcimContentFileUrl(officialUrl);
-  const candidates = mirrorUrl ? [mirrorUrl, officialUrl] : [officialUrl];
+  const officialUrls = normalizeOfficialContentUrls(file.url);
+  const mirrorCandidate = mcimContentFileUrl(file.url);
+  const skipMcimPassthrough = !resolveMcimTestBase() && !options.fetcher && Date.now() < mcimPassthroughUntil;
+  const mirrorUrl = mirrorCandidate && !skipMcimPassthrough ? mirrorCandidate : undefined;
+  const candidates = mirrorUrl ? [mirrorUrl, ...officialUrls] : officialUrls;
   let lastError: unknown;
   let promoted = false;
   let reportedBytes = 0;
@@ -255,10 +337,12 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
             trustedOrigins: options.trustedOrigins,
             onProgressTotal: emitProgress,
             idleTimeoutMs: options.idleTimeoutMs ?? (isMirror ? 15_000 : 25_000),
-            isMirror
+            isMirror,
+            allowSegmented: attempt === 1
           });
           await fs.rename(temporary, options.target);
           promoted = true;
+          await storeInContentCache(options.cacheDir, sha1Hash, options.target);
           return;
         } catch (error) {
           if (signal.aborted || isContentAbortError(error)) {
@@ -382,6 +466,7 @@ async function downloadContentFileAttempt(options: {
   idleTimeoutMs?: number;
   isMirror: boolean;
   trustedOrigins?: Iterable<string>;
+  allowSegmented?: boolean;
 }): Promise<void> {
   const { file, signal, temporary, knownSize } = options;
   const transport = new AbortController();
@@ -397,19 +482,51 @@ async function downloadContentFileAttempt(options: {
   const fetcher = wrapContentDownloadFetcher(options.fetcher, options.isMirror);
   try {
     refreshWatchdog();
-    await downloadToPartFile({
-      url: options.url,
-      partPath: temporary,
-      ...(knownSize !== undefined ? { expectedSize: knownSize } : { maxBytes: 4 * 1024 ** 3 }),
-      signal: downloadSignal,
-      fetchImpl: fetcher,
-      headers: { 'User-Agent': CONTENT_USER_AGENT },
-      resolveUrl: (value) => safeContentUrl(value, false, options.trustedOrigins).toString(),
-      onProgress: (downloaded) => {
-        refreshWatchdog();
-        options.onProgressTotal?.(downloaded);
-      }
-    });
+    // Use multi-segment parallel HTTP Range acceleration for large files (>= 1.5 MiB) on fresh attempts!
+    let hasExistingPart = false;
+    try {
+      const st = await fs.lstat(temporary);
+      hasExistingPart = st.isFile() && st.size > 0;
+    } catch { /* no existing part */ }
+    const useSegmented = Boolean(
+      options.allowSegmented
+      && !hasExistingPart
+      && knownSize !== undefined
+      && knownSize >= SEGMENTED_MIN_BYTES
+    );
+    if (useSegmented && knownSize !== undefined) {
+      const segments = knownSize >= 8 * 1024 * 1024 ? 8 : 4;
+      await downloadSegmentedToPartFile({
+        url: options.url,
+        partPath: temporary,
+        expectedSize: knownSize,
+        segments,
+        segmentIdleTimeoutMs: Math.min(idleTimeoutMs, 15_000),
+        segmentRetries: 3,
+        signal: downloadSignal,
+        fetchImpl: fetcher,
+        headers: { 'User-Agent': CONTENT_USER_AGENT },
+        resolveUrl: (value) => safeContentUrl(value, false, options.trustedOrigins).toString(),
+        onProgress: (downloaded) => {
+          refreshWatchdog();
+          options.onProgressTotal?.(downloaded);
+        }
+      });
+    } else {
+      await downloadToPartFile({
+        url: options.url,
+        partPath: temporary,
+        ...(knownSize !== undefined ? { expectedSize: knownSize } : { maxBytes: 4 * 1024 ** 3 }),
+        signal: downloadSignal,
+        fetchImpl: fetcher,
+        headers: { 'User-Agent': CONTENT_USER_AGENT },
+        resolveUrl: (value) => safeContentUrl(value, false, options.trustedOrigins).toString(),
+        onProgress: (downloaded) => {
+          refreshWatchdog();
+          options.onProgressTotal?.(downloaded);
+        }
+      });
+    }
     clearTimeout(watchdog);
     watchdog = undefined;
     if (downloadSignal.aborted && transport.signal.reason === timeout) {
@@ -460,6 +577,19 @@ function wrapContentDownloadFetcher(fetcher: typeof fetch, isMirror: boolean): t
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const response = await fetcher(input, init);
     if (!isMirror) return response;
+    // Detect when mod.mcimirror.top is just 302-redirecting back to official overseas CDN
+    // so subsequent modpack files skip the extra TLS+302 hop for 10 minutes.
+    if (
+      !resolveMcimTestBase()
+      && [301, 302, 303, 307, 308].includes(response.status)
+      && typeof input === 'string'
+      && input.includes('mod.mcimirror.top')
+    ) {
+      const loc = response.headers.get('location') ?? '';
+      if (loc.includes('cdn.modrinth.com') || loc.includes('forgecdn.net')) {
+        mcimPassthroughUntil = Date.now() + 10 * 60_000;
+      }
+    }
     if (response.status === 429) {
       const rate = new ContentError('content_rate_limited', '资源服务请求过于频繁，请稍后重试。') as ContentError & { retryAfter?: string | null };
       rate.retryAfter = response.headers.get('retry-after');

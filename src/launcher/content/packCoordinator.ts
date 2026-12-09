@@ -16,8 +16,14 @@ import { parseLauncherInstanceId } from '../launcherInstanceSchemas.js';
 import { runWithConcurrency } from '../resumableHttpDownload.js';
 import { prefetchMcef } from './mcefPrefetch.js';
 
-const PACK_METADATA_CONCURRENCY = 8;
-const PACK_DOWNLOAD_CONCURRENCY = 8;
+const PACK_METADATA_CONCURRENCY = 12;
+const PACK_DOWNLOAD_CONCURRENCY = 16;
+
+function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  if (bytesPerSec >= 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+}
 
 export const packImportRequestSchema = z.object({ archivePath: z.string().min(1).max(2048), minecraftRoot: z.string().min(1).max(2048),
   instanceId: z.string().min(1).max(200), javaPath: z.string().min(1).max(2048).optional(), includeOptional: z.boolean().default(false),
@@ -93,7 +99,9 @@ export class PackCoordinator {
       await assertRegularDirectory(directory);
       const archivePath = await resolveContentTarget(directory, `${this.snapshot.runId}${file.name.toLowerCase().endsWith('.mrpack') ? '.mrpack' : '.zip'}`, true);
       this.snapshot.message = '正在下载整合包清单';
+      const contentCacheDir = path.join(this.options.stateDirectory, 'content-cache');
       await downloadContentFile({ file, target: archivePath, fetcher: this.options.fetch, signal,
+        cacheDir: contentCacheDir,
         onBytes: bytes => { this.snapshot.downloadedBytes += bytes; } });
       await this.install({ ...request, archivePath }, signal, { type: request.provider, projectId: request.projectId, versionId: request.versionId });
     }, 'pack-remote', request);
@@ -224,17 +232,28 @@ export class PackCoordinator {
       const staging = path.join(gameDir, '.companion-pack-staging', this.snapshot.runId!); await fs.mkdir(staging, { recursive: true });
       const finalFiles = new Map<string, string>(); this.snapshot.total = downloads.length + pack.overrides.length;
 
-      // Parallel bounded worker pool (8x) with serialized throttled progress persistence.
+      // Parallel bounded worker pool (16x) with multi-segment Range on large files,
+      // verified local SHA-1 content cache, live MB/s readout, and serialized throttled persistence.
+      const contentCacheDir = path.join(this.options.stateDirectory, 'content-cache');
       const dlAbort = new AbortController();
       const dlSignal = AbortSignal.any([signal, dlAbort.signal]);
       let firstDownloadError: unknown;
       let persistChain: Promise<void> = Promise.resolve();
       let lastPersistedAt = 0;
+      const dlStartedAt = Date.now();
+      let dlBytes = 0;
       const schedulePersist = (force = false) => {
         const now = Date.now();
         if (!force && now - lastPersistedAt < 500) return;
         lastPersistedAt = now;
         persistChain = persistChain.then(() => this.persist().catch(() => undefined));
+      };
+      const formatPackMsg = (fileName: string) => {
+        const elapsedSec = Math.max(0.25, (Date.now() - dlStartedAt) / 1000);
+        const speed = dlBytes > 0 ? formatSpeed(dlBytes / elapsedSec) : '';
+        return speed
+          ? `正在下载模组 (${this.snapshot.completed}/${downloads.length} · ${speed}) · ${fileName}`
+          : `正在下载模组 (${this.snapshot.completed}/${downloads.length}) · ${fileName}`;
       };
 
       // Pre-create staging parent folders sequentially to avoid concurrent mkdir/assert races.
@@ -250,7 +269,7 @@ export class PackCoordinator {
           try {
             dlSignal.throwIfAborted();
             const target = resolvedTargets[idx]!;
-            this.snapshot.message = `正在下载模组 (${this.snapshot.completed}/${downloads.length}) · ${item.file.name}`;
+            this.snapshot.message = formatPackMsg(item.file.name);
             if (!item.file.url) {
               const manual = findManualFile(request.manualFiles, item.file.name);
               if (!manual) throw new ContentError('pack_manual_files_required', `缺少手动下载文件：${item.file.name}`);
@@ -265,7 +284,11 @@ export class PackCoordinator {
                     fetcher: this.options.fetch,
                     signal: dlSignal,
                     trustedOrigins: item.trustedOrigins,
-                    onBytes: bytes => { this.snapshot.downloadedBytes += bytes; }
+                    cacheDir: contentCacheDir,
+                    onBytes: bytes => {
+                      dlBytes += bytes;
+                      this.snapshot.downloadedBytes += bytes;
+                    }
                   });
                   lastError = undefined;
                   break;
@@ -281,7 +304,7 @@ export class PackCoordinator {
             }
             finalFiles.set(item.path.toLowerCase(), item.path);
             this.snapshot.completed += 1;
-            this.snapshot.message = `正在下载模组 (${this.snapshot.completed}/${downloads.length}) · ${item.file.name}`;
+            this.snapshot.message = formatPackMsg(item.file.name);
             schedulePersist(false);
           } catch (error) {
             if (!firstDownloadError) {
