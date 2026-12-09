@@ -4,7 +4,8 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { redactSensitiveText } from '../src/desktop/appConfig.js';
 import { isNonSymlinkRealpathEquivalent } from '../src/launcher/pathSecurity.js';
-import { assertRegularDirectory } from '../src/launcher/content/contentHttp.js';
+import { assertRegularDirectory, downloadContentFile, fetchContentJson } from '../src/launcher/content/contentHttp.js';
+import { createHash } from 'node:crypto';
 import { readBackupArchiveEntries, writeZipArchive } from '../src/desktop/backupService.js';
 import { resolveStableLauncherPath } from '../src/desktop/launcherShortcutMigration.js';
 import { ContentProviderClient } from '../src/launcher/content/contentProviders.js';
@@ -1286,5 +1287,97 @@ describe('CraftDeck core architecture & decoupling', () => {
     await fs.symlink(regularReal, junctionLink, process.platform === 'win32' ? 'junction' : 'dir');
     expect(await isNonSymlinkRealpathEquivalent(junctionLink, regularReal)).toBe(false);
     await expect(assertRegularDirectory(junctionLink)).rejects.toThrow('常规目录');
+
+    // 11. Modpack download resilience: automatic retry + HTTP Range resume + concurrency-safe staging
+    const modsDir = path.join(tmp, 'mods-parallel');
+    await fs.mkdir(modsDir, { recursive: true });
+    const fullPayload = Buffer.from('PK\x03\x04' + 'craftdeck-mod-payload-'.repeat(64));
+    const fullSha1 = createHash('sha1').update(fullPayload).digest('hex');
+    let resumeCalls = 0;
+    let sawRangeHeader = false;
+    const flakyFetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      // Mirror returns 404 -> immediate fallback to official CDN
+      if (url.includes('mod.mcimirror.top')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      resumeCalls += 1;
+      const range = (init?.headers as Record<string, string> | undefined)?.Range;
+      if (resumeCalls === 1) {
+        // First attempt flushes 100 bytes to disk, then drops the socket mid-stream
+        const half = fullPayload.subarray(0, 100);
+        let sent = false;
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(half);
+              return;
+            }
+            await new Promise((r) => setTimeout(r, 25));
+            controller.error(new Error('socket hang up'));
+          }
+        }), { status: 200, headers: { 'content-length': String(fullPayload.length) } });
+      }
+      if (range === 'bytes=100-') {
+        sawRangeHeader = true;
+        const rest = fullPayload.subarray(100);
+        return new Response(rest, {
+          status: 206,
+          headers: {
+            'content-length': String(rest.length),
+            'content-range': `bytes 100-${fullPayload.length - 1}/${fullPayload.length}`
+          }
+        });
+      }
+      return new Response(fullPayload, { status: 200, headers: { 'content-length': String(fullPayload.length) } });
+    }) as unknown as typeof fetch;
+
+    const resumeTarget = path.join(modsDir, 'resumed-mod.jar');
+    await downloadContentFile({
+      file: {
+        name: 'resumed-mod.jar',
+        url: 'https://cdn.modrinth.com/data/test/versions/1/resumed-mod.jar',
+        size: fullPayload.length,
+        hashes: { sha1: fullSha1 },
+        primary: true
+      },
+      target: resumeTarget,
+      fetcher: flakyFetcher,
+      signal: new AbortController().signal
+    });
+    expect(sawRangeHeader).toBe(true);
+    expect(Buffer.compare(await fs.readFile(resumeTarget), fullPayload)).toBe(0);
+
+    // 4 concurrent downloads into the exact same directory must not clobber each other's staging dirs
+    const parallelFetcher = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return new Response(fullPayload, { status: 200, headers: { 'content-length': String(fullPayload.length) } });
+    }) as unknown as typeof fetch;
+    await Promise.all([0, 1, 2, 3].map((i) => downloadContentFile({
+      file: {
+        name: `mod-${i}.jar`,
+        url: `https://github.com/demo/mods/releases/download/v1/mod-${i}.jar`,
+        size: fullPayload.length,
+        hashes: { sha1: fullSha1 },
+        primary: true
+      },
+      target: path.join(modsDir, `mod-${i}.jar`),
+      fetcher: parallelFetcher,
+      signal: new AbortController().signal
+    })));
+    for (const i of [0, 1, 2, 3]) {
+      expect(Buffer.compare(await fs.readFile(path.join(modsDir, `mod-${i}.jar`)), fullPayload)).toBe(0);
+    }
+
+    // fetchContentJson retries transient 502 and succeeds
+    let apiCalls = 0;
+    const flakyApi = vi.fn(async () => {
+      apiCalls += 1;
+      if (apiCalls === 1) return new Response('Bad Gateway', { status: 502 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+    expect(await fetchContentJson(flakyApi, 'https://api.modrinth.com/v2/tag/loader')).toEqual({ ok: true });
+    expect(apiCalls).toBe(2);
   });
 });

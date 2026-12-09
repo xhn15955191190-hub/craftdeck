@@ -68,25 +68,70 @@ export function safeHmclFileApi(value: string): URL {
   // Reject empty host quirks and require a concrete origin for overrides downloads.
   return url;
 }
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function fetchContentJson(fetcher: typeof fetch, url: string, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<unknown> {
-  try {
   safeContentUrl(url, true);
-  const response = await fetcher(url, { headers: { 'User-Agent': CONTENT_USER_AGENT, Accept: 'application/json', ...headers },
-    signal: AbortSignal.any([AbortSignal.timeout(25000), ...(signal ? [signal] : [])]), redirect: 'error' });
-  if (response.status === 429) throw new ContentError('content_rate_limited', '资源服务请求过于频繁，请稍后重试。');
-  if (response.status === 401 || response.status === 403) throw new ContentError('content_provider_denied', '资源服务尚未授权，或作者未开放第三方分发。');
-  if (!response.ok || !response.body) throw new ContentError('content_provider_unavailable', '资源服务暂时不可用，请稍后重试。');
-  const chunks: Uint8Array[] = []; let size = 0;
-  for await (const chunk of response.body) { size += chunk.byteLength; if (size > 8 * 1024 * 1024) throw new ContentError('content_response_oversized', '资源目录响应超过限制。'); chunks.push(chunk); }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw new ContentError('content_response_invalid', '资源服务返回了无法识别的数据。'); }
-  } catch (error) {
-    if (error instanceof ContentError) throw error;
-    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
-      throw new DOMException('The operation was aborted.', 'AbortError');
+  const maxAttempts = 3;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      signal?.throwIfAborted();
+      const response = await fetcher(url, {
+        headers: { 'User-Agent': CONTENT_USER_AGENT, Accept: 'application/json', ...headers },
+        signal: AbortSignal.any([AbortSignal.timeout(20_000), ...(signal ? [signal] : [])]),
+        redirect: 'error'
+      });
+      if (response.status === 429) throw new ContentError('content_rate_limited', '资源服务请求过于频繁，请稍后重试。');
+      if (response.status === 401 || response.status === 403) throw new ContentError('content_provider_denied', '资源服务尚未授权，或作者未开放第三方分发。');
+      if (!response.ok || !response.body) {
+        if (response.status >= 500 && attempt < maxAttempts) {
+          await response.body?.cancel?.().catch(() => undefined);
+          await sleepAbortable(350 * attempt, signal);
+          continue;
+        }
+        throw new ContentError('content_provider_unavailable', '资源服务暂时不可用，请稍后重试。');
+      }
+      const chunks: Uint8Array[] = []; let size = 0;
+      for await (const chunk of response.body) { size += chunk.byteLength; if (size > 8 * 1024 * 1024) throw new ContentError('content_response_oversized', '资源目录响应超过限制。'); chunks.push(chunk); }
+      try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch { throw new ContentError('content_response_invalid', '资源服务返回了无法识别的数据。'); }
+    } catch (error) {
+      if (signal?.aborted || isContentAbortError(error)) {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }
+      if (error instanceof ContentError) {
+        if (error.code === 'content_provider_unavailable' && attempt < maxAttempts) {
+          lastError = error;
+          await sleepAbortable(350 * attempt, signal);
+          continue;
+        }
+        throw error;
+      }
+      lastError = error;
+      if (attempt < maxAttempts) {
+        await sleepAbortable(350 * attempt, signal);
+        continue;
+      }
+      throw new ContentError('content_provider_unavailable', '资源服务暂时不可用，请稍后重试。');
     }
-    throw new ContentError('content_provider_unavailable', '资源服务暂时不可用，请稍后重试。');
   }
+  if (lastError instanceof ContentError) throw lastError;
+  throw new ContentError('content_provider_unavailable', '资源服务暂时不可用，请稍后重试。');
 }
 /** POST variant for provider APIs that take a JSON body (e.g. hash lookups). */
 export async function fetchContentJsonPost(fetcher: typeof fetch, url: string, body: unknown, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<unknown> {
@@ -160,7 +205,8 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
   if (!hashes.length) throw new ContentError('content_hash_missing', '资源服务没有提供可验证的文件哈希。');
   await fs.mkdir(path.dirname(options.target), { recursive: true });
   await assertRegularDirectory(path.dirname(options.target));
-  const stagingDir = path.join(path.dirname(options.target), '.companion-download', path.basename(options.target));
+  const downloadRoot = path.join(path.dirname(options.target), '.companion-download');
+  const stagingDir = path.join(downloadRoot, path.basename(options.target));
   await assertContentStagingAncestorsSafe(path.dirname(options.target), stagingDir);
   await fs.mkdir(stagingDir, { recursive: true });
   await assertRegularDirectory(stagingDir);
@@ -172,54 +218,84 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
   const candidates = mirrorUrl ? [mirrorUrl, officialUrl] : [officialUrl];
   let lastError: unknown;
   let promoted = false;
+  let reportedBytes = 0;
+  const emitProgress = (downloaded: number) => {
+    if (downloaded > reportedBytes) {
+      const delta = downloaded - reportedBytes;
+      reportedBytes = downloaded;
+      options.onBytes?.(delta);
+    }
+  };
 
   try {
     for (let index = 0; index < candidates.length; index++) {
       const url = candidates[index]!;
       const isMirror = Boolean(mirrorUrl && url === mirrorUrl);
-      signal.throwIfAborted();
-      try {
-        if (isMirror) {
-          const readiness = await waitMcimFileCooldown(signal);
-          if (readiness === 'bypass') continue;
-        }
-        await downloadContentFileAttempt({
-          url,
-          temporary,
-          file,
-          knownSize: hasKnownSize ? knownSize : undefined,
-          hashes,
-          signal,
-          fetcher: options.fetcher ?? fetch,
-          trustedOrigins: options.trustedOrigins,
-          onBytes: options.onBytes,
-          idleTimeoutMs: options.idleTimeoutMs,
-          isMirror
-        });
-        await fs.rename(temporary, options.target);
-        promoted = true;
-        return;
-      } catch (error) {
-        if (signal.aborted || isContentAbortError(error)) {
-          throw new DOMException('The operation was aborted.', 'AbortError');
-        }
-        lastError = error;
+      const maxAttempts = isMirror ? 2 : 4;
+      // Never reuse a partial file across different hosts (mirror vs official CDN).
+      if (index > 0) {
         await fs.rm(temporary, { force: true }).catch(() => undefined);
-        if (isMirror && error instanceof ContentError && error.code === 'content_rate_limited') {
-          // 429 on mirror: record cooldown so subsequent files bypass the mirror,
-          // and fall through to official CDN immediately without blocking 30-60s.
-          const limiter = getMcimFileRateLimiter();
-          const retryAfter = (error as ContentError & { retryAfter?: string | null }).retryAfter;
-          limiter.note429(retryAfter ?? undefined, 'auto');
-          if (index + 1 < candidates.length) continue;
-          await waitMcimFileCooldown(signal);
-          continue;
+      }
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        signal.throwIfAborted();
+        try {
+          if (isMirror) {
+            const readiness = await waitMcimFileCooldown(signal);
+            if (readiness === 'bypass') break;
+          }
+          await downloadContentFileAttempt({
+            url,
+            temporary,
+            file,
+            knownSize: hasKnownSize ? knownSize : undefined,
+            hashes,
+            signal,
+            fetcher: options.fetcher ?? fetch,
+            trustedOrigins: options.trustedOrigins,
+            onProgressTotal: emitProgress,
+            idleTimeoutMs: options.idleTimeoutMs ?? (isMirror ? 15_000 : 25_000),
+            isMirror
+          });
+          await fs.rename(temporary, options.target);
+          promoted = true;
+          return;
+        } catch (error) {
+          if (signal.aborted || isContentAbortError(error)) {
+            throw new DOMException('The operation was aborted.', 'AbortError');
+          }
+          lastError = error;
+
+          // Keep `.part` for HTTP Range resume on transient transport drops/timeouts;
+          // wipe `.part` on hash/size mismatch or 404.
+          const keepPart = isTransientResumeError(error);
+          if (!keepPart) {
+            await fs.rm(temporary, { force: true }).catch(() => undefined);
+          }
+
+          if (isMirror && error instanceof ContentError && error.code === 'content_rate_limited') {
+            const limiter = getMcimFileRateLimiter();
+            const retryAfter = (error as ContentError & { retryAfter?: string | null }).retryAfter;
+            limiter.note429(retryAfter ?? undefined, 'auto');
+            if (index + 1 < candidates.length) break;
+            await waitMcimFileCooldown(signal);
+            continue;
+          }
+          if (isMirror && error instanceof ContentError && error.code === 'content_not_found' && index + 1 < candidates.length) {
+            // File missing on mirror: immediately fall back to official CDN.
+            break;
+          }
+          if (isRecoverableContentDownloadError(error) && attempt < maxAttempts) {
+            const backoffMs = Math.min(3_500, 400 * (2 ** (attempt - 1)) + Math.floor(Math.random() * 180));
+            await sleepAbortable(backoffMs, signal);
+            continue;
+          }
+          if (isMirror && isRecoverableContentDownloadError(error) && index + 1 < candidates.length) {
+            break;
+          }
+          if (error instanceof ContentError) throw error;
+          throw new ContentError('content_download_failed', '资源文件暂时无法下载。');
         }
-        if (isMirror && isRecoverableContentDownloadError(error) && index + 1 < candidates.length) {
-          continue;
-        }
-        if (error instanceof ContentError) throw error;
-        throw new ContentError('content_download_failed', '资源文件暂时无法下载。');
       }
     }
     if (lastError instanceof ContentError) throw lastError;
@@ -228,7 +304,10 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
     if (!promoted) {
       await fs.rm(temporary, { force: true }).catch(() => undefined);
     }
-    await fs.rm(path.join(path.dirname(options.target), '.companion-download'), { recursive: true, force: true }).catch(() => undefined);
+    // Concurrency-safe cleanup: remove only THIS file's staging folder, and remove the shared
+    // `.companion-download` directory only when empty so sibling concurrent workers stay intact.
+    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    await fs.rmdir(downloadRoot).catch(() => undefined);
   }
 }
 
@@ -270,6 +349,15 @@ function isContentAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
+function isTransientResumeError(error: unknown): boolean {
+  if (!(error instanceof ContentError)) {
+    return error instanceof Error;
+  }
+  return error.code === 'content_download_failed'
+    || error.code === 'content_download_timeout'
+    || error.code === 'content_provider_unavailable';
+}
+
 function isRecoverableContentDownloadError(error: unknown): boolean {
   if (!(error instanceof ContentError)) {
     return error instanceof Error; // network / HTTP errors from resumable download
@@ -290,7 +378,7 @@ async function downloadContentFileAttempt(options: {
   hashes: Array<[string, string | undefined]>;
   signal: AbortSignal;
   fetcher: typeof fetch;
-  onBytes?: (bytes: number) => void;
+  onProgressTotal?: (downloadedBytes: number) => void;
   idleTimeoutMs?: number;
   isMirror: boolean;
   trustedOrigins?: Iterable<string>;
@@ -299,14 +387,13 @@ async function downloadContentFileAttempt(options: {
   const transport = new AbortController();
   const downloadSignal = AbortSignal.any([signal, transport.signal]);
   const timeout = new ContentError('content_download_timeout', '资源下载长时间没有响应，请检查网络后重试。');
-  const idleTimeoutMs = options.idleTimeoutMs ?? 30_000;
+  const idleTimeoutMs = options.idleTimeoutMs ?? 25_000;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   const refreshWatchdog = () => {
     clearTimeout(watchdog);
     watchdog = setTimeout(() => transport.abort(timeout), idleTimeoutMs);
     watchdog.unref();
   };
-  let lastProgress = 0;
   const fetcher = wrapContentDownloadFetcher(options.fetcher, options.isMirror);
   try {
     refreshWatchdog();
@@ -320,9 +407,7 @@ async function downloadContentFileAttempt(options: {
       resolveUrl: (value) => safeContentUrl(value, false, options.trustedOrigins).toString(),
       onProgress: (downloaded) => {
         refreshWatchdog();
-        const delta = Math.max(0, downloaded - lastProgress);
-        lastProgress = downloaded;
-        if (delta) options.onBytes?.(delta);
+        options.onProgressTotal?.(downloaded);
       }
     });
     clearTimeout(watchdog);

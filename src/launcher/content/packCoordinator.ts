@@ -13,7 +13,11 @@ import { openPackArchive } from './packArchive.js';
 import { writeJson } from './contentCoordinator.js';
 import { ContentTaskStore, restoreTaskSnapshot } from './contentTaskStore.js';
 import { parseLauncherInstanceId } from '../launcherInstanceSchemas.js';
+import { runWithConcurrency } from '../resumableHttpDownload.js';
 import { prefetchMcef } from './mcefPrefetch.js';
+
+const PACK_METADATA_CONCURRENCY = 8;
+const PACK_DOWNLOAD_CONCURRENCY = 8;
 
 export const packImportRequestSchema = z.object({ archivePath: z.string().min(1).max(2048), minecraftRoot: z.string().min(1).max(2048),
   instanceId: z.string().min(1).max(200), javaPath: z.string().min(1).max(2048).optional(), includeOptional: z.boolean().default(false),
@@ -121,39 +125,66 @@ export class PackCoordinator {
     const pack = await openPackArchive(request.archivePath);
     try {
       const downloads = pack.downloads.filter(file => !file.optional || request.includeOptional);
-      // Resolve the whole declared CurseForge file set before installing a game.
+      // Resolve the whole declared CurseForge file set in parallel (8x) before installing a game.
       // A denied essential file cannot leave a supposedly complete modpack.
+      const curseRefs = pack.curseFiles.filter(file => !file.optional || request.includeOptional);
       const pendingManual: import("./contentManualFiles.js").ContentManualDownload[] = [];
-      for (const reference of pack.curseFiles.filter(file => !file.optional || request.includeOptional)) {
+      if (curseRefs.length > 0) {
+        const resolvedCurse = new Array<(typeof downloads)[number] | undefined>(curseRefs.length);
+        const resolvedManual = new Array<import("./contentManualFiles.js").ContentManualDownload | undefined>(curseRefs.length);
+        const metaAbort = new AbortController();
+        const metaSignal = AbortSignal.any([signal, metaAbort.signal]);
+        let resolvedCount = 0;
+        let metaError: unknown;
+        await runWithConcurrency(
+          curseRefs,
+          PACK_METADATA_CONCURRENCY,
+          async (reference, idx) => {
+            try {
+              metaSignal.throwIfAborted();
+              const version = await this.provider.version('curseforge', reference.projectId, reference.fileId, metaSignal);
+              const file = version.files.find(item => item.primary) ?? version.files[0]!;
+              let folder = 'mods';
+              if (!file.name.toLowerCase().endsWith('.jar')) {
+                const kind = await this.provider.projectKind('curseforge', reference.projectId, metaSignal);
+                if (!file.name.toLowerCase().endsWith('.zip') || !['resourcepack', 'shader'].includes(kind)) {
+                  throw new ContentError('pack_resource_type_unsupported', `${version.name} 的文件类型暂时无法自动放入正确目录。`);
+                }
+                folder = kind === 'resourcepack' ? 'resourcepacks' : 'shaderpacks';
+              }
+              const relativePath = `${folder}/${file.name}`;
+              resolvedCurse[idx] = { path: relativePath, file, optional: reference.optional };
+              if (!file.url) {
+                const manual = findManualFile(request.manualFiles, file.name);
+                if (!manual) {
+                  const website = `https://www.curseforge.com/projects/${encodeURIComponent(version.projectId)}`;
+                  resolvedManual[idx] = {
+                    fileName: file.name,
+                    relativePath,
+                    versionId: version.id,
+                    projectId: version.projectId,
+                    versionName: version.name,
+                    website,
+                    hashes: file.hashes,
+                    size: file.size
+                  };
+                }
+              }
+              resolvedCount += 1;
+              this.snapshot.message = `正在解析整合包清单 (${resolvedCount}/${curseRefs.length})`;
+            } catch (error) {
+              if (!metaError) {
+                metaError = error;
+                metaAbort.abort();
+              }
+            }
+          },
+          () => metaSignal.aborted
+        );
+        if (metaError) throw metaError;
         signal.throwIfAborted();
-        const version = await this.provider.version('curseforge', reference.projectId, reference.fileId, signal);
-        const file = version.files.find(item => item.primary) ?? version.files[0]!;
-        let folder = 'mods';
-        if (!file.name.toLowerCase().endsWith('.jar')) {
-          const kind = await this.provider.projectKind('curseforge', reference.projectId, signal);
-          if (!file.name.toLowerCase().endsWith('.zip') || !['resourcepack', 'shader'].includes(kind)) {
-            throw new ContentError('pack_resource_type_unsupported', `${version.name} 的文件类型暂时无法自动放入正确目录。`);
-          }
-          folder = kind === 'resourcepack' ? 'resourcepacks' : 'shaderpacks';
-        }
-        const relativePath = `${folder}/${file.name}`;
-        downloads.push({ path: relativePath, file, optional: reference.optional });
-        if (!file.url) {
-          const manual = findManualFile(request.manualFiles, file.name);
-          if (!manual) {
-            const website = `https://www.curseforge.com/projects/${encodeURIComponent(version.projectId)}`;
-            pendingManual.push({
-              fileName: file.name,
-              relativePath,
-              versionId: version.id,
-              projectId: version.projectId,
-              versionName: version.name,
-              website,
-              hashes: file.hashes,
-              size: file.size
-            });
-          }
-        }
+        for (const item of resolvedCurse) if (item) downloads.push(item);
+        for (const item of resolvedManual) if (item) pendingManual.push(item);
       }
       if (pendingManual.length) {
         this.snapshot.manualDownloads = pendingManual;
@@ -192,32 +223,79 @@ export class PackCoordinator {
       signal.throwIfAborted();
       const staging = path.join(gameDir, '.companion-pack-staging', this.snapshot.runId!); await fs.mkdir(staging, { recursive: true });
       const finalFiles = new Map<string, string>(); this.snapshot.total = downloads.length + pack.overrides.length;
-      for (const item of downloads) {
-        signal.throwIfAborted(); this.snapshot.message = `正在下载 ${item.file.name}`;
-        const target = await resolveContentTarget(staging, item.path, true);
-        if (!item.file.url) {
-          const manual = findManualFile(request.manualFiles, item.file.name);
-          if (!manual) throw new ContentError('pack_manual_files_required', `缺少手动下载文件：${item.file.name}`);
-          this.snapshot.message = `正在核对手动文件 ${item.file.name}`;
-          await stageLocalContentFile({ file: item.file, localPath: manual.localPath, target, signal });
-        } else {
-          let lastError: unknown;
-          for (const url of [item.file.url, ...(item.fallbackUrls ?? [])]) {
-          try { await downloadContentFile({ file: { ...item.file, url }, target, fetcher: this.options.fetch, signal,
-            trustedOrigins: item.trustedOrigins,
-            onBytes: bytes => { this.snapshot.downloadedBytes += bytes; } }); lastError = undefined; break; }
-          catch (error) {
-            lastError = error;
-            if (signal.aborted) throw error;
-            if (item.trustedOrigins?.length && error instanceof ContentError && (error.code === 'content_provider_unavailable' || error.code === 'content_url_untrusted' || error.code === 'content_download_timeout')) {
-              throw new ContentError('pack_file_api_unreachable', 'HMCL 整合包在线文件源无法访问，请检查 fileApi 地址与网络后重试。');
+
+      // Parallel bounded worker pool (8x) with serialized throttled progress persistence.
+      const dlAbort = new AbortController();
+      const dlSignal = AbortSignal.any([signal, dlAbort.signal]);
+      let firstDownloadError: unknown;
+      let persistChain: Promise<void> = Promise.resolve();
+      let lastPersistedAt = 0;
+      const schedulePersist = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastPersistedAt < 500) return;
+        lastPersistedAt = now;
+        persistChain = persistChain.then(() => this.persist().catch(() => undefined));
+      };
+
+      // Pre-create staging parent folders sequentially to avoid concurrent mkdir/assert races.
+      const resolvedTargets = new Array<string>(downloads.length);
+      for (let i = 0; i < downloads.length; i += 1) {
+        resolvedTargets[i] = await resolveContentTarget(staging, downloads[i]!.path, true);
+      }
+
+      await runWithConcurrency(
+        downloads,
+        PACK_DOWNLOAD_CONCURRENCY,
+        async (item, idx) => {
+          try {
+            dlSignal.throwIfAborted();
+            const target = resolvedTargets[idx]!;
+            this.snapshot.message = `正在下载模组 (${this.snapshot.completed}/${downloads.length}) · ${item.file.name}`;
+            if (!item.file.url) {
+              const manual = findManualFile(request.manualFiles, item.file.name);
+              if (!manual) throw new ContentError('pack_manual_files_required', `缺少手动下载文件：${item.file.name}`);
+              await stageLocalContentFile({ file: item.file, localPath: manual.localPath, target, signal: dlSignal });
+            } else {
+              let lastError: unknown;
+              for (const url of [item.file.url, ...(item.fallbackUrls ?? [])]) {
+                try {
+                  await downloadContentFile({
+                    file: { ...item.file, url },
+                    target,
+                    fetcher: this.options.fetch,
+                    signal: dlSignal,
+                    trustedOrigins: item.trustedOrigins,
+                    onBytes: bytes => { this.snapshot.downloadedBytes += bytes; }
+                  });
+                  lastError = undefined;
+                  break;
+                } catch (error) {
+                  lastError = error;
+                  if (dlSignal.aborted) throw error;
+                  if (item.trustedOrigins?.length && error instanceof ContentError && (error.code === 'content_provider_unavailable' || error.code === 'content_url_untrusted' || error.code === 'content_download_timeout')) {
+                    throw new ContentError('pack_file_api_unreachable', 'HMCL 整合包在线文件源无法访问，请检查 fileApi 地址与网络后重试。');
+                  }
+                }
+              }
+              if (lastError) throw lastError;
+            }
+            finalFiles.set(item.path.toLowerCase(), item.path);
+            this.snapshot.completed += 1;
+            this.snapshot.message = `正在下载模组 (${this.snapshot.completed}/${downloads.length}) · ${item.file.name}`;
+            schedulePersist(false);
+          } catch (error) {
+            if (!firstDownloadError) {
+              firstDownloadError = error;
+              dlAbort.abort();
             }
           }
-        }
-        if (lastError) throw lastError;
-        }
-        finalFiles.set(item.path.toLowerCase(), item.path); this.snapshot.completed++; await this.persist();
-      }
+        },
+        () => dlSignal.aborted
+      );
+      schedulePersist(true);
+      await persistChain;
+      if (firstDownloadError) throw firstDownloadError;
+      signal.throwIfAborted();
       for (const item of pack.overrides) {
         signal.throwIfAborted(); this.snapshot.message = `正在展开 ${item.path}`;
         const output = await resolveContentTarget(staging, item.path, true);
