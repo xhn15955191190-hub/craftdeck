@@ -13,6 +13,7 @@ type ProbeTarget = {
   label: string;
   role: 'game' | 'content';
   url: string;
+  method: 'HEAD' | 'GET';
 };
 
 const DEFAULT_PROBE_TARGETS: readonly ProbeTarget[] = [
@@ -20,25 +21,29 @@ const DEFAULT_PROBE_TARGETS: readonly ProbeTarget[] = [
     id: 'bmclapi',
     label: 'BMCLAPI 镜像',
     role: 'game',
-    url: 'https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json'
+    url: 'https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json',
+    method: 'HEAD'
   },
   {
     id: 'mojang',
     label: 'Mojang 官方',
     role: 'game',
-    url: 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
+    url: 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json',
+    method: 'HEAD'
   },
   {
     id: 'mcim',
     label: 'MCIM 模组镜像',
     role: 'content',
-    url: 'https://mod.mcimirror.top/modrinth/v2/tag/loader'
+    url: 'https://mod.mcimirror.top/modrinth/v2/tag/loader',
+    method: 'GET'
   },
   {
     id: 'modrinth',
     label: 'Modrinth 官方',
     role: 'content',
-    url: 'https://api.modrinth.com/v2/tag/loader'
+    url: 'https://api.modrinth.com/v2/tag/loader',
+    method: 'GET'
   }
 ];
 
@@ -47,18 +52,19 @@ export async function testDownloadSourcesLatency(options?: {
   timeoutMs?: number;
 }): Promise<DownloadSourceProbeResult[]> {
   const fetcher = options?.fetcher ?? fetch;
-  const timeoutMs = options?.timeoutMs ?? 4_500;
+  const timeoutMs = options?.timeoutMs ?? 5_000;
 
   return Promise.all(
     DEFAULT_PROBE_TARGETS.map(async (target): Promise<DownloadSourceProbeResult> => {
       const start = Date.now();
       try {
         const res = await fetcher(target.url, {
-          method: 'HEAD',
+          method: target.method,
           signal: AbortSignal.timeout(timeoutMs),
-          headers: { 'User-Agent': 'CraftDeck/0.1.0' }
+          headers: { 'User-Agent': 'CraftDeck/0.1.1' }
         });
         const latencyMs = Math.max(1, Date.now() - start);
+        await res.body?.cancel?.().catch(() => undefined);
         if (res.ok || res.status === 405) {
           return {
             id: target.id,
