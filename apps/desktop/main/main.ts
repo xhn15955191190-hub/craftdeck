@@ -38,6 +38,7 @@ import { MinecraftLauncher } from '../../../src/launcher/minecraftLauncher.js';
 import { inspectVersionDirectory } from '../../../src/launcher/minecraftScanner.js';
 import { runPreLaunchHealthCheck } from '../../../src/launcher/preLaunchHealthCheck.js';
 import { applyDesktopContentSecurityPolicyHeader } from './ipc/cspPolicy.js';
+import { applyElectronProxyConfig, createElectronNetFetch } from './electronNetFetch.js';
 import { registerFullLauncherIpc } from './ipc/fullLauncherIpc.js';
 import { registerLauncherExtrasIpc } from './ipc/launcherExtrasIpc.js';
 import { registerLauncherInstancesIpc } from './ipc/launcherInstancesIpc.js';
@@ -228,6 +229,7 @@ minecraftLauncher.on('status', (snapshot) => {
 });
 
 const defaultMinecraftRoot = path.join(userDataPath, '.minecraft');
+const electronContentFetch = createElectronNetFetch();
 const fullLauncher = new FullLauncherService({
   privateDirectory: path.join(desktopPaths.dataDir, 'launcher-private'),
   defaultMinecraftRoot,
@@ -235,6 +237,7 @@ const fullLauncher = new FullLauncherService({
   instancesPath: desktopPaths.launcherInstancesPath,
   minecraftLauncher,
   safeStorage: safeStorageAdapter,
+  contentFetch: electronContentFetch,
   isLegacyRepairActive: () =>
     Boolean(downloadManager && ['pending', 'downloading', 'verifying', 'paused'].includes(downloadManager.getSnapshot().status))
 });
@@ -378,6 +381,8 @@ function createMainIpcContext() {
     downloadSourcesPath: desktopPaths.downloadSourcesPath,
     minecraftLauncher,
     fullLauncher,
+    contentFetch: electronContentFetch,
+    applyProxySettings: applyElectronProxyConfig,
     get mainWindow() { return mainWindow; },
     get quitCleanupPromise() { return quitCleanupPromise; },
     get activeRepairPlan() { return activeRepairPlan; },
@@ -592,6 +597,8 @@ if (!app.requestSingleInstanceLock()) {
       return String(permission) === 'audioCapture';
     });
     session.defaultSession.setDevicePermissionHandler(() => false);
+    const initialSettings = await readLauncherSettings(desktopPaths.launcherSettingsPath).catch(() => undefined);
+    await applyElectronProxyConfig(initialSettings?.httpProxyUrl).catch(() => undefined);
     registerIpc();
     void fullLauncher.initialize().catch(() => undefined);
     await createMainWindow();

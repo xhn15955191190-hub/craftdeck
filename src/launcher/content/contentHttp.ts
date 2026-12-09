@@ -190,6 +190,52 @@ export async function hashContentFile(file: string, algorithm: 'sha256' | 'sha1'
 }
 const SEGMENTED_MIN_BYTES = 1_572_864; // 1.5 MiB: engage multi-segment HTTP Range acceleration
 let mcimPassthroughUntil = 0;
+const activePartialKeys = new Set<string>();
+
+/**
+ * Build an optional user-configured HTTPS reverse-proxy mirror URL for Modrinth/CurseForge files.
+ * Strictly enforces HTTPS, no embedded credentials, no query/hash, and default port 443.
+ */
+export function resolveCustomContentMirrorUrl(
+  customMirrorBase: string | undefined,
+  officialUrl: string
+): { url: string; origin: string } | undefined {
+  const trimmed = customMirrorBase?.trim();
+  if (!trimmed) return undefined;
+  let base: URL;
+  let official: URL;
+  try {
+    base = new URL(trimmed);
+    official = new URL(officialUrl);
+  } catch {
+    return undefined;
+  }
+  if (
+    base.protocol !== 'https:'
+    || !base.hostname
+    || base.username
+    || base.password
+    || base.search
+    || base.hash
+    || (base.port && base.port !== '443')
+  ) {
+    return undefined;
+  }
+  const host = official.hostname.toLowerCase();
+  const isModrinthFile = host === 'cdn.modrinth.com' && official.pathname.startsWith('/data/');
+  const isCurseForgeFile = (
+    host === 'mediafilez.forgecdn.net'
+    || host === 'media.forgecdn.net'
+    || host === 'edge.forgecdn.net'
+    || host === 'mediafiles.forgecdn.net'
+  ) && official.pathname.startsWith('/files/');
+  if (!isModrinthFile && !isCurseForgeFile) return undefined;
+  const basePath = base.pathname.replace(/\/+$/, '');
+  return {
+    url: `${base.origin}${basePath}${official.pathname}${official.search}`,
+    origin: base.origin
+  };
+}
 
 function normalizeOfficialContentUrls(officialUrl: string): string[] {
   const urls: string[] = [];
@@ -232,7 +278,7 @@ async function tryRestoreFromContentCache(
   }
 }
 
-async function storeInContentCache(
+export async function storeInContentCache(
   cacheDir: string | undefined,
   sha1: string | undefined,
   sourcePath: string
@@ -257,8 +303,25 @@ async function storeInContentCache(
   }
 }
 
+async function moveFileAcrossVolumes(sourcePath: string, targetPath: string): Promise<void> {
+  try {
+    await fs.rename(sourcePath, targetPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP') throw error;
+    await fs.copyFile(sourcePath, targetPath);
+    await fs.unlink(sourcePath).catch(() => undefined);
+  }
+}
+
+async function removePartAndCheckpoints(partPath: string): Promise<void> {
+  await fs.rm(partPath, { force: true }).catch(() => undefined);
+  await fs.rm(`${partPath}.chunks.json`, { force: true }).catch(() => undefined);
+  await fs.rm(`${partPath}.chunks.json.tmp`, { force: true }).catch(() => undefined);
+}
+
 /** Stages an exact file. No target is promoted until its caller commits the operation. */
-export async function downloadContentFile(options: { file: ContentFile; target: string; fetcher?: typeof fetch; signal: AbortSignal; onBytes?: (bytes: number) => void; idleTimeoutMs?: number; trustedOrigins?: Iterable<string>; cacheDir?: string }): Promise<void> {
+export async function downloadContentFile(options: { file: ContentFile; target: string; fetcher?: typeof fetch; signal: AbortSignal; onBytes?: (bytes: number) => void; idleTimeoutMs?: number; trustedOrigins?: Iterable<string>; cacheDir?: string; customMirrorUrl?: string }): Promise<void> {
   const { file, signal } = options;
   signal.throwIfAborted();
   if (!file.url) throw new ContentError('content_distribution_disabled', '作者未开放该文件的第三方下载，请使用项目页面提供的方式获取。');
@@ -285,21 +348,51 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
     return;
   }
 
-  const downloadRoot = path.join(path.dirname(options.target), '.companion-download');
-  const stagingDir = path.join(downloadRoot, path.basename(options.target));
-  await assertContentStagingAncestorsSafe(path.dirname(options.target), stagingDir);
+  // Use a persistent SHA-1 partial directory under cacheDir for large files (>= 1.5 MiB)
+  // so canceling or dropping a 92 MB modpack resumes from exact completed 2 MiB chunks on retry!
+  const usePersistentPartial = Boolean(
+    options.cacheDir
+    && sha1Hash
+    && hasKnownSize
+    && knownSize! >= SEGMENTED_MIN_BYTES
+    && !activePartialKeys.has(sha1Hash)
+  );
+  let downloadRoot: string;
+  let stagingDir: string;
+  if (usePersistentPartial && options.cacheDir && sha1Hash) {
+    activePartialKeys.add(sha1Hash);
+    await fs.mkdir(options.cacheDir, { recursive: true });
+    await assertRegularDirectory(options.cacheDir);
+    downloadRoot = path.join(options.cacheDir, 'partial');
+    stagingDir = path.join(downloadRoot, sha1Hash);
+    await assertContentStagingAncestorsSafe(options.cacheDir, stagingDir);
+  } else {
+    downloadRoot = path.join(path.dirname(options.target), '.companion-download');
+    stagingDir = path.join(downloadRoot, path.basename(options.target));
+    await assertContentStagingAncestorsSafe(path.dirname(options.target), stagingDir);
+  }
   await fs.mkdir(stagingDir, { recursive: true });
   await assertRegularDirectory(stagingDir);
   const temporary = path.join(stagingDir, 'download.part');
   await assertContentPartSafe(temporary);
 
   const officialUrls = normalizeOfficialContentUrls(file.url);
+  const customMirror = resolveCustomContentMirrorUrl(options.customMirrorUrl, file.url);
+  const effectiveTrustedOrigins = customMirror
+    ? [...(options.trustedOrigins ?? []), customMirror.origin]
+    : options.trustedOrigins;
   const mirrorCandidate = mcimContentFileUrl(file.url);
-  const skipMcimPassthrough = !resolveMcimTestBase() && !options.fetcher && Date.now() < mcimPassthroughUntil;
-  const mirrorUrl = mirrorCandidate && !skipMcimPassthrough ? mirrorCandidate : undefined;
-  const candidates = mirrorUrl ? [mirrorUrl, ...officialUrls] : officialUrls;
+  const skipMcimPassthrough = !resolveMcimTestBase() && Date.now() < mcimPassthroughUntil;
+  const mcimUrl = mirrorCandidate && !skipMcimPassthrough ? mirrorCandidate : undefined;
+  const candidates: string[] = [];
+  if (customMirror) candidates.push(customMirror.url);
+  if (mcimUrl && !candidates.includes(mcimUrl)) candidates.push(mcimUrl);
+  for (const u of officialUrls) {
+    if (!candidates.includes(u)) candidates.push(u);
+  }
   let lastError: unknown;
   let promoted = false;
+  let preservePartialOnExit = false;
   let reportedBytes = 0;
   const emitProgress = (downloaded: number) => {
     if (downloaded > reportedBytes) {
@@ -312,17 +405,23 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
   try {
     for (let index = 0; index < candidates.length; index++) {
       const url = candidates[index]!;
-      const isMirror = Boolean(mirrorUrl && url === mirrorUrl);
+      const isMcimMirror = Boolean(mcimUrl && url === mcimUrl);
+      const isCustomMirror = Boolean(customMirror && url === customMirror.url);
+      const isMirror = isMcimMirror || isCustomMirror;
       const maxAttempts = isMirror ? 2 : 4;
-      // Never reuse a partial file across different hosts (mirror vs official CDN).
+      // Never reuse a non-checkpointed partial file across different hosts; keep verified-size
+      // persistent `.chunks.json` resume state intact when falling back after a 404/cooldown skip.
       if (index > 0) {
-        await fs.rm(temporary, { force: true }).catch(() => undefined);
+        const hasCheckpoint = await fs.lstat(`${temporary}.chunks.json`).then(s => s.isFile()).catch(() => false);
+        if (!hasCheckpoint) {
+          await removePartAndCheckpoints(temporary);
+        }
       }
 
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         signal.throwIfAborted();
         try {
-          if (isMirror) {
+          if (isMcimMirror) {
             const readiness = await waitMcimFileCooldown(signal);
             if (readiness === 'bypass') break;
           }
@@ -334,30 +433,34 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
             hashes,
             signal,
             fetcher: options.fetcher ?? fetch,
-            trustedOrigins: options.trustedOrigins,
+            trustedOrigins: effectiveTrustedOrigins,
             onProgressTotal: emitProgress,
             idleTimeoutMs: options.idleTimeoutMs ?? (isMirror ? 15_000 : 25_000),
             isMirror,
-            allowSegmented: attempt === 1
+            isMcimMirror,
+            allowSegmented: true
           });
-          await fs.rename(temporary, options.target);
+          await moveFileAcrossVolumes(temporary, options.target);
           promoted = true;
           await storeInContentCache(options.cacheDir, sha1Hash, options.target);
           return;
         } catch (error) {
           if (signal.aborted || isContentAbortError(error)) {
+            if (usePersistentPartial) preservePartialOnExit = true;
             throw new DOMException('The operation was aborted.', 'AbortError');
           }
           lastError = error;
 
-          // Keep `.part` for HTTP Range resume on transient transport drops/timeouts;
-          // wipe `.part` on hash/size mismatch or 404.
+          // Keep `.part` + `.chunks.json` for resume on transient transport drops/timeouts;
+          // wipe them on hash/size mismatch or 404.
           const keepPart = isTransientResumeError(error);
           if (!keepPart) {
-            await fs.rm(temporary, { force: true }).catch(() => undefined);
+            await removePartAndCheckpoints(temporary);
+          } else if (usePersistentPartial) {
+            preservePartialOnExit = true;
           }
 
-          if (isMirror && error instanceof ContentError && error.code === 'content_rate_limited') {
+          if (isMcimMirror && error instanceof ContentError && error.code === 'content_rate_limited') {
             const limiter = getMcimFileRateLimiter();
             const retryAfter = (error as ContentError & { retryAfter?: string | null }).retryAfter;
             limiter.note429(retryAfter ?? undefined, 'auto');
@@ -366,7 +469,7 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
             continue;
           }
           if (isMirror && error instanceof ContentError && error.code === 'content_not_found' && index + 1 < candidates.length) {
-            // File missing on mirror: immediately fall back to official CDN.
+            // File missing on mirror: immediately fall back to next source.
             break;
           }
           if (isRecoverableContentDownloadError(error) && attempt < maxAttempts) {
@@ -385,13 +488,18 @@ export async function downloadContentFile(options: { file: ContentFile; target: 
     if (lastError instanceof ContentError) throw lastError;
     throw new ContentError('content_download_failed', '资源文件暂时无法下载。');
   } finally {
-    if (!promoted) {
-      await fs.rm(temporary, { force: true }).catch(() => undefined);
+    if (usePersistentPartial && sha1Hash) {
+      activePartialKeys.delete(sha1Hash);
     }
-    // Concurrency-safe cleanup: remove only THIS file's staging folder, and remove the shared
-    // `.companion-download` directory only when empty so sibling concurrent workers stay intact.
-    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
-    await fs.rmdir(downloadRoot).catch(() => undefined);
+    if (!promoted && !preservePartialOnExit) {
+      await removePartAndCheckpoints(temporary);
+    }
+    // Concurrency-safe cleanup: remove only THIS file's staging folder (unless preserving persistent resume),
+    // and remove the shared parent directory only when empty so sibling concurrent workers stay intact.
+    if (promoted || !preservePartialOnExit) {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      await fs.rmdir(downloadRoot).catch(() => undefined);
+    }
   }
 }
 
@@ -465,6 +573,7 @@ async function downloadContentFileAttempt(options: {
   onProgressTotal?: (downloadedBytes: number) => void;
   idleTimeoutMs?: number;
   isMirror: boolean;
+  isMcimMirror?: boolean;
   trustedOrigins?: Iterable<string>;
   allowSegmented?: boolean;
 }): Promise<void> {
@@ -479,30 +588,36 @@ async function downloadContentFileAttempt(options: {
     watchdog = setTimeout(() => transport.abort(timeout), idleTimeoutMs);
     watchdog.unref();
   };
-  const fetcher = wrapContentDownloadFetcher(options.fetcher, options.isMirror);
+  const fetcher = wrapContentDownloadFetcher(options.fetcher, options.isMirror, Boolean(options.isMcimMirror));
   try {
     refreshWatchdog();
-    // Use multi-segment parallel HTTP Range acceleration for large files (>= 1.5 MiB) on fresh attempts!
+    // Use dynamic 2 MiB work-stealing chunked Range download for large files (>= 1.5 MiB),
+    // including resuming any existing `.chunks.json` checkpoint on disk.
     let hasExistingPart = false;
+    let hasChunksCheckpoint = false;
     try {
       const st = await fs.lstat(temporary);
       hasExistingPart = st.isFile() && st.size > 0;
     } catch { /* no existing part */ }
+    try {
+      const cst = await fs.lstat(`${temporary}.chunks.json`);
+      hasChunksCheckpoint = cst.isFile() && cst.size > 0;
+    } catch { /* no checkpoint */ }
     const useSegmented = Boolean(
-      options.allowSegmented
-      && !hasExistingPart
-      && knownSize !== undefined
+      knownSize !== undefined
       && knownSize >= SEGMENTED_MIN_BYTES
+      && (hasChunksCheckpoint || (options.allowSegmented && !hasExistingPart))
     );
     if (useSegmented && knownSize !== undefined) {
-      const segments = knownSize >= 8 * 1024 * 1024 ? 8 : 4;
+      const segments = knownSize >= 8 * 1024 * 1024 ? 6 : 4;
       await downloadSegmentedToPartFile({
         url: options.url,
         partPath: temporary,
         expectedSize: knownSize,
         segments,
         segmentIdleTimeoutMs: Math.min(idleTimeoutMs, 15_000),
-        segmentRetries: 3,
+        segmentRetries: 4,
+        persistResume: true,
         signal: downloadSignal,
         fetchImpl: fetcher,
         headers: { 'User-Agent': CONTENT_USER_AGENT },
@@ -573,14 +688,15 @@ async function downloadContentFileAttempt(options: {
   }
 }
 
-function wrapContentDownloadFetcher(fetcher: typeof fetch, isMirror: boolean): typeof fetch {
+function wrapContentDownloadFetcher(fetcher: typeof fetch, isMirror: boolean, isMcimMirror: boolean): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const response = await fetcher(input, init);
     if (!isMirror) return response;
     // Detect when mod.mcimirror.top is just 302-redirecting back to official overseas CDN
     // so subsequent modpack files skip the extra TLS+302 hop for 10 minutes.
     if (
-      !resolveMcimTestBase()
+      isMcimMirror
+      && !resolveMcimTestBase()
       && [301, 302, 303, 307, 308].includes(response.status)
       && typeof input === 'string'
       && input.includes('mod.mcimirror.top')

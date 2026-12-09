@@ -70,7 +70,7 @@ export class ContentCoordinator {
   private initialization?: Promise<void>;
   private request?: ContentInstallRequest;
   private readonly store: ContentTaskStore;
-  constructor(readonly provider: ContentProviderClient, private readonly options: { stateDirectory: string; fetch?: typeof fetch }) {
+  constructor(readonly provider: ContentProviderClient, private readonly options: { stateDirectory: string; fetch?: typeof fetch; readContentMirrorUrl?: () => Promise<string | undefined> }) {
     this.store = new ContentTaskStore(options.stateDirectory);
   }
   initialize(): Promise<void> { return this.initialization ??= this.load(); }
@@ -338,8 +338,10 @@ export class ContentCoordinator {
         this.snapshot.message = `正在核对手动文件 ${item.version.name}`;
         await stageLocalContentFile({ file: item.file, localPath: manual.localPath, target: staged, signal });
       } else {
+        const customMirrorUrl = await this.options.readContentMirrorUrl?.().catch(() => undefined);
         await downloadContentFile({ file: item.file, target: staged, fetcher: this.options.fetch, signal,
           cacheDir: path.join(this.options.stateDirectory, 'content-cache'),
+          customMirrorUrl,
           onBytes: bytes => { this.snapshot.downloadedBytes += bytes; } });
       }
       const old = previous.find(entry => sameInstallScope(entry, request.provider, item.version.projectId, request.kind, request.worldName));

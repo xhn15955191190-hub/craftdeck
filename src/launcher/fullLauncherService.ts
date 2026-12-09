@@ -48,6 +48,8 @@ export class FullLauncherService {
     isLegacyRepairActive?: () => boolean;
     /** Optional install fetch (test fault injection). Defaults to global fetch. */
     installationFetch?: InstallationFetch;
+    /** Optional content/modpack fetch (Electron Chromium net.fetch in desktop runtime). */
+    contentFetch?: typeof fetch;
     /** Active test-only source fault mode (null when inert). */
     sourceFaultMode?: SourceFaultMode | null;
     /** Optional XMCL download options (may include faulting undici dispatcher). */
@@ -69,14 +71,31 @@ export class FullLauncherService {
       readAllowTemurinGithubProxies: async () => (await readLauncherSettings(this.options.launcherSettingsPath)).allowTemurinGithubProxies === true,
       resolvePreferredSource: async () => resolvePreferredSource(installationFetch)
     });
+    const readContentMirrorUrl = async (): Promise<string | undefined> => {
+      try {
+        const value = (await readLauncherSettings(this.options.launcherSettingsPath)).contentMirrorUrl?.trim();
+        return value || undefined;
+      } catch {
+        return undefined;
+      }
+    };
     this.provider = new ContentProviderClient({
+      fetch: options.contentFetch,
       readCurseForgeKey: this.integrations.readCurseForgeKey,
       mcmodCatalog: () => loadMcmodCatalog({
         cacheDirectory: path.join(options.privateDirectory, 'content', 'mcmod-catalog')
       })
     });
-    this.content = new ContentCoordinator(this.provider, { stateDirectory: path.join(options.privateDirectory, 'content') });
-    this.packs = new PackCoordinator(this.games, this.provider, { stateDirectory: path.join(options.privateDirectory, 'packs') });
+    this.content = new ContentCoordinator(this.provider, {
+      stateDirectory: path.join(options.privateDirectory, 'content'),
+      fetch: options.contentFetch,
+      readContentMirrorUrl
+    });
+    this.packs = new PackCoordinator(this.games, this.provider, {
+      stateDirectory: path.join(options.privateDirectory, 'packs'),
+      fetch: options.contentFetch,
+      readContentMirrorUrl
+    });
     this.authlib = new AuthlibInjectorProvider(path.join(options.privateDirectory, 'authlib-injector'));
   }
   initialize(): Promise<void> { return this.initialization ??= this.initializeInternal(); }

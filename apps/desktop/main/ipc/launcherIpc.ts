@@ -42,6 +42,7 @@ import type { MainIpcContext } from '../main.js';
 
 export function registerLauncherIpc(ctx: MainIpcContext): void {
   const {
+    applyProxySettings,
     broadcastStatus,
     buildRuntimeDiagnostics,
     countInstanceMods,
@@ -93,6 +94,7 @@ export function registerLauncherIpc(ctx: MainIpcContext): void {
   ipcMain.handle('launcher:settings:save', async (event, payload: LauncherSettings) => {
     requireTrustedMainWindowFrame(event);
     const saved = await fullLauncher.withAccountMutation(() => saveLauncherSettings(payload, launcherSettingsPath));
+    await applyProxySettings(saved.httpProxyUrl).catch(() => undefined);
     if (!saved.enableMultiplayer) {
       await disposeMultiplayerSession();
     }

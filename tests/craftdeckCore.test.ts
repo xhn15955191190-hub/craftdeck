@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { redactSensitiveText } from '../src/desktop/appConfig.js';
 import { isNonSymlinkRealpathEquivalent } from '../src/launcher/pathSecurity.js';
-import { assertRegularDirectory, downloadContentFile, fetchContentJson } from '../src/launcher/content/contentHttp.js';
+import { assertRegularDirectory, downloadContentFile, fetchContentJson, resolveCustomContentMirrorUrl } from '../src/launcher/content/contentHttp.js';
 import { createHash } from 'node:crypto';
 import { readBackupArchiveEntries, writeZipArchive } from '../src/desktop/backupService.js';
 import { resolveStableLauncherPath } from '../src/desktop/launcherShortcutMigration.js';
@@ -1443,5 +1443,155 @@ describe('CraftDeck core architecture & decoupling', () => {
     });
     expect(zeroNetFetcher).not.toHaveBeenCalled();
     expect(Buffer.compare(await fs.readFile(bigTarget2), bigBuf)).toBe(0);
+  });
+
+  it('persists chunked download checkpoints across cancel/retry and validates custom proxy & HTTPS mirror settings', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'craftdeck-chunk-resume-'));
+    const modsDir = path.join(tmp, 'mods');
+    const cacheDir = path.join(tmp, 'content-cache');
+    await fs.mkdir(modsDir, { recursive: true });
+
+    // 1. Persistent chunk checkpoint resume: Run 1 completes chunks 0..1 then aborts;
+    //    Run 2 skips already-completed chunks and completes with exact SHA-1 match.
+    const payload = Buffer.alloc(3 * 1024 * 1024); // 3 MiB (>= 1.5 MiB threshold -> 4 x 768 KiB chunks)
+    for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 17 + 13) & 0xff;
+    const sha1 = createHash('sha1').update(payload).digest('hex');
+
+    const run1Ranges: string[] = [];
+    const run1Abort = new AbortController();
+    let run1DeliveredChunks = 0;
+    const abortingFetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const range = (init?.headers as Record<string, string> | undefined)?.Range ?? '';
+      run1Ranges.push(range);
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+      if (!m) throw new Error('Expected Range header');
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      if (start === 0) {
+        run1DeliveredChunks += 1;
+        const slice = payload.subarray(start, end + 1);
+        return new Response(slice, {
+          status: 206,
+          headers: { 'content-length': String(slice.length), 'content-range': `bytes ${start}-${end}/${payload.length}` }
+        });
+      }
+      // Pause sibling chunks slightly so chunk 0 commits to `.chunks.json`, then abort run 1
+      await new Promise((r) => setTimeout(r, 60));
+      run1Abort.abort(new DOMException('User canceled', 'AbortError'));
+      throw new DOMException('User canceled', 'AbortError');
+    }) as unknown as typeof fetch;
+
+    const targetPath = path.join(modsDir, 'resumed-pack.mrpack');
+    await expect(downloadContentFile({
+      file: {
+        name: 'resumed-pack.mrpack',
+        url: 'https://github.com/demo/packs/releases/download/v1/resumed-pack.mrpack',
+        size: payload.length,
+        hashes: { sha1 },
+        primary: true
+      },
+      target: targetPath,
+      cacheDir,
+      fetcher: abortingFetcher,
+      signal: run1Abort.signal
+    })).rejects.toThrow();
+
+    expect(run1DeliveredChunks).toBe(1);
+    const checkpointFile = path.join(cacheDir, 'partial', sha1, 'download.part.chunks.json');
+    const savedCheckpoint = JSON.parse(await fs.readFile(checkpointFile, 'utf8')) as { totalSize: number; done: number[] };
+    expect(savedCheckpoint.totalSize).toBe(payload.length);
+    expect(savedCheckpoint.done).toContain(0);
+
+    // Run 2: resumes using `.chunks.json` and MUST NOT re-request chunk 0 (bytes=0-...)!
+    const run2Ranges: string[] = [];
+    const resumingFetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const range = (init?.headers as Record<string, string> | undefined)?.Range ?? '';
+      run2Ranges.push(range);
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+      if (!m) throw new Error('Expected Range header');
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      const slice = payload.subarray(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: { 'content-length': String(slice.length), 'content-range': `bytes ${start}-${end}/${payload.length}` }
+      });
+    }) as unknown as typeof fetch;
+
+    await downloadContentFile({
+      file: {
+        name: 'resumed-pack.mrpack',
+        url: 'https://github.com/demo/packs/releases/download/v1/resumed-pack.mrpack',
+        size: payload.length,
+        hashes: { sha1 },
+        primary: true
+      },
+      target: targetPath,
+      cacheDir,
+      fetcher: resumingFetcher,
+      signal: new AbortController().signal
+    });
+    expect(run2Ranges.some((r) => r.startsWith('bytes=0-'))).toBe(false);
+    expect(run2Ranges.length).toBeGreaterThanOrEqual(3);
+    expect(Buffer.compare(await fs.readFile(targetPath), payload)).toBe(0);
+    // Partial staging dir cleaned up after promotion
+    await expect(fs.lstat(checkpointFile)).rejects.toThrow();
+
+    // 2. Custom HTTPS content mirror routing & fallback
+    expect(resolveCustomContentMirrorUrl(
+      'https://mirror.example.com/mc',
+      'https://cdn.modrinth.com/data/abc/versions/v1/mod.jar'
+    )).toEqual({
+      url: 'https://mirror.example.com/mc/data/abc/versions/v1/mod.jar',
+      origin: 'https://mirror.example.com'
+    });
+    expect(resolveCustomContentMirrorUrl(
+      'https://mirror.example.com/',
+      'https://mediafilez.forgecdn.net/files/1234/567/mod.jar'
+    )).toEqual({
+      url: 'https://mirror.example.com/files/1234/567/mod.jar',
+      origin: 'https://mirror.example.com'
+    });
+    // Non-HTTPS or credentialed custom mirrors are rejected
+    expect(resolveCustomContentMirrorUrl('http://mirror.example.com', 'https://cdn.modrinth.com/data/a/b.jar')).toBeUndefined();
+    expect(resolveCustomContentMirrorUrl('https://u:p@mirror.example.com', 'https://cdn.modrinth.com/data/a/b.jar')).toBeUndefined();
+
+    const smallPayload = Buffer.from('custom-mirror-mod-payload');
+    const smallSha1 = createHash('sha1').update(smallPayload).digest('hex');
+    const mirrorHits: string[] = [];
+    const customMirrorFetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      mirrorHits.push(url);
+      if (url.startsWith('https://mirror.example.com/')) {
+        return new Response(smallPayload, { status: 200, headers: { 'content-length': String(smallPayload.length) } });
+      }
+      throw new Error(`Unexpected fallback url: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const mirrorTarget = path.join(modsDir, 'from-mirror.jar');
+    await downloadContentFile({
+      file: {
+        name: 'from-mirror.jar',
+        url: 'https://cdn.modrinth.com/data/proj1/versions/ver1/from-mirror.jar',
+        size: smallPayload.length,
+        hashes: { sha1: smallSha1 },
+        primary: true
+      },
+      target: mirrorTarget,
+      customMirrorUrl: 'https://mirror.example.com',
+      fetcher: customMirrorFetcher,
+      signal: new AbortController().signal
+    });
+    expect(mirrorHits[0]).toBe('https://mirror.example.com/data/proj1/versions/ver1/from-mirror.jar');
+    expect(Buffer.compare(await fs.readFile(mirrorTarget), smallPayload)).toBe(0);
+
+    // 3. Schema validation for httpProxyUrl and contentMirrorUrl
+    expect(launcherSettingsSchema.parse({ httpProxyUrl: 'http://127.0.0.1:7890' }).httpProxyUrl).toBe('http://127.0.0.1:7890');
+    expect(launcherSettingsSchema.parse({ httpProxyUrl: 'socks5://127.0.0.1:1080' }).httpProxyUrl).toBe('socks5://127.0.0.1:1080');
+    expect(launcherSettingsSchema.parse({ contentMirrorUrl: 'https://mirror.example.com' }).contentMirrorUrl).toBe('https://mirror.example.com');
+    expect(() => launcherSettingsSchema.parse({ httpProxyUrl: 'ftp://127.0.0.1:21' })).toThrow();
+    expect(() => launcherSettingsSchema.parse({ httpProxyUrl: 'http://user:pass@127.0.0.1:7890' })).toThrow();
+    expect(() => launcherSettingsSchema.parse({ contentMirrorUrl: 'http://mirror.example.com' })).toThrow();
+    expect(() => launcherSettingsSchema.parse({ contentMirrorUrl: 'https://mirror.example.com?token=1' })).toThrow();
   });
 });

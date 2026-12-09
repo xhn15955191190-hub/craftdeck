@@ -80,6 +80,8 @@ export function SettingsView({
 }) {
   const [memory, setMemory] = useState(String(settings.maxMemoryMb));
   const [extraJvmArgs, setExtraJvmArgs] = useState(settings.extraJvmArgs ?? '');
+  const [httpProxyUrl, setHttpProxyUrl] = useState(settings.httpProxyUrl ?? '');
+  const [contentMirrorUrl, setContentMirrorUrl] = useState(settings.contentMirrorUrl ?? '');
   const [group, setGroup] = useState<SettingsGroup>('all');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [msClientId, setMsClientId] = useState('');
@@ -105,6 +107,8 @@ export function SettingsView({
 
   useEffect(() => setMemory(String(settings.maxMemoryMb)), [settings.maxMemoryMb]);
   useEffect(() => setExtraJvmArgs(settings.extraJvmArgs ?? ''), [settings.extraJvmArgs]);
+  useEffect(() => setHttpProxyUrl(settings.httpProxyUrl ?? ''), [settings.httpProxyUrl]);
+  useEffect(() => setContentMirrorUrl(settings.contentMirrorUrl ?? ''), [settings.contentMirrorUrl]);
 
   useEffect(() => {
     let live = true;
@@ -688,7 +692,7 @@ export function SettingsView({
           </Section>
         )}
 
-        <Section title="下载源" description="国内网络建议保持自动，失败时会换另一个源重试。">
+        <Section title="下载源与网络" description="国内网络建议保持自动，失败时会换另一个源重试；大文件默认支持 2 MB 分片与断点续传。">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <Segment
               label="下载源"
@@ -721,6 +725,92 @@ export function SettingsView({
               ))}
             </div>
           )}
+          <div className="cd-field">
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              自定义网络代理（可选）
+              {settings.httpProxyUrl ? <Badge tone="accent">已启用</Badge> : <Badge>跟随系统</Badge>}
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="cd-input code"
+                placeholder="留空默认跟随系统代理 / 游戏加速器，如 http://127.0.0.1:7890"
+                value={httpProxyUrl}
+                onChange={(e) => setHttpProxyUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const clean = httpProxyUrl.trim();
+                    void save({ httpProxyUrl: clean }, clean ? '自定义网络代理已生效' : '已恢复跟随系统代理');
+                  }
+                }}
+              />
+              <Button
+                disabled={httpProxyUrl.trim() === (settings.httpProxyUrl ?? '').trim()}
+                onClick={() => {
+                  const clean = httpProxyUrl.trim();
+                  void save({ httpProxyUrl: clean }, clean ? '自定义网络代理已生效' : '已恢复跟随系统代理');
+                }}
+              >
+                保存
+              </Button>
+              {settings.httpProxyUrl && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setHttpProxyUrl('');
+                    void save({ httpProxyUrl: '' }, '已清除自定义代理，恢复跟随系统');
+                  }}
+                >
+                  清除
+                </Button>
+              )}
+            </div>
+            <span className="cd-field-help">
+              模组与整合包下载使用 Chromium HTTP/2+QUIC 网络栈，默认自动跟随 Windows 系统代理、PAC 与加速器；如需指定本地端口，支持 http://、https:// 或 socks5://。
+            </span>
+          </div>
+          <div className="cd-field">
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              自定义模组下载镜像（可选，仅 HTTPS）
+              {settings.contentMirrorUrl ? <Badge tone="accent">优先使用</Badge> : <Badge>默认源</Badge>}
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="cd-input code"
+                placeholder="例如 https://mirror.example.com（留空使用默认源）"
+                value={contentMirrorUrl}
+                onChange={(e) => setContentMirrorUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const clean = contentMirrorUrl.trim();
+                    void save({ contentMirrorUrl: clean }, clean ? '自定义模组镜像已保存' : '已恢复默认模组下载源');
+                  }
+                }}
+              />
+              <Button
+                disabled={contentMirrorUrl.trim() === (settings.contentMirrorUrl ?? '').trim()}
+                onClick={() => {
+                  const clean = contentMirrorUrl.trim();
+                  void save({ contentMirrorUrl: clean }, clean ? '自定义模组镜像已保存' : '已恢复默认模组下载源');
+                }}
+              >
+                保存
+              </Button>
+              {settings.contentMirrorUrl && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setContentMirrorUrl('');
+                    void save({ contentMirrorUrl: '' }, '已清除自定义模组镜像');
+                  }}
+                >
+                  清除
+                </Button>
+              )}
+            </div>
+            <span className="cd-field-help">
+              可填自建 Modrinth（/data/...）或 CurseForge（/files/...）HTTPS 反代域名，优先于默认源；不可达时自动回退官方 CDN。
+            </span>
+          </div>
         </Section>
 
         {api.launcher.exportConfigBundle && api.launcher.importConfigBundle && (

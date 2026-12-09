@@ -45,6 +45,8 @@ function sanitizeSettingsForExport(raw: Record<string, unknown>): Record<string,
   safe.voiceTurnUsername = '';
   safe.voiceSignalingUrl = '';
   safe.voiceTurnUrl = '';
+  safe.httpProxyUrl = '';
+  safe.contentMirrorUrl = '';
   safe.minecraftRoot = '';
   safe.javaPath = '';
   safe.extraJvmArgs = '';
@@ -176,7 +178,9 @@ export async function importLauncherConfigBundle(options: {
         voiceTurnUrl: existingSettings.voiceTurnUrl,
         voiceTurnUsername: existingSettings.voiceTurnUsername,
         voiceTurnCredential: existingSettings.voiceTurnCredential,
-        voiceMuteHotkey: existingSettings.voiceMuteHotkey
+        voiceMuteHotkey: existingSettings.voiceMuteHotkey,
+        httpProxyUrl: existingSettings.httpProxyUrl,
+        contentMirrorUrl: existingSettings.contentMirrorUrl
       });
       stagedWrites.push({ name, content: `${JSON.stringify(merged, null, 2)}\n` });
       continue;

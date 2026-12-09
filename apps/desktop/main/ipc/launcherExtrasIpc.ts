@@ -92,6 +92,7 @@ import type { MainIpcContext } from '../main.js';
 
 export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
   const {
+    contentFetch,
     desktopPaths,
     fullLauncher,
     getLiveLogs,
@@ -778,7 +779,7 @@ export function registerLauncherExtrasIpc(ctx: MainIpcContext): void {
   // ---------- Download Source Latency Speed Test ----------
   ipcMain.handle('launcher:network:speedTest', async (event) => {
     requireTrustedMainWindowFrame(event);
-    return testDownloadSourcesLatency();
+    return testDownloadSourcesLatency({ fetcher: contentFetch });
   });
 
   const validateSafeExportPath = (rawPath: string, expectedExt: '.zip' | '.bat'): string => {

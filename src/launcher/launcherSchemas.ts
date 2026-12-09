@@ -55,7 +55,50 @@ export const launcherSettingsSchema = z.preprocess((raw) => {
   ).default(''),
   voiceTurnUsername: z.string().max(128).default(''),
   voiceTurnCredential: z.string().max(256).default(''),
-  voiceMuteHotkey: z.string().max(48).default('CommandOrControl+Shift+M')
+  voiceMuteHotkey: z.string().max(48).default('CommandOrControl+Shift+M'),
+  httpProxyUrl: z.string().max(256).refine(
+    (v) => {
+      const trimmed = v.trim();
+      if (!trimmed) return true;
+      if (!/^(https?|socks5):\/\/[^\s"'<>]+$/i.test(trimmed)) return false;
+      try {
+        const parsed = new URL(trimmed);
+        return (
+          Boolean(parsed.hostname)
+          && !parsed.username
+          && !parsed.password
+          && !parsed.search
+          && !parsed.hash
+          && (parsed.pathname === '' || parsed.pathname === '/')
+        );
+      } catch {
+        return false;
+      }
+    },
+    '代理地址格式无效，仅支持 http://、https:// 或 socks5://（不含用户名密码，例如 http://127.0.0.1:7890）'
+  ).default(''),
+  contentMirrorUrl: z.string().max(256).refine(
+    (v) => {
+      const trimmed = v.trim();
+      if (!trimmed) return true;
+      if (!/^https:\/\/[^\s"'<>]+$/i.test(trimmed)) return false;
+      try {
+        const parsed = new URL(trimmed);
+        return (
+          parsed.protocol === 'https:'
+          && Boolean(parsed.hostname)
+          && !parsed.username
+          && !parsed.password
+          && !parsed.search
+          && !parsed.hash
+          && (!parsed.port || parsed.port === '443')
+        );
+      } catch {
+        return false;
+      }
+    },
+    '自定义模组镜像地址必须为有效的 HTTPS 域名（不含账号密码或查询参数）'
+  ).default('')
 }));
 
 export type LauncherSettings = Omit<
@@ -74,6 +117,8 @@ export type LauncherSettings = Omit<
   | 'voiceTurnUsername'
   | 'voiceTurnCredential'
   | 'voiceMuteHotkey'
+  | 'httpProxyUrl'
+  | 'contentMirrorUrl'
 > & {
   downloadSourceMode?: 'auto' | 'bmclapi' | 'official';
   allowTemurinGithubProxies?: boolean;
@@ -89,6 +134,8 @@ export type LauncherSettings = Omit<
   voiceTurnUsername?: string;
   voiceTurnCredential?: string;
   voiceMuteHotkey?: string;
+  httpProxyUrl?: string;
+  contentMirrorUrl?: string;
 };
 
 export const supportedLoaderTypes = ['vanilla', 'forge', 'fabric', 'quilt', 'neoforge', 'unknown'] as const;

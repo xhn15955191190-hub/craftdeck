@@ -274,18 +274,85 @@ export async function runWithConcurrency<T>(
 
 export type SegmentedHttpDownloadOptions = ResumableHttpDownloadOptions & {
   expectedSize: number;
-  /** Number of parallel HTTP Range segments (default 6, clamped 2..8). */
+  /** Number of parallel HTTP Range workers (default 6, clamped 2..8). */
   segments?: number;
-  /** Per-segment idle timeout in ms (default 15_000). */
+  /** Fixed chunk size in bytes for dynamic work-stealing (default 2 MiB for >=12 MiB files). */
+  chunkSize?: number;
+  /** Per-chunk idle timeout in ms (default 15_000). */
   segmentIdleTimeoutMs?: number;
-  /** Retries per individual segment on transient transport drop (default 3). */
+  /** Retries per individual chunk on transient transport drop (default 4). */
   segmentRetries?: number;
+  /** Keep partPath + .chunks.json on abort/transient failure so retry resumes completed chunks (default true). */
+  persistResume?: boolean;
 };
 
+type ChunkCheckpoint = {
+  totalSize: number;
+  chunkSize: number;
+  done: number[];
+};
+
+async function assertRegularUnlinkedOrMissing(filePath: string): Promise<import('node:fs').Stats | null> {
+  try {
+    const stat = await fs.lstat(filePath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink > 1) {
+      throw new Error('断点临时文件必须是未链接的普通文件。');
+    }
+    return stat;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function readChunkCheckpoint(
+  checkpointPath: string,
+  totalSize: number,
+  chunkSize: number,
+  totalChunks: number
+): Promise<Set<number> | null> {
+  const stat = await assertRegularUnlinkedOrMissing(checkpointPath);
+  if (!stat || stat.size === 0 || stat.size > 512 * 1024) return null;
+  try {
+    const raw = JSON.parse(await fs.readFile(checkpointPath, 'utf8')) as Partial<ChunkCheckpoint>;
+    if (raw.totalSize !== totalSize || raw.chunkSize !== chunkSize || !Array.isArray(raw.done)) {
+      return null;
+    }
+    const done = new Set<number>();
+    for (const idx of raw.done) {
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < totalChunks) {
+        done.add(idx);
+      }
+    }
+    return done;
+  } catch {
+    return null;
+  }
+}
+
+async function writeChunkCheckpointFile(
+  checkpointPath: string,
+  totalSize: number,
+  chunkSize: number,
+  doneSet: ReadonlySet<number>
+): Promise<void> {
+  const payload: ChunkCheckpoint = {
+    totalSize,
+    chunkSize,
+    done: Array.from(doneSet).sort((a, b) => a - b)
+  };
+  const tmpPath = `${checkpointPath}.tmp`;
+  await fs.writeFile(tmpPath, JSON.stringify(payload), 'utf8');
+  await fs.rename(tmpPath, checkpointPath);
+}
+
 /**
- * Multi-segment parallel HTTP Range downloader for large files (>= 1.5 MiB).
- * Dramatically accelerates cross-border high-RTT transfers (5–8x on China -> Cloudflare/CDN links)
- * by opening parallel Range streams writing to exact file offsets, with per-segment retries.
+ * Dynamic work-stealing chunked HTTP Range downloader for large files (>= 1.5 MiB).
+ *
+ * Splits large files into 2 MiB chunks downloaded by a parallel worker pool (default 6 workers)
+ * with per-chunk retries and persistent `.chunks.json` checkpoints on disk. If a connection drops
+ * or the user cancels mid-download, retrying resumes immediately from the exact completed chunks
+ * instead of restarting from byte 0.
  *
  * If the server ignores `Range` (returns HTTP 200 instead of 206), seamlessly streams that
  * single response to `partPath` with zero wasted requests.
@@ -295,8 +362,8 @@ export async function downloadSegmentedToPartFile(options: SegmentedHttpDownload
   if (!Number.isSafeInteger(totalSize) || totalSize < 1) {
     throw new Error('下载期望大小无效。');
   }
-  const segmentCount = Math.max(2, Math.min(8, Math.floor(options.segments ?? 6)));
-  if (totalSize < segmentCount * 64 * 1024) {
+  const concurrency = Math.max(2, Math.min(8, Math.floor(options.segments ?? 6)));
+  if (totalSize < concurrency * 64 * 1024) {
     return downloadToPartFile(options);
   }
 
@@ -304,77 +371,121 @@ export async function downloadSegmentedToPartFile(options: SegmentedHttpDownload
   const resolveUrl = options.resolveUrl ?? ((value: string) => value);
   const maxRedirects = options.maxRedirects ?? 5;
   const segmentIdleMs = options.segmentIdleTimeoutMs ?? 15_000;
-  const segmentRetries = Math.max(1, Math.min(5, options.segmentRetries ?? 3));
+  const segmentRetries = Math.max(1, Math.min(6, options.segmentRetries ?? 4));
+  const persistResume = options.persistResume !== false;
   const baseHeaders: Record<string, string> = { ...(options.headers ?? {}) };
 
-  // Refuse symlink/hardlink partPath before touching disk
-  await fs.mkdir(path.dirname(options.partPath), { recursive: true });
-  try {
-    const stat = await fs.lstat(options.partPath);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink > 1) {
-      throw new Error('断点临时文件必须是未链接的普通文件。');
-    }
-    await fs.rm(options.partPath, { force: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
+  const chunkSize = options.chunkSize !== undefined
+    ? Math.max(64 * 1024, Math.min(8 * 1024 * 1024, Math.floor(options.chunkSize)))
+    : (totalSize >= 12 * 1024 * 1024
+      ? 2 * 1024 * 1024
+      : Math.max(512 * 1024, Math.ceil(totalSize / concurrency)));
 
-  const chunkSize = Math.ceil(totalSize / segmentCount);
   const ranges: Array<{ start: number; end: number }> = [];
-  for (let i = 0; i < segmentCount; i += 1) {
-    const start = i * chunkSize;
-    if (start >= totalSize) break;
+  for (let start = 0; start < totalSize; start += chunkSize) {
     const end = Math.min(totalSize - 1, start + chunkSize - 1);
     ranges.push({ start, end });
   }
-
-  // Probe Segment 0 first (also resolves final redirected URL once for all sibling segments!)
-  const seg0 = ranges[0]!;
-  let resolvedFinalUrl = resolveUrl(options.url);
-  const firstRes = await fetchWithRedirectsTracked({
-    url: resolvedFinalUrl,
-    fetchImpl,
-    signal: options.signal,
-    headers: { ...baseHeaders, Range: `bytes=${seg0.start}-${seg0.end}` },
-    resolveUrl,
-    maxRedirects
-  });
-  resolvedFinalUrl = firstRes.finalUrl;
-  const probe = firstRes.response;
-
-  // Fallback gracefully if server ignores Range and returns 200 full body
-  if (probe.status === 200) {
-    if (!probe.body) throw new Error('下载失败：HTTP 200 缺少正文');
-    await writeBody(probe, options, 0, 'wx');
-    return;
+  if (ranges.length <= 1) {
+    return downloadToPartFile(options);
   }
 
-  const contentRange = probe.headers.get('content-range') ?? '';
-  const crMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange.trim());
-  if (
-    probe.status !== 206
-    || !probe.body
-    || !crMatch
-    || Number(crMatch[1]) !== seg0.start
-    || Number(crMatch[2]) !== seg0.end
-    || (crMatch[3] !== '*' && Number(crMatch[3]) !== totalSize)
-  ) {
-    await discardResponseBody(probe.body);
-    if (!probe.ok && probe.status !== 206) {
-      throw new Error(`下载失败：HTTP ${probe.status}`);
+  const checkpointPath = `${options.partPath}.chunks.json`;
+  const checkpointTmpPath = `${checkpointPath}.tmp`;
+
+  // Refuse symlink/hardlink partPath or checkpoint before touching disk
+  await fs.mkdir(path.dirname(options.partPath), { recursive: true });
+  const existingPartStat = await assertRegularUnlinkedOrMissing(options.partPath);
+  const existingDone = existingPartStat && existingPartStat.size === totalSize
+    ? await readChunkCheckpoint(checkpointPath, totalSize, chunkSize, ranges.length)
+    : null;
+
+  const doneSet = new Set<number>();
+  let resuming = false;
+  if (existingDone && existingDone.size > 0) {
+    for (const idx of existingDone) doneSet.add(idx);
+    if (doneSet.size === ranges.length) {
+      await fs.rm(checkpointPath, { force: true }).catch(() => undefined);
+      await fs.rm(checkpointTmpPath, { force: true }).catch(() => undefined);
+      options.onProgress?.(totalSize);
+      return;
     }
-    // Unexpected 206 range shape -> fall back safely to standard single-stream download
-    return downloadToPartFile({ ...options, url: resolvedFinalUrl });
+    resuming = true;
+  } else {
+    if (existingPartStat) {
+      await fs.rm(options.partPath, { force: true });
+    }
+    await fs.rm(checkpointPath, { force: true }).catch(() => undefined);
+    await fs.rm(checkpointTmpPath, { force: true }).catch(() => undefined);
   }
 
-  const handle = await fs.open(options.partPath, 'wx');
+  let resolvedFinalUrl = resolveUrl(options.url);
+  let probe: Response | undefined;
+  const seg0 = ranges[0]!;
+
+  if (!resuming) {
+    // Probe Chunk 0 first (also resolves final redirected URL once for all sibling chunks)
+    const firstRes = await fetchWithRedirectsTracked({
+      url: resolvedFinalUrl,
+      fetchImpl,
+      signal: options.signal,
+      headers: { ...baseHeaders, Range: `bytes=${seg0.start}-${seg0.end}` },
+      resolveUrl,
+      maxRedirects
+    });
+    resolvedFinalUrl = firstRes.finalUrl;
+    probe = firstRes.response;
+
+    // Fallback gracefully if server ignores Range and returns 200 full body
+    if (probe.status === 200) {
+      if (!probe.body) throw new Error('下载失败：HTTP 200 缺少正文');
+      await writeBody(probe, options, 0, 'wx');
+      return;
+    }
+
+    const contentRange = probe.headers.get('content-range') ?? '';
+    const crMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange.trim());
+    if (
+      probe.status !== 206
+      || !probe.body
+      || !crMatch
+      || Number(crMatch[1]) !== seg0.start
+      || Number(crMatch[2]) !== seg0.end
+      || (crMatch[3] !== '*' && Number(crMatch[3]) !== totalSize)
+    ) {
+      await discardResponseBody(probe.body);
+      if (!probe.ok && probe.status !== 206) {
+        throw new Error(`下载失败：HTTP ${probe.status}`);
+      }
+      // Unexpected 206 range shape -> fall back safely to standard single-stream download
+      return downloadToPartFile({ ...options, url: resolvedFinalUrl });
+    }
+  }
+
+  const handle = await fs.open(options.partPath, resuming ? 'r+' : 'wx');
   const segAbort = new AbortController();
   const combinedSignal = AbortSignal.any([options.signal, segAbort.signal]);
-  const segmentBytes = new Array<number>(ranges.length).fill(0);
+  const chunkBytes = new Array<number>(ranges.length).fill(0);
+  for (const idx of doneSet) {
+    const r = ranges[idx]!;
+    chunkBytes[idx] = r.end - r.start + 1;
+  }
   const reportTotal = () => {
     let sum = 0;
-    for (let i = 0; i < segmentBytes.length; i += 1) sum += segmentBytes[i]!;
+    for (let i = 0; i < chunkBytes.length; i += 1) sum += chunkBytes[i]!;
     options.onProgress?.(sum);
+  };
+  if (resuming) {
+    reportTotal();
+  }
+
+  let checkpointChain: Promise<void> = Promise.resolve();
+  const scheduleCheckpointSave = () => {
+    if (!persistResume) return;
+    const snapshot = new Set(doneSet);
+    checkpointChain = checkpointChain.then(() =>
+      writeChunkCheckpointFile(checkpointPath, totalSize, chunkSize, snapshot).catch(() => undefined)
+    );
   };
 
   async function writeSegmentResponse(
@@ -421,7 +532,7 @@ export async function downloadSegmentedToPartFile(options: SegmentedHttpDownload
           off += resWrite.bytesWritten;
         }
         written += value.byteLength;
-        segmentBytes[segIdx] = written;
+        chunkBytes[segIdx] = written;
         reportTotal();
       }
       if (written !== expectedLen) {
@@ -438,13 +549,13 @@ export async function downloadSegmentedToPartFile(options: SegmentedHttpDownload
     let lastErr: unknown;
     for (let attempt = 1; attempt <= segmentRetries; attempt += 1) {
       combinedSignal.throwIfAborted();
-      segmentBytes[segIdx] = 0;
+      chunkBytes[segIdx] = 0;
       const attemptAbort = new AbortController();
       const attemptSignal = AbortSignal.any([combinedSignal, attemptAbort.signal]);
       const connectTimer = setTimeout(() => attemptAbort.abort(new Error(`分片 ${segIdx} 连接超时`)), segmentIdleMs);
       connectTimer.unref?.();
       try {
-        const { response } = await fetchWithRedirectsTracked({
+        const { response, finalUrl } = await fetchWithRedirectsTracked({
           url: resolvedFinalUrl,
           fetchImpl,
           signal: attemptSignal,
@@ -453,9 +564,16 @@ export async function downloadSegmentedToPartFile(options: SegmentedHttpDownload
           maxRedirects
         });
         clearTimeout(connectTimer);
+        resolvedFinalUrl = finalUrl;
         if (response.status !== 206) {
           await discardResponseBody(response.body);
           throw new Error(`分片 ${segIdx} 返回 HTTP ${response.status}`);
+        }
+        const cr = response.headers.get('content-range') ?? '';
+        const crMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(cr.trim());
+        if (crMatch && (Number(crMatch[1]) !== start || Number(crMatch[2]) !== end || (crMatch[3] !== '*' && Number(crMatch[3]) !== totalSize))) {
+          await discardResponseBody(response.body);
+          throw new Error(`分片 ${segIdx} Content-Range 不匹配`);
         }
         await writeSegmentResponse(response, segIdx, start, end);
         return;
@@ -476,26 +594,97 @@ export async function downloadSegmentedToPartFile(options: SegmentedHttpDownload
     throw lastErr instanceof Error ? lastErr : new Error(`分片 ${segIdx} 下载失败`);
   }
 
-  try {
-    await handle.truncate(totalSize);
-    const tasks: Array<Promise<void>> = [
-      writeSegmentResponse(probe, 0, seg0.start, seg0.end).catch(async (err) => {
-        if (combinedSignal.aborted) throw err;
-        return fetchAndWriteSegment(0, seg0.start, seg0.end);
-      })
-    ];
-    for (let i = 1; i < ranges.length; i += 1) {
-      const r = ranges[i]!;
-      tasks.push(fetchAndWriteSegment(i, r.start, r.end));
+  const pendingQueue: number[] = [];
+  for (let i = 0; i < ranges.length; i += 1) {
+    if (doneSet.has(i)) continue;
+    if (!resuming && i === 0) continue; // handled by initial probe worker
+    pendingQueue.push(i);
+  }
+  let queueCursor = 0;
+  let firstError: unknown;
+
+  const runQueueWorker = async () => {
+    while (true) {
+      if (combinedSignal.aborted) return;
+      const pos = queueCursor;
+      queueCursor += 1;
+      if (pos >= pendingQueue.length) return;
+      const segIdx = pendingQueue[pos]!;
+      const r = ranges[segIdx]!;
+      try {
+        await fetchAndWriteSegment(segIdx, r.start, r.end);
+        doneSet.add(segIdx);
+        scheduleCheckpointSave();
+      } catch (err) {
+        if (!firstError) {
+          firstError = err;
+          segAbort.abort(err);
+        }
+        return;
+      }
     }
-    await Promise.all(tasks);
+  };
+
+  try {
+    if (!resuming) {
+      await handle.truncate(totalSize);
+    }
+    const workers: Array<Promise<void>> = [];
+    if (!resuming && probe) {
+      const initialProbe = probe;
+      workers.push(
+        (async () => {
+          try {
+            await writeSegmentResponse(initialProbe, 0, seg0.start, seg0.end).catch(async (err) => {
+              if (combinedSignal.aborted) throw err;
+              return fetchAndWriteSegment(0, seg0.start, seg0.end);
+            });
+            doneSet.add(0);
+            scheduleCheckpointSave();
+            await runQueueWorker();
+          } catch (err) {
+            if (!firstError) {
+              firstError = err;
+              segAbort.abort(err);
+            }
+          }
+        })()
+      );
+      const siblingWorkers = Math.min(concurrency - 1, pendingQueue.length);
+      for (let w = 0; w < siblingWorkers; w += 1) {
+        workers.push(runQueueWorker());
+      }
+    } else {
+      const activeWorkers = Math.min(concurrency, pendingQueue.length);
+      for (let w = 0; w < activeWorkers; w += 1) {
+        workers.push(runQueueWorker());
+      }
+    }
+
+    await Promise.allSettled(workers);
+    if (firstError) throw firstError;
+    if (options.signal.aborted) throw options.signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+    if (doneSet.size !== ranges.length) {
+      throw new Error(`分片下载未完成：已完成 ${doneSet.size}/${ranges.length}`);
+    }
   } catch (err) {
     segAbort.abort(err);
+    await checkpointChain;
     await handle.close().catch(() => undefined);
-    await fs.rm(options.partPath, { force: true }).catch(() => undefined);
+    if (persistResume && doneSet.size > 0) {
+      await writeChunkCheckpointFile(checkpointPath, totalSize, chunkSize, doneSet).catch(() => undefined);
+    } else {
+      await fs.rm(options.partPath, { force: true }).catch(() => undefined);
+      await fs.rm(checkpointPath, { force: true }).catch(() => undefined);
+      await fs.rm(checkpointTmpPath, { force: true }).catch(() => undefined);
+    }
     throw err;
   }
+
+  await checkpointChain;
   await handle.close();
+  await fs.rm(checkpointPath, { force: true }).catch(() => undefined);
+  await fs.rm(checkpointTmpPath, { force: true }).catch(() => undefined);
 }
 
 async function fetchWithRedirectsTracked(options: {

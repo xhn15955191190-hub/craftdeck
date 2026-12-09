@@ -7,7 +7,7 @@ import type { RemotePackRequest } from '../../desktop/fullLauncherApi.js';
 import type { GameInstallationProvenance } from '../../desktop/gameInstallationSchemas.js';
 import type { GameInstallationService } from '../installation/gameInstallationService.js';
 import { ContentProviderClient } from './contentProviders.js';
-import { assertRegularDirectory, ContentError, downloadContentFile, hashContentFile, resolveContentTarget } from './contentHttp.js';
+import { assertRegularDirectory, ContentError, downloadContentFile, hashContentFile, resolveContentTarget, storeInContentCache } from './contentHttp.js';
 import { assertLocalContentFile, findManualFile, stageLocalContentFile } from './contentManualFiles.js';
 import { openPackArchive } from './packArchive.js';
 import { writeJson } from './contentCoordinator.js';
@@ -44,7 +44,7 @@ export class PackCoordinator {
   private mode?: 'pack-local' | 'pack-remote';
   private readonly store: ContentTaskStore;
   constructor(private readonly installer: GameInstallationService, private readonly provider: ContentProviderClient,
-    private readonly options: { fetch?: typeof fetch; stateDirectory: string }) { this.store = new ContentTaskStore(options.stateDirectory); }
+    private readonly options: { fetch?: typeof fetch; stateDirectory: string; readContentMirrorUrl?: () => Promise<string | undefined> }) { this.store = new ContentTaskStore(options.stateDirectory); }
   initialize(): Promise<void> { return this.initialization ??= this.load(); }
   private async load() {
     try {
@@ -97,12 +97,43 @@ export class PackCoordinator {
       if (!file.url) throw new ContentError('pack_distribution_disabled', '作者未开放该整合包的第三方下载。');
       const directory = path.join(this.options.stateDirectory, 'archives'); await fs.mkdir(directory, { recursive: true });
       await assertRegularDirectory(directory);
-      const archivePath = await resolveContentTarget(directory, `${this.snapshot.runId}${file.name.toLowerCase().endsWith('.mrpack') ? '.mrpack' : '.zip'}`, true);
-      this.snapshot.message = '正在下载整合包清单';
+      const ext = file.name.toLowerCase().endsWith('.mrpack') ? '.mrpack' : '.zip';
+      const archivePath = await resolveContentTarget(directory, `${this.snapshot.runId}${ext}`, true);
       const contentCacheDir = path.join(this.options.stateDirectory, 'content-cache');
-      await downloadContentFile({ file, target: archivePath, fetcher: this.options.fetch, signal,
-        cacheDir: contentCacheDir,
-        onBytes: bytes => { this.snapshot.downloadedBytes += bytes; } });
+      const reusedBytes = await tryReuseExistingPackArchive(directory, file, archivePath, contentCacheDir, signal);
+      if (reusedBytes !== null) {
+        this.snapshot.downloadedBytes += reusedBytes;
+        this.snapshot.message = '已复用本地缓存的整合包文件';
+      } else {
+        const customMirrorUrl = await this.options.readContentMirrorUrl?.().catch(() => undefined);
+        const totalSizeMb = file.size ? (file.size / (1024 * 1024)).toFixed(1) : undefined;
+        const startedAt = Date.now();
+        let archiveBytes = 0;
+        let lastUiUpdate = 0;
+        this.snapshot.message = totalSizeMb ? `正在下载整合包清单 (0.0 / ${totalSizeMb} MB)` : '正在下载整合包清单';
+        await downloadContentFile({
+          file,
+          target: archivePath,
+          fetcher: this.options.fetch,
+          signal,
+          cacheDir: contentCacheDir,
+          customMirrorUrl,
+          onBytes: bytes => {
+            archiveBytes += bytes;
+            this.snapshot.downloadedBytes += bytes;
+            const now = Date.now();
+            if (now - lastUiUpdate >= 250) {
+              lastUiUpdate = now;
+              const elapsedSec = Math.max(0.25, (now - startedAt) / 1000);
+              const speed = formatSpeed(archiveBytes / elapsedSec);
+              const doneMb = (archiveBytes / (1024 * 1024)).toFixed(1);
+              this.snapshot.message = totalSizeMb
+                ? `正在下载整合包清单 (${doneMb} / ${totalSizeMb} MB${speed ? ` · ${speed}` : ''})`
+                : `正在下载整合包清单 (${doneMb} MB${speed ? ` · ${speed}` : ''})`;
+            }
+          }
+        });
+      }
       await this.install({ ...request, archivePath }, signal, { type: request.provider, projectId: request.projectId, versionId: request.versionId });
     }, 'pack-remote', request);
   }
@@ -235,6 +266,7 @@ export class PackCoordinator {
       // Parallel bounded worker pool (16x) with multi-segment Range on large files,
       // verified local SHA-1 content cache, live MB/s readout, and serialized throttled persistence.
       const contentCacheDir = path.join(this.options.stateDirectory, 'content-cache');
+      const customMirrorUrl = await this.options.readContentMirrorUrl?.().catch(() => undefined);
       const dlAbort = new AbortController();
       const dlSignal = AbortSignal.any([signal, dlAbort.signal]);
       let firstDownloadError: unknown;
@@ -285,6 +317,7 @@ export class PackCoordinator {
                     signal: dlSignal,
                     trustedOrigins: item.trustedOrigins,
                     cacheDir: contentCacheDir,
+                    customMirrorUrl,
                     onBytes: bytes => {
                       dlBytes += bytes;
                       this.snapshot.downloadedBytes += bytes;
@@ -433,4 +466,53 @@ export async function assertPackModJarsAreZip(staging: string, relatives: Iterab
       await handle.close();
     }
   }
+}
+
+async function tryReuseExistingPackArchive(
+  archivesDir: string,
+  file: { name: string; size?: number; hashes: { sha1?: string; sha512?: string; md5?: string } },
+  targetPath: string,
+  contentCacheDir: string,
+  signal: AbortSignal
+): Promise<number | null> {
+  const expectedSha1 = typeof file.hashes.sha1 === 'string' && /^[a-f\d]{40}$/i.test(file.hashes.sha1)
+    ? file.hashes.sha1.toLowerCase()
+    : undefined;
+  const expectedSha512 = typeof file.hashes.sha512 === 'string' && /^[a-f\d]{128}$/i.test(file.hashes.sha512)
+    ? file.hashes.sha512.toLowerCase()
+    : undefined;
+  if (!expectedSha1 && !expectedSha512) return null;
+
+  let entries: string[];
+  try {
+    entries = await fs.readdir(archivesDir);
+  } catch {
+    return null;
+  }
+  const targetResolved = path.resolve(targetPath).toLowerCase();
+  for (const name of entries) {
+    signal.throwIfAborted();
+    if (!/\.(mrpack|zip)$/i.test(name)) continue;
+    const candidate = path.join(archivesDir, name);
+    if (path.resolve(candidate).toLowerCase() === targetResolved) continue;
+    try {
+      const stat = await fs.lstat(candidate);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1) continue;
+      if (file.size !== undefined && stat.size !== file.size) continue;
+      if (expectedSha1) {
+        if ((await hashContentFile(candidate, 'sha1')) !== expectedSha1) continue;
+      }
+      if (expectedSha512) {
+        if ((await hashContentFile(candidate, 'sha512')) !== expectedSha512) continue;
+      }
+      await fs.copyFile(candidate, targetPath);
+      if (expectedSha1) {
+        await storeInContentCache(contentCacheDir, expectedSha1, targetPath);
+      }
+      return stat.size;
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
